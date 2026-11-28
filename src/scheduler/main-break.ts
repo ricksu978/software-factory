@@ -31,13 +31,16 @@ const TESTS_PER_CHECK = 20;
 /**
  * The bug item the factory files when `sha` broke `branch`: it names the commit, the PR and item it came from, each
  * failed check with its URL on one line, and the failing tests the logs name. Its one acceptance criterion is a green
- * branch, so the item meets the Definition of Ready's need for one.
+ * branch, so the item meets the Definition of Ready's need for one. It says on a line of its own that it implements the
+ * design spec's §10 "Red main" rule, so it meets the Definition of Ready's need for a spec section too (PBI 354).
  */
 export function bugItem(p: { sha: string; branch: string; prNumber: number | null; prUrl: string | null; itemExternalId: string; checks: FailedCheck[] }): { title: string; body: string } {
   const pr = p.prNumber === null ? "a PR" : `PR #${p.prNumber}${p.prUrl ? ` (${p.prUrl})` : ""}`;
   const tests = p.checks.flatMap((c) => [...c.tests.slice(0, TESTS_PER_CHECK), ...(c.tests.length > TESTS_PER_CHECK ? [`and ${c.tests.length - TESTS_PER_CHECK} more in ${c.name}`] : [])]);
   const body = [
     `CI failed on \`${p.branch}\` for the merge commit ${p.sha}, the merge of ${pr} for item #${p.itemExternalId}. At least one of the checks below passed on the commit's first parent, so this merge broke \`${p.branch}\`. The factory fixes it before it builds anything else.`,
+    "",
+    'Implements: the design spec\'s §10 Failure and recovery, the "Red main" rule.',
     "",
     "## Acceptance criteria",
     "",
