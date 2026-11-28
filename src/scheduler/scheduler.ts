@@ -44,6 +44,8 @@ export type TickDeps = {
   slow?: Slow;
   /** Failed CI reads kept across ticks, so a long red main doesn't re-read every commit each tick. Absent, each pass reads afresh. */
   ciMemo?: CiMemo;
+  /** PBI 440: which locked feature files are missing at each green commit, kept across ticks. Absent, each pass reads afresh. */
+  filesMemo?: FilesMemo;
   /** PBI 369: each repo's `failed_recheck_hours` kept across ticks. Absent, each pass reads config.yml afresh. */
   recheckHours?: RecheckHoursMemo;
 };
@@ -321,7 +323,15 @@ export const FAILED_RECHECK_MS = 10 * 60_000;
 /** Failed CI reads of branch commits, keyed by repo and sha, with when each was read. One lives for the worker's life. */
 export type CiMemo = Map<string, number>;
 
-type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo">;
+/**
+ * Whether a file is missing at a commit, keyed by repo, sha and path. A commit's files never change, so one answer holds
+ * for good, and an item held back by missing feature files reads its green commit once, not every tick. One lives for the
+ * worker's life, and is emptied past FILES_MEMO_MAX entries.
+ */
+export type FilesMemo = Map<string, boolean>;
+const FILES_MEMO_MAX = 10_000;
+
+type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo">;
 
 /**
  * An Accepted item is Done once CI on its merge commit passes, and Failed when it never reports within an hour. A red
@@ -675,8 +685,18 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
 
 /** The files of `paths` that aren't in `repo` at `sha`. */
 async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: string[]): Promise<string[]> {
+  const memo = d.filesMemo;
+  if (memo && memo.size > FILES_MEMO_MAX) memo.clear();
   const missing: string[] = [];
-  for (const path of paths) if ((await d.repoHost.readFile(repo, sha, path)) === null) missing.push(path);
+  for (const path of paths) {
+    const key = `${repo}@${sha}:${path}`;
+    let gone = memo?.get(key);
+    if (gone === undefined) {
+      gone = (await d.repoHost.readFile(repo, sha, path)) === null;
+      memo?.set(key, gone);
+    }
+    if (gone) missing.push(path);
+  }
   return missing;
 }
 

@@ -6,7 +6,7 @@ import { runToken } from "../control/cell-api.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
-import { FAILED_RECHECK_MS, tick, type CiMemo } from "./scheduler.ts";
+import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
 
 // The scenarios in features/pbi-17-scheduler.feature cover WIP, the brake, the kill switch, stop and re-queue. These
 // cover the rest of plan Task 13's list.
@@ -611,6 +611,24 @@ describe("scheduler", dbTest, () => {
     await run(later(120_000));
     assert.equal((await state(id)).state, "Done");
     assert.equal((await db.pool.query("select features_missing from run where item_id = $1", [id])).rows[0].features_missing, null);
+  });
+
+  test("a re-queued merged item held back by missing feature files reads its green commit's files once, not every tick (PBI 440)", async () => {
+    const id = await item("1", "Failed");
+    const files = ["features/pbi-1-a.feature", "features/pbi-1-b.feature", "features/pbi-1-c.feature"];
+    await openRun(id, `merge_sha = 'm1', run_number = 1, repo_id = '${repoId}', config_sha = 'x', locked_files = '{${files.join(",")}}'`);
+    repoHost.branches.set(`${REPO}@main`, ["m1", "r1"]);
+    repoHost.checks.set(`${REPO}@r1`, "success");
+    let reads = 0;
+    const readFile = repoHost.readFile.bind(repoHost);
+    repoHost.readFile = async (...a) => { if (a[1] === "r1") reads++; return readFile(...a); };
+    await override("requeue", id);
+    const filesMemo: FilesMemo = new Map();
+    for (let i = 0; i < 10; i++) {
+      await tick({ pool: db.pool, launcher, now: later(i * 15_000), killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", filesMemo });
+    }
+    assert.equal((await state(id)).state, "Accepted");
+    assert.equal(reads, files.length);
   });
 
   test("re-queueing an Abandoned item whose PR a person closed resumes its run at open-pr", async () => {

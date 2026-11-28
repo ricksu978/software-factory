@@ -809,14 +809,14 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main
+  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
   InProgress --> Failed: retry budget spent
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, a usage limit, or a later push cancelled the CI run a stage waits on
   Accepted --> Failed: DoD fails after merge, bug PBI filed
-  Failed --> Queued: human re-queues, its PR not merged
-  Failed --> Accepted: re-check finds the merge no longer broke main, or human re-queues after its PR merged
+  Failed --> Queued: human re-queues an item whose PR didn't merge
+  Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
   Abandoned --> Queued: re-queued, or a late answer
   Abandoned --> SignOff: re-queued, sign-off still open
   Abandoned --> NeedsInput: re-queued, question still open, PR not closed
