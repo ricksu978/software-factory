@@ -1291,6 +1291,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and stands each port a scenario names for a free port of that scenario's own.
   It picks a free port at random between 20000 and 32767, below the range the OS takes outgoing connections' ports from,
   so no connection holds the port when the step listens on it.
+  PBI 418's `startOnPort` in `src/bdd/start-on-port.ts` starts a server a step runs as a child process on a picked port.
+  It counts the server as up only when the process says it listens on that port, is still running, and the port answers,
+  so another worker's server that took the port in the gap after the pick can't answer in its place.
+  When the process exits on EADDRINUSE, it starts it again on another free port, up to 5 ports,
+  and when it exits for any other reason, it fails with the process's output.
+  `startBff` in `features/steps/pbi-288.steps.ts` starts the BFF through it for PBI 288's, PBI 289's, PBI 278's and PBI 418's steps,
+  and leaves the port the BFF is up on in the scenario's context, its `PORT` and its `BFF_ORIGIN`, which later steps call and restart it with.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.

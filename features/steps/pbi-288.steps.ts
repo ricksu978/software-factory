@@ -29,6 +29,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import pg from "pg";
 import { freePort } from "../../src/bdd/ports.ts";
+import { startOnPort } from "../../src/bdd/start-on-port.ts";
 import { startProvider, type Provider } from "../fixtures/pbi-288-provider.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 
@@ -224,11 +225,43 @@ export async function stopBff(c: Ctx): Promise<void> {
   }
 }
 
-export async function startBff(c: Ctx): Promise<void> {
-  const b = spawnBff(c, c.env!);
-  await settle(b, c.port!);
-  assert.ok(b.exit === undefined, `the BFF exited (${JSON.stringify(b.exit)}) before it answered: ${b.out}`);
-  assert.ok(await answers(c.port!), `the BFF doesn't answer on port ${c.port} after 30 seconds`);
+/**
+ * Starts the BFF on c.port with c.env, and counts it up only when the BFF it started says it listens on that port, is
+ * still running, and the port answers (PBI 418), so another worker's server on the port can't pass for it. When the BFF
+ * exits because its port is taken, it starts it again on the port `pick` gives, a free one unless a step says, and
+ * leaves the port it's up on in c.port and in c.env's PORT and BFF_ORIGIN, which every later step calls and restarts
+ * it with. A BFF that exits for any other reason fails the step with the BFF's output.
+ */
+export async function startBff(c: Ctx, pick: () => Promise<number> = freePort): Promise<void> {
+  let first = true;
+  const listening = /the BFF is listening on port (\d+)/;
+  const { port } = await startOnPort({
+    name: "the BFF",
+    pick: async () => {
+      if (first) {
+        first = false;
+        return c.port!;
+      }
+      return pick();
+    },
+    start: (port) => {
+      const origin = `http://localhost:${c.port}`;
+      c.port = port;
+      c.env = { ...c.env!, PORT: String(port) };
+      if (c.env.BFF_ORIGIN === origin) c.env.BFF_ORIGIN = `http://localhost:${port}`;
+      const b = spawnBff(c, c.env);
+      return {
+        output: () => b.out,
+        exited: () => b.exit !== undefined,
+        listeningOn: () => {
+          const m = listening.exec(b.out);
+          return m ? Number(m[1]) : undefined;
+        },
+      };
+    },
+    answers,
+  });
+  c.port = port;
 }
 
 export const bffUrl = (c: Ctx, path: string) => new URL(path, `http://localhost:${c.port}`);
@@ -341,8 +374,8 @@ export type StartHooks = {
  * The step that starts the BFF, as "the BFF is running against that provider as its issuer" does: it picks a free port,
  * starts the BFF on it against the test provider, and waits until it's up. It leaves the port the BFF is up on in
  * c.port and the BFF's settings in c.env, which every later step calls and restarts it with.
- * PBI 418: picks a port, runs `picked`, starts the BFF there, and calls `up` once it counts the BFF as up. It doesn't
- * yet move to another port when the picked one is taken, nor tell the BFF it started from another program answering.
+ * PBI 418: runs `picked` with each port it picks, the first and each one it moves to when the BFF finds its port taken,
+ * and calls `up` once it counts the BFF as up, which startBff does only when the BFF it started answers on the port.
  */
 export async function startScenarioBff(c: Ctx, hooks: StartHooks = {}): Promise<void> {
   const url = await dbUrl();
@@ -367,7 +400,11 @@ export async function startScenarioBff(c: Ctx, hooks: StartHooks = {}): Promise<
   }
   c.main = hooks.main;
   await hooks.picked?.(c.port);
-  await startBff(c);
+  await startBff(c, async () => {
+    const port = await freePort();
+    await hooks.picked?.(port);
+    return port;
+  });
   await hooks.up?.(c.port);
 }
 
