@@ -56,4 +56,12 @@ describe("bugItem (PBI 255)", () => {
     assert.doesNotMatch(body, /^Failing tests/m);
     assert.match(body, /No check's log names a failing test\./);
   });
+
+  test("says on one line of its own that it implements the design spec's §10 \"Red main\" rule (PBI 354)", () => {
+    const { body } = bugItem({ ...base, checks: [{ name: "test", url: "https://x/runs/901", tests: ["parses the config"] }, { name: "bdd", url: "https://x/runs/902", tests: [] }] });
+    const lines = body.split("\n").filter((l) => /§\s*10\b/.test(l));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^Implements: .*§10 .*Red main/);
+    assert.equal((body.match(/§/g) ?? []).length, 1);
+  });
 });

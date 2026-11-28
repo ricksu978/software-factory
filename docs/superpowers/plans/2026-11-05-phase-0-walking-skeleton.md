@@ -5488,6 +5488,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `PR #N` and `item #N`,
     one line per failed check with its URL,
     the failing tests under "Failing tests",
+    a line of its own that starts "Implements:" and names the spec's §10 "Red main" rule,
+    so the readiness gate finds the spec section it implements (PBI 354),
     and one acceptance criterion,
     CI passing on main again.
     The poller takes it in like any item,

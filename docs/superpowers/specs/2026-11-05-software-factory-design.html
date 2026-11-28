@@ -6281,6 +6281,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the failing tests where the check's log names them.
 
+    It says it implements this rule, §10's "Red main",
+
+    so the Definition of Ready passes it (PBI 354).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
