@@ -246,8 +246,10 @@ Given("{string} is on {string} at commit {string}", function (path: string, bran
 
 Given("CI is still running on commit {string}", function (sha: string) {
   const c = pollCtx(this);
-  const key = `${ctx369(this).repo}@${sha}`;
-  c.host!.runs.set(key, EVERY_CHECK.map((name): CheckRun => ({ name, status: "pending", url: `https://github.com/${ctx369(this).repo}/runs/${sha}-${name}` })));
+  const repo = ctx369(this).repo;
+  assert.ok(mainCommits(c, repo).includes(sha), `commit "${sha}" isn't on ${MAIN}`);
+  const key = `${repo}@${sha}`;
+  c.host!.runs.set(key, EVERY_CHECK.map((name): CheckRun => ({ name, status: "pending", url: `https://github.com/${repo}/runs/${sha}-${name}` })));
   c.host!.checks.set(key, "pending");
 });
 
