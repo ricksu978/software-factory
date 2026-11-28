@@ -1938,9 +1938,17 @@ stateDiagram-v2
 
       whichever claim opened it.
 
-      Only the factory's own replies make up that conversation:
+      That conversation holds the factory's own replies and every reply a trusted person left inside the thread,
 
-      a reply someone else left inside the thread never reaches the reviewer or the addresser.
+      in order, each marked with who wrote it (PBI 328).
+
+      The reviewer weighs a trusted person's "Not fixed" in its verdict on the thread,
+
+      and holds the thread unless the new head fixes what the reply names.
+
+      The addresser gets the same conversation, so its fix or reply answers the person too.
+
+      A reply from someone not on the allowlist never reaches the reviewer or the addresser.
 
       So a thread an earlier claim left open is checked again at the new head,
 
@@ -3249,6 +3257,18 @@ Feature: Export invoices to CSV
     with no AI call,
 
     and happens only after a line has failed.
+
+    The factory has one reader of the tests a log says failed,
+
+    and the base check, the cell's CI finding and the bug item for a red <code>main</code> all use it,
+
+    so the same log names the same tests whoever reads it.
+
+    It names node's failing tests and each scenario cucumber lists as failed, ambiguous, undefined or pending.
+
+    A failed line's reason names those tests,
+
+    so the stage's retry says which tests to fix.
 
     If every test that failed on the item's branch fails on the base too,
 
@@ -6253,6 +6273,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the failing tests where the check's log names them.
 
+    It says it implements this rule, §10's "Red main",
+
+    so the Definition of Ready passes it (PBI 354).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
@@ -8285,6 +8309,46 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and Run detail shows that attempt as stopped,
 
   with the transcript as far as it got (PBI 209).</p>
+
+  <p><b>A transcript reads as a conversation (PBI 326).</b>
+
+  Run detail links each stored transcript to the attempt's transcript page,
+
+  in the SPA and on the 7400 dashboard alike,
+
+  which shows the attempt as a conversation in the order it happened.
+
+  Each call's transcript starts with the brief the agent got,
+
+  then come its turns.
+
+  Each assistant turn shows its thinking,
+
+  labelled as thinking,
+
+  then its text,
+
+  then each tool call with the tool's name and a short form of its input,
+
+  each followed by its result.
+
+  A long input or result shows its first lines and opens to the rest,
+
+  so a large transcript reads as a page of short turns.
+
+  Subagent tasks show where they start and finish with the subagent's name,
+
+  and each call's final result shows its cost,
+
+  its tokens and how it ended.
+
+  Everything from the transcript shows as text,
+
+  never as HTML.
+
+  A running attempt's page shows what the cell has uploaded so far and says the attempt is still running,
+
+  and the raw JSON Lines file stays one click away.</p>
 
   <p><b>Every AI call records its cost.</b>
 
