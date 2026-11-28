@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDuration } from "../../../src/core/durations.ts";
-import { timeSpent, tokens } from "../../../src/http/format.ts";
+import { featuresMissingLine, timeSpent, tokens } from "../../../src/http/format.ts";
 import { withEffort } from "../../../src/store/effort.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-change.ts";
 import { runningAttempt, type CiFailure, type ItemData, type ItemDurations, type ReadinessCheck, type RunDetailProps, type Stage } from "../api.ts";
@@ -220,6 +220,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.featureChange?.length ? <FeatureChange files={d.featureChange} /> : null}
       {d.rewrite ? <ProposedRewrite r={d.rewrite} /> : null}
       {d.recheck && <p>{recheckLine(d.recheck.last, zone, true)}</p>}
+      {d.featuresMissing && <p>{featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files)}</p>}
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
       {d.claim && <p>{claimLines(d.claim)}</p>}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}

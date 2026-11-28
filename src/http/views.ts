@@ -10,7 +10,7 @@ import { bodyDiff, type BodyLine } from "../gate/propose.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff, WAITS_ON_OWNER, type DiffLine, type FeatureChangeFile } from "../core/feature-change.ts";
 import { pauseActive } from "./configuration.ts";
 import { issueUrl } from "../core/links.ts";
-import { cost, localTime, timeSpent, tokens } from "./format.ts";
+import { cost, featuresMissingLine, localTime, timeSpent, tokens } from "./format.ts";
 import { clip, readConversation, type Entry, type Part, type ToolResult } from "../core/transcript.ts";
 import type { PartOf, ProductionLineRow, WaitingOnYouRow } from "./floor-lists.ts";
 
@@ -433,6 +433,8 @@ export type RunDetail = {
   splitInto?: SplitChildView[];
   /** PBI 369: for an item that failed its Definition of Done on main, when it was last re-checked, or null. */
   recheck?: { last: Date | null } | null;
+  /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */
+  featuresMissing?: { branch: string; files: string[] } | null;
   /**
    * PBI 395: the rule changes the item's last readiness check read, whether it waits for the owner's approval of them,
    * whether this viewer may give it, and the owner's approval of them as they read now. Null when it read none.
@@ -627,7 +629,7 @@ export function runDetailPage(d: RunDetail, banner: string | null): string {
     : "";
   return page(d.item.title, `<h1>${issueRef(d.item.external_id, d.item.repo)} ${escapeHtml(d.item.title)}</h1>
 <p>${escapeHtml(d.item.state)}${r?.open ? withPr({ ...r, state: d.item.state }) : ""}${r?.next_stage ? `, resumes at ${escapeHtml(r.next_stage)}` : ""}${d.item.state === "FeatureChangeRequest" && d.featureChange?.length ? `. ${waitsOnOwner("")}` : ""}</p>
-${d.recheck ? `<p id="recheck">${recheckLine(d.recheck.last, zone, true)}</p>\n` : ""}${d.splitInto?.length ? `<h2>Split into</h2>${splitInto(d.splitInto)}` : ""}
+${d.recheck ? `<p id="recheck">${recheckLine(d.recheck.last, zone, true)}</p>\n` : ""}${d.featuresMissing ? `<p id="features-missing">${escapeHtml(featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files))}</p>\n` : ""}${d.splitInto?.length ? `<h2>Split into</h2>${splitInto(d.splitInto)}` : ""}
 ${d.claim ? `${claimLines(d.claim)}\n` : ""}${d.startNow ? `<p>Marked Start now: ${escapeHtml(d.startNow.reason)}${d.startNow.by ? `, by ${escapeHtml(d.startNow.by)}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>\n` : ""}${d.moveEnded ? `<p>${d.moveEnded.control} ended by a change to the board's order, at ${local(d.moveEnded.at, zone)}: the board now puts the item and the item it passed the other way round from when it was moved, so it follows the board again.</p>\n` : ""}${d.fixingCi ? fixingCiSection(d.fixingCi) : ""}<dl><dt>SOP version</dt><dd>${escapeHtml(r?.sop_version ?? "not pinned yet")}</dd><dt>Config</dt><dd>${escapeHtml(r?.config_sha ?? "not pinned yet")}</dd>
 <dt>Scenarios locked at</dt><dd>${escapeHtml(r?.features_lock_sha ?? "not signed off")}</dd>
 <dt>Shadow risk tier</dt><dd>${escapeHtml(r?.risk_tier ?? "not classified")}${r?.tier_reasons?.length ? `<ul>${r.tier_reasons.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : ""}</dd></dl>

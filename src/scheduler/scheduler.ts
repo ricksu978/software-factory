@@ -192,21 +192,32 @@ async function stopRun(d: TickDeps, itemId: string, o: { id: string; reason: str
 /**
  * Sends a Failed or Abandoned item back and clears its hold (Run contract 1 and 7). One withdrawn from Eligible or
  * NotReady goes back to Eligible, through the readiness gate again (PBI 168). An Abandoned item whose question
- * is still open goes back to waiting on it, with the clock and reminders reset. A run whose PR merged gives way to a
- * new run on a new branch. A run whose PR a person closed unmerged resumes at open-pr, from the kept branch, even
- * when a question was open, which then closes (PBI 194).
+ * is still open goes back to waiting on it, with the clock and reminders reset. A Failed item whose PR merged, whether
+ * the factory recorded the merge or only GitHub knows of it, goes to Accepted on the same run and waits on main, and
+ * starts no new run (PBI 440). An Abandoned item's run whose PR merged gives way to a new run on a new branch. A run
+ * whose PR a person closed unmerged resumes at open-pr, from the kept branch, even when a question was open, which
+ * then closes (PBI 194).
  */
 async function requeue(d: TickDeps, itemId: string) {
   const row = await itemRow(d.pool, itemId);
   let prClosed = false;
+  let mergeSha = row?.merge_sha ?? null;
   if (row?.pr_number != null && row.repo_url && row.merge_sha === null) {
     const pr = await d.repoHost.prState(repoName(row.repo_url), row.pr_number, []);
     prClosed = !pr.open && !pr.merged;
+    if (pr.merged && pr.mergeSha) mergeSha = pr.mergeSha;
   }
   await withTx(d.pool, async (c) => {
     await c.query("update item set held = false where id = $1", [itemId]);
     await clearItemOverrides(c, itemId);
     if (!row || (row.state !== "Failed" && row.state !== "Abandoned")) return;
+    // PBI 440: the merged work is already on main, so the item is Accepted on its run and waits on main. It's Done once
+    // CI passes on a main commit that contains the merge and still holds the run's feature files (settleBranches).
+    if (row.state === "Failed" && row.run_id && mergeSha) {
+      await c.query("update run set merge_sha = $2, waits_on_branch = $3, features_missing = null where id = $1", [row.run_id, mergeSha, BASE]);
+      await transitionItem(c, itemId, "requeued_merged", system);
+      return;
+    }
     const open = await c.query<{ id: string; kind: string; body: string }>(
       "select id, kind, body from question where item_id = $1 and answer is null and closed_at is null order by asked_at desc limit 1",
       [itemId],
@@ -634,19 +645,39 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
       if (green) await d.pool.query("update main_break set cleared_at = $2, cleared_sha = $3 where id = $1", [b.id, d.now, green]);
     });
   }
-  const waiting = await d.pool.query<{ item_id: string; merge_sha: string; branch: string; repo_url: string }>(
-    `select i.id as item_id, r.merge_sha, r.waits_on_branch as branch, repo.url as repo_url
+  const waiting = await d.pool.query<{ item_id: string; run_id: string; merge_sha: string; branch: string; repo_url: string; files: string[] | null; requeued: boolean }>(
+    `select i.id as item_id, r.id as run_id, r.merge_sha, r.waits_on_branch as branch, repo.url as repo_url, r.locked_files as files,
+       (select e.payload->>'event' from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted'
+        order by e.at desc, e.id desc limit 1) = 'requeued_merged' as requeued
      from item i join run r on r.item_id = i.id and r.ended_at is null and r.merge_sha is not null join repo on repo.id = r.repo_id
      where i.state = 'Accepted' and r.waits_on_branch is not null
      order by (select max(e.at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted') nulls last`,
   );
   for (const row of waiting.rows) {
     await isolated(`checking the branch item ${row.item_id} waits on`, async () => {
-      if (await greenSince(repoName(row.repo_url), row.branch, row.merge_sha)) {
-        await withTx(d.pool, (c) => transitionItem(c, row.item_id, "dod_verified", system));
+      const repo = repoName(row.repo_url);
+      const green = await greenSince(repo, row.branch, row.merge_sha);
+      if (!green) return;
+      // PBI 440: an item a person re-queued after its PR merged is Done only while the feature files its run added or
+      // changed are still on the branch at the green commit. A later item may have edited them, which is fine.
+      const missing = row.requeued ? await missingFiles(d, repo, green, row.files ?? []) : [];
+      if (missing.length) {
+        await d.pool.query("update run set features_missing = $2 where id = $1", [row.run_id, missing]);
+        return;
       }
+      await withTx(d.pool, async (c) => {
+        await c.query("update run set features_missing = null where id = $1", [row.run_id]);
+        await transitionItem(c, row.item_id, "dod_verified", system);
+      });
     });
   }
+}
+
+/** The files of `paths` that aren't in `repo` at `sha`. */
+async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: string[]): Promise<string[]> {
+  const missing: string[] = [];
+  for (const path of paths) if ((await d.repoHost.readFile(repo, sha, path)) === null) missing.push(path);
+  return missing;
 }
 
 /**
