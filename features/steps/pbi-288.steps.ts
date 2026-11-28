@@ -81,6 +81,10 @@ export type Ctx = {
   mainSource?: string;
   /** PBI 278: what the BFF answered for each path a browser with no session opened, in order. */
   opened: Seen[];
+  /** PBI 418: the program started as the BFF, src/bff/main.ts unless a scenario says otherwise. */
+  main?: string;
+  /** PBI 418: how many times a step has started the BFF's process in this scenario. */
+  spawns?: number;
 };
 
 export function ctx(world: object): Ctx {
@@ -187,7 +191,8 @@ export async function answers(port: number): Promise<boolean> {
 export { freePort };
 
 function spawnBff(c: Ctx, env: Record<string, string>): Bff {
-  const child = spawn(process.execPath, [BFF_MAIN], {
+  c.spawns = (c.spawns ?? 0) + 1;
+  const child = spawn(process.execPath, [c.main ?? BFF_MAIN], {
     cwd: repo,
     env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", ...env },
   });
@@ -295,13 +300,17 @@ async function unaudit(): Promise<void> {
   `);
 }
 
-After({ tags: "@pbi-288", ...long }, async function () {
-  const c = ctx(this);
+/** Stops what a scenario of PBI 288's steps started and undoes what it changed in the database. PBI 418 shares it. */
+export async function cleanUp(c: Ctx): Promise<void> {
   await stopBff(c);
   await c.provider?.stop();
   if (c.audited) await unaudit();
   if (c.revoked) await pool().query("grant select, insert, update, delete on session to factory_bff");
   if (c.aspireStarted) spawnSync(`aspire stop ${APPHOST}`, { cwd: repo, shell: true });
+}
+
+After({ tags: "@pbi-288", ...long }, async function () {
+  await cleanUp(ctx(this));
 });
 
 // ---- Background ----
@@ -313,8 +322,29 @@ Given("a test sign-in provider is running with the user {string}", long, async f
   assert.equal((await r.json() as { issuer?: string }).issuer, p.issuer, "the test provider's discovery document names another issuer");
 });
 
-Given("the BFF is running against that provider as its issuer", long, async function () {
-  const c = ctx(this);
+/**
+ * What PBI 418's scenarios hook into the step that starts the BFF. PBI 288's, PBI 289's and PBI 278's scenarios pass
+ * none, so the step runs as they've always had it.
+ */
+export type StartHooks = {
+  /** Runs with each port the step picks for the BFF, after the pick and before the BFF starts on it. */
+  picked?: (port: number) => Promise<void>;
+  /** Runs once the step counts the BFF as up, with the port it counts it up on, before the step returns. */
+  up?: (port: number) => Promise<void> | void;
+  /** The BFF's settings over the step's own. A setting of undefined is left out. */
+  env?: Record<string, string | undefined>;
+  /** The program to start in the BFF's place. */
+  main?: string;
+};
+
+/**
+ * The step that starts the BFF, as "the BFF is running against that provider as its issuer" does: it picks a free port,
+ * starts the BFF on it against the test provider, and waits until it's up. It leaves the port the BFF is up on in
+ * c.port and the BFF's settings in c.env, which every later step calls and restarts it with.
+ * PBI 418: picks a port, runs `picked`, starts the BFF there, and calls `up` once it counts the BFF as up. It doesn't
+ * yet move to another port when the picked one is taken, nor tell the BFF it started from another program answering.
+ */
+export async function startScenarioBff(c: Ctx, hooks: StartHooks = {}): Promise<void> {
   const url = await dbUrl();
   await pool().query("truncate session");
   await audit();
@@ -331,7 +361,18 @@ Given("the BFF is running against that provider as its issuer", long, async func
     PORT: String(c.port),
     BFF_ORIGIN: `http://localhost:${c.port}`,
   };
+  for (const [k, v] of Object.entries(hooks.env ?? {})) {
+    if (v === undefined) delete c.env[k];
+    else c.env[k] = v;
+  }
+  c.main = hooks.main;
+  await hooks.picked?.(c.port);
   await startBff(c);
+  await hooks.up?.(c.port);
+}
+
+Given("the BFF is running against that provider as its issuer", long, async function () {
+  await startScenarioBff(ctx(this));
 });
 
 // ---- Starting and stopping the BFF ----
@@ -431,7 +472,7 @@ async function startSignIn(c: Ctx, b: Browser): Promise<Seen> {
 }
 
 /** Signs in all the way: the BFF's login, the provider, and back to the BFF's callback, which ends the walk. */
-async function signIn(c: Ctx, b: Browser): Promise<void> {
+export async function signIn(c: Ctx, b: Browser): Promise<void> {
   let at = await startSignIn(c, b);
   for (let hop = 0; hop < 10 && isRedirect(at); hop++) {
     at = await b.next(at);
