@@ -97,3 +97,27 @@ Feature: Spec and plan say when a fence spaced as a closing fence closes the PR 
       Then the open-pr stage's first attempt ends failed
       And that attempt's finding says it's not clear where the PR body ends
       And the open-pr agent's second brief tells it to reply with the PR body alone, with nothing before or after it
+
+    @ac-3 @regression
+    Scenario: The reply from the item's report gives the finding
+      Given the open-pr agent replies with this summary:
+        """
+        ```markdown
+        ## Problem
+
+        X.
+
+        See:
+        ```
+
+        npm test
+
+        ```
+
+        ok
+        ```
+        """
+      When the cell runs
+      Then the open-pr stage's first attempt ends failed
+      And that attempt's finding says it's not clear where the PR body ends
+      And the open-pr agent's second brief tells it to reply with the PR body alone, with nothing before or after it
