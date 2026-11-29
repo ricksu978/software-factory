@@ -51,6 +51,7 @@ import { ctx as itemCtx, type Item } from "./pbi-131.steps.ts";
 import { ctx as commentCtx } from "./pbi-149.steps.ts";
 import { text } from "./pbi-189.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { heldInState, standIn } from "./pbi-470.steps.ts";
 
 const SPEC = "docs/superpowers/specs/2026-11-05-software-factory-design.html";
 const HEAD = "w1";
@@ -589,6 +590,9 @@ export async function stateOf(world: object, ext: string): Promise<string> {
 }
 
 Then("the factory holds item {string} in state {string}", long, async function (ext: string, state: string) {
+  // PBI 470 holds its items on its stand-in for GitHub, and uses this text as a Given too.
+  const standing = standIn(this);
+  if (standing) return heldInState(standing, ext, state);
   polled(pollCtx(this));
   assert.equal(await stateOf(this, ext), state);
 });

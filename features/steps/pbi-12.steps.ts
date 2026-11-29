@@ -82,6 +82,8 @@ export type Ctx = {
   holdRepo?: () => string;
   /** PBI 440: run once PBI 168's "the factory holds item <n> in state" has put its item in place, with its row's id. */
   onHold?: (extId: string, itemId: string) => Promise<void>;
+  /** PBI 470: the poll is meant to fail, so "When the poller runs once" leaves its error for a Then to read. */
+  failureExpected?: boolean;
 };
 
 export function ctx(world: object): Ctx {
@@ -239,6 +241,7 @@ When("the poller runs once", long, async function () {
   const c = ctx(this);
   const before = c.polls;
   await poll(c);
+  if (c.failureExpected && c.error !== undefined) return;
   // A poll that failed, its afterPoll hook included, fails here, so no Then reads the state a broken poll left.
   polled(c);
   assert.equal(c.polls, before + 1, "the poller didn't run");

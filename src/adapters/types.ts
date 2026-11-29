@@ -31,9 +31,14 @@ export type FactoryWebhookEvent =
 
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string }>;
+  /**
+   * The open, opted-in items changed since `cursor`. A backlog that reads its whole board to list them hands back every
+   * item that read found as `board` (PBI 470), so a poll looks each item up there and never reads the board again.
+   */
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>;
   getItem(externalId: string): Promise<FactoryItem | null>;
-  openDependencies(externalId: string): Promise<string[]>;
+  /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
+  openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;
   release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
