@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
 import { botKey, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, type GitHubClient } from "./repo-host.ts";
+import { githubFailed } from "./errors.ts";
 
 type Call = { route: string; params: Record<string, any> };
 
@@ -277,6 +278,12 @@ describe("githubRepoHost", () => {
     const at = (files: unknown[]) => stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr, "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ files }) }).host;
     assert.equal(await at(Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}`, changes: 1, patch: "@@ -1 +1 @@\n+x" }))).diffLines("o/r", 3, "def"), null);
     assert.equal(await at([{ filename: "big.ts", changes: 9000 }]).diffLines("o/r", 3, "def"), null);
+  });
+
+  test("diffLines never reads a compare with no files list as a diff with no lines (PBI 334)", async () => {
+    const at = (compare: unknown) => stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr, "GET /repos/{owner}/{repo}/compare/{basehead}": () => compare }).host;
+    for (const compare of ["", {}, { files: "x" }]) await assert.rejects(at(compare).diffLines("o/r", 3, "def"), (e) => githubFailed(e), JSON.stringify(compare));
+    assert.deepEqual(await at({ files: [] }).diffLines("o/r", 3, "def"), []);
   });
 
   test("hunkRanges reads a one-line hunk and skips one that only deletes", () => {

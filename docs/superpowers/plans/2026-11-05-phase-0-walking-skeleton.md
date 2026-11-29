@@ -1194,6 +1194,16 @@ A task that touches one of them follows this section and does not restate it.
       Every Octokit client the factory builds for GitHub is `TimedOctokit` from `src/adapters/github/timed.ts`,
       whose `fetch` aborts a request after `GITHUB_REQUEST_TIMEOUT_MS`,
       30 seconds.
+      The limit covers the body as well as the headers (PBI 334).
+      `timedFetch` reads the whole body before it answers,
+      because Octokit swallows a failed body read and answers `""`.
+      So a body that stalls past the limit,
+      or is cut off partway,
+      fails as GitHub failing,
+      even behind a 404,
+      rather than reading as an empty answer.
+      `diffLines` also fails as GitHub failing on a compare that comes without its `files` list,
+      so it never answers `[]` for a diff that didn't arrive.
       That covers the Apps that the cell API,
       the control plane (`src/main.ts`) and the worker (`src/worker/main.ts`) build,
       so every installation client they make,
@@ -2663,10 +2673,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   `src/adapters/github/repo-host.ts`,
   `src/adapters/github/repo-host.test.ts`,
   `src/adapters/github/backlog.contract.test.ts`,
+  `src/adapters/github/timed.ts`,
+  `src/adapters/github/timed.test.ts`,
   `src/watcher/webhook.ts`,
   `src/watcher/webhook.test.ts`.
-  Callers build the App with `new App({ appId, privateKey })` from `@octokit/app`,
-  so there's no wrapper module.
+  Callers build the App with `new App({ appId, privateKey, Octokit: TimedOctokit })` from `@octokit/app`,
+  passing it `TimedOctokit` from `src/adapters/github/timed.ts`,
+  so every client the App makes has GitHub's 30-second limit.
 
 **Interfaces:**
 - Consumes:

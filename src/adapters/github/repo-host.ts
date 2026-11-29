@@ -78,6 +78,11 @@ type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "replyTo
 const REPLY = `mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
 
+/** An answer GitHub gave only in part, shaped as Octokit's error for a 502 so githubFailed reads it as GitHub failing. */
+function githubIncomplete(message: string): Error {
+  return Object.assign(new Error(message), { name: "HttpError", status: 502 });
+}
+
 function prMethods(client: () => Promise<GitHubClient>): PrMethods {
   return {
     async replyToThread(_repo, threadId, body) {
@@ -133,11 +138,15 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       const base = (await gh.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", { ...r, pull_number: prNumber })).data.base.ref as string;
       // Three dots diff from the merge base, as the PR's own diff does. Files come only on the first page, so one
       // commit per page keeps the answer small.
-      const files = ((await gh.request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...r, basehead: `${base}...${commitSha}`, per_page: 1 }))
-        .data.files ?? []) as { filename: string; patch?: string; changes?: number }[];
+      const compare = (await gh.request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...r, basehead: `${base}...${commitSha}`, per_page: 1 })).data as unknown;
+      // A compare always lists its files, empty when the head changes none, so one without the list didn't arrive whole.
+      // It fails as GitHub failing rather than reading as a diff with no lines (PBI 334).
+      const files = (compare as { files?: unknown } | null)?.files;
+      if (!Array.isArray(files)) throw githubIncomplete(`GitHub's compare of ${base}...${commitSha} came without its files`);
       // A list cut at the cap, or a changed file GitHub gave no patch for, leaves lines the factory can't tell about.
-      if (files.length >= COMPARE_FILES || files.some((f) => f.patch === undefined && (f.changes ?? 0) > 0)) return null;
-      return files.flatMap((f) => hunkRanges(f.filename, f.patch ?? ""));
+      const changed = files as { filename: string; patch?: string; changes?: number }[];
+      if (changed.length >= COMPARE_FILES || changed.some((f) => f.patch === undefined && (f.changes ?? 0) > 0)) return null;
+      return changed.flatMap((f) => hunkRanges(f.filename, f.patch ?? ""));
     },
 
     async resolveThread(_repo, threadId) {
