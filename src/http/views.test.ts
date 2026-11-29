@@ -207,6 +207,16 @@ describe("Floor's two lists (PBI 430)", () => {
     assert.match(section(floorPage({ ...base, productionMore: 1, productionLine: [lineRow({ id: "b" })] }, null), "Production Line"), /1 more item is queued\./);
     assert.doesNotMatch(floorPage({ ...base, productionLine: [lineRow({ id: "b" })] }, null), /more items? (is|are) queued/);
   });
+
+  test("shows a queued SignOff or NeedsInput row as approved or answered and waiting for a cell (PBI 329)", () => {
+    const rows = section(floorPage({ ...base, productionLine: [
+      lineRow({ id: "s", state: "SignOff", resumes_at: "red" }),
+      lineRow({ id: "n", state: "NeedsInput", resumes_at: "green" }),
+    ] }, null), "Production Line");
+    assert.match(rows, /<td>Approved, waiting for a cell, resumes at red<\/td>/);
+    assert.match(rows, /<td>Answered, waiting for a cell, resumes at green<\/td>/);
+    assert.doesNotMatch(rows, /SignOff|NeedsInput/);
+  });
 });
 
 describe("issueRef", () => {
@@ -374,6 +384,15 @@ describe("runDetailPage at sign-off", () => {
 
   test("shows no Scope section when there's no scope", () => {
     assert.doesNotMatch(runDetailPage(detail(), null), /<h2>Scope<\/h2>/);
+  });
+
+  test("gives an approved item's state as approved and waiting for a cell, and a waiting one's as SignOff (PBI 329)", () => {
+    const run = { next_stage: "red" } as RunDetail["run"];
+    const approved = runDetailPage(detail({ run, question: null, criteria: null, answered: true }), null);
+    assert.match(approved, /<p>Approved, waiting for a cell, resumes at red<\/p>/);
+    const waiting = runDetailPage(detail({ run: { next_stage: "sign-off" } as RunDetail["run"] }), null);
+    assert.match(waiting, /<p>SignOff, resumes at sign-off<\/p>/);
+    assert.doesNotMatch(waiting, /waiting for a cell/);
   });
 });
 

@@ -63,3 +63,28 @@ test("each world has ports of its own", () => {
   assert.equal(scenarioPorts(a), scenarioPorts(a));
   assert.notEqual(scenarioPorts(a), scenarioPorts(b));
 });
+
+test("a server started on a named port moves to another free port when its port was taken, and the named port follows it", async () => {
+  let next = 50_200;
+  const ports = new ScenarioPorts(async () => next++);
+  const tried: number[] = [];
+  const served = await ports.listen(7400, async (port) => {
+    tried.push(port);
+    if (port === 50_200) throw Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" });
+    return `up on ${port}`;
+  });
+  assert.equal(served, "up on 50201");
+  assert.deepEqual(tried, [50_200, 50_201]);
+  assert.equal(await ports.real(7400), 50_201);
+});
+
+test("a server that fails to start for any other reason fails at once", async () => {
+  let next = 50_300;
+  const ports = new ScenarioPorts(async () => next++);
+  let calls = 0;
+  await assert.rejects(ports.listen(7400, async () => {
+    calls++;
+    throw new Error("no database");
+  }), /no database/);
+  assert.equal(calls, 1);
+});

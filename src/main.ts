@@ -145,7 +145,13 @@ export async function serveControl(d: ControlDeps, port: number): Promise<{ serv
   await clearRestartOnStart(d.pool);
   const control = controlHandlers(d);
   // Bound on every interface, as the spike was, so Aspire's proxy reaches it over IPv4 or IPv6.
-  const server = await startServer(control.handlers, { port, host: "::" });
+  let server: Server;
+  try {
+    server = await startServer(control.handlers, { port, host: "::" });
+  } catch (e) {
+    await control.close();
+    throw e;
+  }
   return {
     server,
     async stop() {

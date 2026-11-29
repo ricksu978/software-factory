@@ -51,6 +51,20 @@ export class ScenarioPorts {
     return p;
   }
 
+  /** Starts an in-process server on the free port `named` stands for. Between picking a free port and listening on
+   * it, another worker's server can take it: then `start` fails with EADDRINUSE, and the named port moves to another
+   * free port and `start` tries there, up to `tries` ports. Any other failure fails at once. */
+  async listen<T>(named: number, start: (port: number) => Promise<T>, tries = 5): Promise<T> {
+    for (let i = 1; ; i++) {
+      try {
+        return await start(await this.real(named));
+      } catch (e) {
+        if ((e as { code?: unknown })?.code !== "EADDRINUSE" || i >= tries) throw e;
+        this.ports.set(named, this.pick());
+      }
+    }
+  }
+
   /** `url` with a named port on this machine swapped for the port it stands for, as a scenario's "http://localhost:7400". */
   async url(url: string): Promise<string> {
     const u = new URL(url);

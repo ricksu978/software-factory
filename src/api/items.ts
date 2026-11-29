@@ -6,7 +6,7 @@
 // body isn't stored, so `scope` is null.
 import type pg from "pg";
 import { revivable } from "../control/decisions.ts";
-import { criteriaWithScenarios, fixingCi, itemStanding, itemTime, verdicts } from "../http/routes.ts";
+import { answerDecision, answered, criteriaWithScenarios, fixingCi, itemStanding, itemTime, verdicts } from "../http/routes.ts";
 import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
@@ -61,6 +61,8 @@ export async function itemDetail(pool: pg.Pool, id: string, canOperate: boolean,
     // The API serves every stored transcript at /v1/blobs/{ref}, so each one is a link.
     linkBlobs: true,
     fixingCi: fixingCi(item.state, run, stages),
+    answered: await answered(pool, id, item.state),
+    decision: await answerDecision(pool, id, item.state),
     // PBI 366: the request the item waits on in FeatureChangeRequest, or null.
     featureChange: await featureChangeRequest(pool, id),
     // PBI 439: the rewrite proposed for a NotReady item's body, the current body beside it, each word that changes
