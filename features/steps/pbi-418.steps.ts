@@ -60,7 +60,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 After({ tags: "@pbi-418", ...long }, async function () {
   const c = (this as { pbi418?: Ctx }).pbi418;
   await cleanUp(shared(this));
-  for (const o of c?.others ?? []) if (o.server.listening) await new Promise<void>((resolve) => o.server.close(() => resolve()));
+  for (const o of c?.others ?? []) await new Promise<void>((resolve) => o.server.close(() => resolve()));
 });
 
 /** Takes `port` with an HTTP server that records every call it gets. */
@@ -74,10 +74,7 @@ async function takePort(c: Ctx, port: number): Promise<void> {
     o.server.once("error", resolve);
     o.server.listen({ port, exclusive: true }, () => resolve(null));
   });
-  // Another worker's server can take the port between the pick and this listen. The port is then taken before the BFF
-  // binds it all the same, which is what the scenario sets up, so it counts as taken. That server's calls can't be seen.
-  const inUse = (err as NodeJS.ErrnoException | null)?.code === "EADDRINUSE";
-  assert.ok(!err || inUse, `the other program couldn't take port ${port}: ${err?.message}`);
+  assert.ok(!err, `the other program couldn't take port ${port}: ${err?.message}`);
   c.others.push(o);
 }
 
