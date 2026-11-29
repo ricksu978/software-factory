@@ -64,16 +64,21 @@ type Ctx = {
   heads: number;
   /** How many statuses the factory had set when the owner moved the parent's board status, once the owner has. */
   ownerMovedAt?: number;
+  /**
+   * PBI 336: file each child with the labels the factory asks for, as the factory does since PBI 237, rather than
+   * always unlabelled.
+   */
+  asFiled?: boolean;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi227?: Ctx };
   w.pbi227 ??= { host: fakeRepoHost(), boards: [], sets: [], mirroring: "?", heads: 0 };
   return w.pbi227;
 }
 
 const pool = () => need().pool;
-const main = (world: object): Board => {
+export const main = (world: object): Board => {
   const k = ctx(world);
   assert.ok(k.boards[0], "the factory's database wasn't set up");
   return k.boards[0];
@@ -87,11 +92,17 @@ async function newSource(fieldMap: object): Promise<string> {
 }
 
 Before({ tags: "@pbi-227 and @db", ...long }, async function () {
+  await setUp(this);
+});
+
+/** This feature's database, boards, worker and real poller for a scenario, which PBI 336's scenarios share. */
+export async function setUp(world: object, opts: { asFiled?: boolean } = {}): Promise<void> {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
-  const k = ctx(this);
-  const c = ctx144(this);
+  const k = ctx(world);
+  k.asFiled = opts.asFiled;
+  const c = ctx144(world);
   k.boards.push({ c, sourceId: await newSource({ optInLabel: "factory", statusFor: {} }), oversized: new Set() });
   // A board's adapter for mirroring logs each status the factory sets, then sets it on the fake issue.
   const backlogFor = (sourceId: string): BacklogAdapter => {
@@ -107,18 +118,21 @@ Before({ tags: "@pbi-227 and @db", ...long }, async function () {
     };
   };
   k.worker = { pool: d.pool, backlogFor, repoHost: k.host };
-  const world = this;
   c.driver = async (c) => {
     await realPoll(world, main(world));
     c.polls++;
     countPass(world);
   };
-});
+}
 
 After({ tags: "@pbi-227", ...long }, async function () {
-  // This feature's own API, and PBI 131's server when its "a viewer opens Floor" opened one, since PBI 131's After
-  // only runs for its own scenarios.
-  const w = this as { pbi227?: Ctx; pbi131?: { server?: Server; close?: () => Promise<void> } };
+  await tearDown(this);
+});
+
+/** Closes this feature's own API, and PBI 131's server when its "a viewer opens Floor" opened one. */
+export async function tearDown(world: object): Promise<void> {
+  // PBI 131's After only runs for its own scenarios.
+  const w = world as { pbi227?: Ctx; pbi131?: { server?: Server; close?: () => Promise<void> } };
   await w.pbi227?.api?.close();
   for (const s of [w.pbi131]) {
     if (!s) continue;
@@ -128,7 +142,7 @@ After({ tags: "@pbi-227", ...long }, async function () {
       await new Promise<void>((resolve) => s.server!.close(() => resolve()));
     }
   }
-});
+}
 
 // ---- the repos and the real poller ----
 
@@ -188,19 +202,19 @@ async function realPoll(world: object, b: Board): Promise<void> {
     pool: pool(), adapter, repoHost: k.host, judge, sourceId: b.sourceId,
     split: {
       sop: { models: { coding: "coding-model" } }, agent: agent(c), seen: c.seen, effort: async () => "medium",
-      file: { board: unlabelledBoard(c), optInLabel: c.label, backlogStatus: c.backlogStatus, criteriaHeading: HEADING },
+      file: { board: k.asFiled ? scriptedBoard(c) : unlabelledBoard(c), optInLabel: c.label, backlogStatus: c.backlogStatus, criteriaHeading: HEADING },
     },
   });
   assert.ok(out && typeof out.seen === "number", "pollOnce returned no result for the source");
   await mirror(world);
 }
 
-async function stateOf(sourceId: string, externalId: string): Promise<ItemState | null> {
+export async function stateOf(sourceId: string, externalId: string): Promise<ItemState | null> {
   const r = await pool().query<{ state: ItemState }>("select state from item where source_id = $1 and external_id = $2", [sourceId, externalId]);
   return r.rows[0]?.state ?? null;
 }
 
-async function itemId(sourceId: string, externalId: string): Promise<string> {
+export async function itemId(sourceId: string, externalId: string): Promise<string> {
   const r = await pool().query<{ id: string }>("select id from item where source_id = $1 and external_id = $2", [sourceId, externalId]);
   assert.ok(r.rows[0], `the factory doesn't hold #${externalId}`);
   return r.rows[0].id;
@@ -237,13 +251,13 @@ function splitOf(parentTitle: string, titles: string[]): { body: string; criteri
   return { body, criteria, reply };
 }
 
-const issueNo = (s: string) => {
+export const issueNo = (s: string) => {
   const m = /^#(\d+)$/.exec(s);
   assert.ok(m, `"${s}" isn't an issue number`);
   return m[1];
 };
 
-const named = (s: string) => {
+export const named = (s: string) => {
   const m = /^#(\d+) (.+)$/.exec(s);
   assert.ok(m, `"${s}" isn't "#N Title"`);
   return { n: m[1], title: m[2] };
@@ -516,7 +530,7 @@ function list(html: string, from: number): List | null {
 const listAfter = (html: string, from: number) => list(html, from)?.kids ?? null;
 
 /** Run detail's children: the first list after the text "Split into". */
-function detailChildren(world: object): Child[] {
+export function detailChildren(world: object): Child[] {
   const html = pageHtml(world);
   const at = textAt(html, SPLIT_INTO);
   assert.ok(at >= 0, `the page doesn't show "${SPLIT_INTO}"`);
@@ -527,13 +541,13 @@ function detailChildren(world: object): Child[] {
 
 const show = (kids: Child[]) => kids.map((k) => `[${k.text}]`).join(" ") || "none";
 
-function childIn(kids: Child[], child: string): Child {
+export function childIn(kids: Child[], child: string): Child {
   const found = kids.filter((k) => k.text.includes(child));
   assert.equal(found.length, 1, `children shown: ${show(kids)}`);
   return found[0];
 }
 
-const hasWord = (text: string, word: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "u").test(text);
+export const hasWord = (text: string, word: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "u").test(text);
 
 function linksTo(kid: Child, child: string, url: string): boolean {
   const { n, title } = named(child);
@@ -581,7 +595,7 @@ Then("the line with the item's state shows {string}", function (state: string) {
 });
 
 /** Floor's row for an item, the first <li> or <tr> whose text holds its title (PBI 430). */
-function floorRow(world: object, title: string): ReturnType<typeof render> | null {
+export function floorRow(world: object, title: string): ReturnType<typeof render> | null {
   const html = pageHtml(world);
   for (const m of html.matchAll(/<(li|tr)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
     const r = render(m[2]);

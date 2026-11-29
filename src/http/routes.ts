@@ -27,6 +27,7 @@ import { zoneFrom } from "./format.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { BadRequest, readJson, type Handler } from "./server.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "./configuration.ts";
+import { itemPolicies } from "../store/policy-results.ts";
 import { activityPage, configurationPage, floorPage, noAccessPage, phase0Page, runDetailPage, signInPage, transcriptPage, type ActivityRow, type MainBreakRow, type Phase0Row, type Restart, type RunDetail, type Scenario } from "./views.ts";
 
 export type DashboardDeps = {
@@ -396,10 +397,7 @@ async function runDetail(deps: DashboardDeps, id: string, canOperate: boolean, i
        pr_number, pr_url, ended_at is null as open
      from run where item_id = $1 order by run_number desc, started_at desc limit 1`, [id],
   )).rows[0] ?? null;
-  const policies = (await pool.query(
-    `select distinct on (file, criterion_index) file, source, criterion, status, reason from policy_result
-     where item_id = $1 order by file, criterion_index, at desc`, [id],
-  )).rows;
+  const policies = await itemPolicies(pool, id);
   const stages = run ? (await pool.query("select * from stage_run where run_id = $1 order by started_at", [run.id])).rows : [];
   // A form shows only where a decision can still apply: an item still waiting, or one that timed out waiting.
   const open = (await pool.query("select kind, body from question where item_id = $1 and answer is null and closed_at is null order by asked_at desc limit 1", [id])).rows[0] ?? null;

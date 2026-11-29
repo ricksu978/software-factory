@@ -149,7 +149,8 @@ When(re(`"([^"]+)" opens item ([0-9]+)'s item page`), long, async function (logi
   ctx(this).page = { name: n, html: await itemPage(this, login, n) };
 });
 
-function pageOf(world: object, n: string): El {
+/** Item `n`'s item page as "... opens item N's item page" last opened it. PBI 339's steps read it too. */
+export function pageOf(world: object, n: string): El {
   const p = ctx(world).page;
   assert.ok(p, "no item page was opened");
   assert.equal(p.name, n, `item ${p.name}'s item page is the one open`);
