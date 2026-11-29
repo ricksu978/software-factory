@@ -4947,13 +4947,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       not on a person.
 
-      Its row reads as approved or answered and waiting for a cell,
+      Its row reads as waiting for a cell,
 
       with the stage it resumes at,
 
-      such as "Approved, waiting for a cell, resumes at red",
+      worded by the decision on its last answered question:
 
-      and its Run detail gives its state the same way (PBI 329).
+      approved scenarios read "Approved, waiting for a cell, resumes at red",
+
+      scenarios sent back for changes read "Sent back for changes, waiting for a cell, resumes at specify",
+
+      never as approved,
+
+      and an answered question reads "Answered, waiting for a cell, resumes at green".
+
+      Its Run detail gives its state the same way (PBI 329).
 
       That's only how the two pages read it:
 

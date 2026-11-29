@@ -7636,11 +7636,18 @@ from spec §6 rows 1 to 7:
       the InProgress ones included,
       and a line under it says how many more items are queued.
       A queued SignOff or NeedsInput row is an answered one,
-      so its State cell reads "Approved, waiting for a cell, resumes at red" or "Answered, waiting for a cell, resumes at green",
-      from `factoryQueue`'s `resumes_at`,
+      so its State cell reads as waiting for a cell,
+      worded by `factoryQueue`'s `decision`,
+      the decision on the item's last answered question:
+      `approve` reads "Approved, waiting for a cell, resumes at red",
+      `changes` reads "Sent back for changes, waiting for a cell, resumes at specify",
+      so scenarios sent back don't read as approved,
+      and `answer` reads "Answered, waiting for a cell, resumes at green".
+      The stage is `factoryQueue`'s `resumes_at`,
       the open run's `next_stage` (PBI 329).
       Run detail's state line reads the same for such an item,
-      from the `answered` flag `GET /v1/items/{id}` and today's Run detail both carry.
+      from the `answered` flag and the `decision` `GET /v1/items/{id}` and today's Run detail both carry,
+      which `answerDecision` in `src/http/routes.ts` reads.
       `waitingForCell` in `src/core/waiting-for-cell.ts` makes the label for today's dashboard and the SPA alike.
       The item's state stays SignOff or NeedsInput everywhere else,
       `GET /v1/floor`'s `state` included;
