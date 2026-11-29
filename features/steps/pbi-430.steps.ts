@@ -78,14 +78,14 @@ type Ctx = {
   tokenDays?: number;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi430?: Ctx };
   w.pbi430 ??= { start: Date.now() };
   return w.pbi430;
 }
 
 /** A time the feature names, "2026-11-27 09:00", on the scenario's clock. */
-function at(world: object, when: string): Date {
+export function at(world: object, when: string): Date {
   const t = Date.parse(`${when.replace(" ", "T")}:00Z`);
   assert.ok(!Number.isNaN(t), `"${when}" isn't a time`);
   return new Date(ctx(world).start - (FEATURE_NOW - t));
@@ -143,7 +143,7 @@ After({ tags: "@pbi-430", ...long }, async function () {
 
 // ---- items ----
 
-const idOf = (world: object, n: string | number) => itemOf(world, String(n)).id;
+export const idOf = (world: object, n: string | number) => itemOf(world, String(n)).id;
 
 /** Gives an item its title, on the board and in the factory. */
 async function titled(world: object, n: string, title: string | undefined): Promise<void> {
@@ -171,7 +171,7 @@ async function openRunId(id: string): Promise<string> {
 }
 
 /** Records a move of the item to `to` at `when`, as the state machine logs it. */
-async function moved(id: string, from: string, to: string, event: string, when: Date): Promise<void> {
+export async function moved(id: string, from: string, to: string, event: string, when: Date): Promise<void> {
   await pool().query(
     "insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 'pbi-430', $2, 'transition', $3)",
     [when, id, JSON.stringify({ from, to, event })],
@@ -212,7 +212,7 @@ async function notReady(world: object, n: string, lines: string[], since: Date):
 }
 
 /** An item that went to Failed after `event` at `since`, re-checked at `rechecked` when given. */
-async function failed(world: object, n: string, event: string, since: Date, rechecked: Date | null = null): Promise<string> {
+export async function failed(world: object, n: string, event: string, since: Date, rechecked: Date | null = null): Promise<string> {
   const id = await newItem(world, n, "Failed");
   await moved(id, event === "dod_failed" ? "Accepted" : "InProgress", "Failed", event, since);
   if (rechecked) {
@@ -522,7 +522,7 @@ When(re(`the operator opens the SPA's Floor`), long, async function () {
 });
 
 /** The Floor the operator last opened: the SPA's when they opened it, otherwise today's. */
-function floorOf(world: object): Floor {
+export function floorOf(world: object): Floor {
   const spa = ctx(world).spa;
   if (spa) return { kind: "spa", root: spa };
   const c = p89(world);
@@ -541,13 +541,13 @@ function named(world: object, which: string): Floor {
 const level = (e: El) => (/^h([1-6])$/.exec(e.tag) ? Number(e.tag[1]) : 0);
 const headings = (root: El) => all(root).filter((e) => level(e) > 0).map(text);
 
-type Row = { el: El; id: string | null; text: string };
+export type Row = { el: El; id: string | null; text: string };
 
-const RUN_LINK = /^\/(?:items|runs)\/([0-9a-f-]{36})$/;
-const runLinks = (e: El) => all(e).filter((x) => x.tag === "a" && RUN_LINK.test(x.attrs.href ?? ""));
+export const RUN_LINK = /^\/(?:items|runs)\/([0-9a-f-]{36})$/;
+export const runLinks = (e: El) => all(e).filter((x) => x.tag === "a" && RUN_LINK.test(x.attrs.href ?? ""));
 
 /** The list's rows, in order, read from a Floor that shows both lists. */
-function rows(world: object, list: string): Row[] {
+export function rows(world: object, list: string): Row[] {
   const root = floorOf(world).root;
   const hs = headings(root);
   assert.ok(hs.includes(WAITING) && hs.includes(LINE), `Floor doesn't show the two lists "${WAITING}" and "${LINE}": its headings are ${JSON.stringify(hs)}`);
@@ -565,14 +565,14 @@ function rows(world: object, list: string): Row[] {
 }
 
 /** The scenario's name for an item id, its number or its letter. */
-function nameOf(world: object, id: string | null): string {
+export function nameOf(world: object, id: string | null): string {
   for (const [name, it] of p265(world).items) if (it.id === id) return name;
   return id ?? "(a row for no item)";
 }
 
-const listed = (world: object, list: string) => rows(world, list).map((r) => nameOf(world, r.id));
+export const listed = (world: object, list: string) => rows(world, list).map((r) => nameOf(world, r.id));
 
-function rowFor(world: object, list: string, name: string): Row {
+export function rowFor(world: object, list: string, name: string): Row {
   const id = idOf(world, name);
   const all = rows(world, list).filter((r) => r.id === id);
   assert.ok(all.length > 0, `"${list}" doesn't list item ${name}: it lists ${listed(world, list).join(", ") || "nothing"}`);
