@@ -311,7 +311,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // 1. New and changed items, as the board read above listed them. If any of them fails to go in, the cursor stays put
   //    so the next poll lists it again.
   //    An item withdrawn before it was Queued that's listed again, its label back, returns to Eligible (PBI 168).
-  const unlisted = await each(listed.items, (fi) => `listing item ${fi.externalId}`, async (fi) => {
+  //    An issue number listed twice, from two repos, goes in as its first copy, as the board map above keeps it.
+  const firsts = new Map<string, FactoryItem>();
+  for (const fi of listed.items) if (!firsts.has(fi.externalId)) firsts.set(fi.externalId, onBoard?.get(fi.externalId) ?? fi);
+  const unlisted = await each([...firsts.values()], (fi) => `listing item ${fi.externalId}`, async (fi) => {
     fetched.set(fi.externalId, fi);
     const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
     await pool.query(

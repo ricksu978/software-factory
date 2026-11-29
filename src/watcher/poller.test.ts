@@ -124,6 +124,27 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(asked, [[queued.ext, first.repo]]);
   });
 
+  test("a listing holding one changed issue number from two repos resolves it to its first copy all poll (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const clash = { ...first, repo: "other/repo", labels: [...first.labels, "bug"] };
+    // Both copies changed since the cursor, so the listing holds both, as the board does.
+    fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [first, clash], board: [first, clash] });
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    const r = (await db.pool.query<{ repo: string | null; bug_label: boolean }>(
+      "select repo, bug_label from item where external_id = $1", [queued.ext],
+    )).rows[0];
+    assert.equal(r.repo, first.repo);
+    assert.equal(r.bug_label, first.labels.includes("bug"));
+    assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
   test("an item that passes the gate is Queued, with its results and readiness sha stored", async () => {
     const ext = await seed();
     await poll();
