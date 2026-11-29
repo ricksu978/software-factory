@@ -10,9 +10,9 @@ import { bodyDiff, type BodyLine } from "../gate/propose.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff, WAITS_ON_OWNER, type DiffLine, type FeatureChangeFile } from "../core/feature-change.ts";
 import { pauseActive } from "./configuration.ts";
 import { issueUrl } from "../core/links.ts";
-import { cost, featuresMissingLine, localTime, timeSpent, tokens } from "./format.ts";
+import { cost, failedLine, featuresMissingLine, localTime, timeSpent, tokens } from "./format.ts";
 import { clip, readConversation, type Entry, type Part, type ToolResult } from "../core/transcript.ts";
-import type { PartOf, ProductionLineRow, WaitingOnYouRow } from "./floor-lists.ts";
+import type { FailedRow, PartOf, ProductionLineRow, WaitingOnYouRow } from "./floor-lists.ts";
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? "")
@@ -324,13 +324,16 @@ const moreQueued = (n: number) => `${n} more ${n === 1 ? "item is" : "items are"
 /**
  * Floor: the factory's banners, its two lists (PBI 430), and an operator's Controls. "Waiting on you" holds what needs
  * the owner, oldest first. "Production Line" is a table of the factory's own work, In flight's columns filled for an
- * InProgress row, with a line under it for the queued items that didn't fit.
+ * InProgress row, with a line under it for the queued items that didn't fit. "Failed" (PBI 337) names every Failed item,
+ * with when and why it failed, until an operator re-queues it.
  */
 export function floorPage(f: {
   waitingOnYou: WaitingOnYouRow[];
   productionLine: ProductionLineRow[];
   /** How many queued items didn't fit in productionLine. */
   productionMore: number;
+  /** PBI 337: every Failed item, oldest failure first. */
+  failed?: FailedRow[];
   waitingCount: number;
   capacity: number;
   factory: { kind: string; reason: string }[];
@@ -358,6 +361,7 @@ export function floorPage(f: {
     ? `<h2>Controls</h2>${overrideForm([["pause", "Pause"], ["drain", "Drain"], ["resume", "Resume"], ["kill", "Kill switch"], ["restart", "Prepare restart"]], null)}`
     : "";
   const waiting = f.waitingOnYou.map((w) => `<li>${named(w)}${partOf(w.partOf)} <span class="muted">${escapeHtml(w.state)}${w.since ? `, waiting ${escapeHtml(age(w.since))}` : ""}</span>${st(w.id)} ${waitsOnYou(w, zone)}</li>`);
+  const failed = (f.failed ?? []).map((r) => `<li>${named(r)}${partOf(r.partOf)} <span class="muted">${escapeHtml(failedLine(r.event, r.failed_at, zone))}</span></li>`);
   const badges = (r: ProductionLineRow) => r.badges.map((b) => ` <span class="badge">${escapeHtml(b)}</span>`).join("");
   const line = f.productionLine.map((r) => r.state === "InProgress"
     ? `<tr><td>${named(r)}${partOf(r.partOf)}${badges(r)}${st(r.id)}</td><td>${escapeHtml(r.state)}</td><td>${r.ci_failure ? fixingCiStage(r.ci_failure) : escapeHtml(r.stage ?? "")}</td><td>${escapeHtml(age(r.since))}</td>${costCell(r.cost)}</td><td class="muted">${escapeHtml(r.message ?? "")}</td></tr>`
@@ -371,6 +375,8 @@ ${line.length ? `<table><thead><tr><th scope="col">Item</th><th scope="col">Stat
 ${line.join("\n")}
 </tbody></table>` : `<p class="muted">Nothing is in production.</p>`}
 ${f.productionMore > 0 ? `<p class="muted">${moreQueued(f.productionMore)}</p>` : ""}
+<h2>Failed</h2>
+${failed.length ? `<ol>${failed.join("")}</ol>` : `<p class="muted">No item has failed.</p>`}
 ${controls}
 <script>
 // Floor updates live from the event log: reload a second after the last event, so a burst reloads once. While an

@@ -263,9 +263,13 @@ Then(re(`"Failed" lists no items`), function () {
 
 Then(re(`item ([0-9]+)'s row in "Failed" says it failed at (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)`), function (n: string, when: string) {
   const r = failedRow(this, n);
-  // The feature's time is UTC. The row shows the scenario's shifted time, in the viewer's zone.
+  // The feature's time is the viewer's, so it's read back to UTC at the feature's own date, then shifted to the
+  // scenario's clock and shown in the viewer's zone, as the row shows it.
   const zone = zoneOf(this);
-  const want = localTime(at(this, when), zone);
+  const asUtc = Date.parse(`${when.replace(" ", "T")}:00Z`);
+  const offset = Date.parse(`${localTime(new Date(asUtc), zone).replace(" ", "T")}:00Z`) - asUtc;
+  const utc = new Date(asUtc - offset).toISOString().slice(0, 16).replace("T", " ");
+  const want = localTime(at(this, utc), zone);
   assert.ok(r.text.includes(want), `item ${n}'s row in "${LIST}" doesn't say it failed at ${want} (the feature's ${when} in ${zone}): ${r.text}`);
 });
 

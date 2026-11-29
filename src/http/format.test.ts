@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { cost, featuresMissingLine, localTime, timeSpent, tokens, zoneFrom } from "./format.ts";
+import { cost, failedLine, featuresMissingLine, localTime, timeSpent, tokens, zoneFrom } from "./format.ts";
 
 describe("tokens (PBI 189)", () => {
   test("a count under 1,000 shows as is", () => {
@@ -75,4 +75,19 @@ test("the line for a re-queued merged item whose feature files are gone from mai
   assert.match(line, /^Its feature files are no longer on main: features\/pbi-482-orders\.feature\. /);
   assert.match(line, /stays Accepted until CI passes on a main commit that has them again\.$/);
   assert.match(featuresMissingLine("main", ["a.feature", "b.feature"]), /on main: a\.feature and b\.feature\./);
+});
+
+describe("failedLine (PBI 337)", () => {
+  const at = new Date("2026-11-26T09:00:00Z");
+  test("a stage that ran out of retries says so, with when it failed in the viewer's zone", () => {
+    assert.equal(failedLine("retries_exhausted", at, "UTC"), "Failed at 2026-11-26 09:00: a stage ran out of retries (retries_exhausted).");
+    assert.equal(failedLine("retries_exhausted", at, "Europe/Berlin"), "Failed at 2026-11-26 10:00: a stage ran out of retries (retries_exhausted).");
+  });
+  test("a merge that failed CI on main says so", () => {
+    assert.equal(failedLine("dod_failed", at, "UTC"), "Failed at 2026-11-26 09:00: CI failed on its merge to main (dod_failed).");
+  });
+  test("any other way names its event, and an unknown time or event is left out", () => {
+    assert.equal(failedLine("moved", at, "UTC"), "Failed at 2026-11-26 09:00 after the event moved.");
+    assert.equal(failedLine(null, null, "UTC"), "Failed.");
+  });
 });

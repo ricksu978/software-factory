@@ -48,6 +48,8 @@ export type FloorData = {
   productionLine: ProductionLineRow[];
   /** PBI 430: how many queued items didn't fit in productionLine. */
   productionMore: number;
+  /** PBI 337: every Failed item, oldest failure first. Absent from an API older than PBI 337. */
+  failed?: FailedRow[];
   waitingCount: number;
   capacity: number;
   /** The factory-wide overrides in force. */
@@ -90,6 +92,12 @@ export type WaitingOnYouRow = Named & OpenPr & {
   feature_change?: boolean;
   partOf: PartOf;
 };
+
+/**
+ * PBI 337: a row of "Failed". `failed_at` is its last move to Failed, as an ISO time, and `event` the event it moved on:
+ * `retries_exhausted`, `dod_failed`, or another.
+ */
+export type FailedRow = Named & { failed_at: string | null; event: string | null; partOf: PartOf };
 
 /** PBI 430: a row of "Production Line", with In flight's columns for an InProgress item and null ones for a queued item. */
 export type ProductionLineRow = Named & OpenPr & {

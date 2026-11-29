@@ -48,6 +48,16 @@ export type ProductionLineRow = Issue & OpenPr & {
   partOf: PartOf;
 };
 
+/** PBI 337: a row of "Failed", every Failed item, with its last move to Failed and that move's event. */
+export type FailedRow = Issue & {
+  id: string; title: string;
+  /** When it last went to Failed, or null when the log holds no move there. */
+  failed_at: Date | null;
+  /** The event it went to Failed on: `retries_exhausted`, `dod_failed`, or another. */
+  event: string | null;
+  partOf: PartOf;
+};
+
 export type TwoLists = { waitingOnYou: WaitingOnYouRow[]; productionLine: ProductionLineRow[]; productionMore: number };
 
 function once<T extends { id: string }>(rows: T[], taken: Set<string>): T[] {

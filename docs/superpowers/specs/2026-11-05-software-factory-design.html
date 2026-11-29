@@ -4989,6 +4989,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       or that it's not yet re-checked (PBI 369).
 
+      Below "Production Line",
+
+      a list headed "Failed" names every Failed item,
+
+      whichever way it failed,
+
+      with its issue number and its title linked to its Run detail.
+
+      Each row says when the item last went to Failed,
+
+      in the viewer's time zone,
+
+      and why:
+
+      CI failed on its merge to main (<code>dod_failed</code>),
+
+      or a stage ran out of retries (<code>retries_exhausted</code>).
+
+      An item leaves the list once it leaves Failed,
+
+      through an operator's re-queue or the factory's re-check,
+
+      and with no Failed item the list says "No item has failed" (PBI 337).
+
       Updates live from the event log.
 
       The SPA's Floor follows <code>/bff/v1/events</code>,
