@@ -2563,9 +2563,9 @@ export type FactoryWebhookEvent =
   | { kind: "ignored" };
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string }>;
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  openDependencies(externalId: string): Promise<string[]>;
+  openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
   setStatus(externalId: string, status: string): Promise<void>;
@@ -2704,6 +2704,21 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       A user-owned project has no `projects_v2_item` webhook,
       and an organization's names an item node rather than an issue number,
       so `parseWebhook` maps it to `ignored` and the next poll picks the change up.
+    - **One board read per poll (PBI 470).**
+      Each read pages through the whole board,
+      100 items a page.
+      `listEligible` hands back every item it found as `board`,
+      so the poller reads the board once a poll.
+      `openDependencies` given the item's repo asks GitHub about that one issue and pages through no board.
+      `claim`,
+      `comment`,
+      `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
+      and read the board again only for an item that read didn't see.
+      A page whose answer holds no project node fails the read with an error that names the board,
+      such as `the board acme project 7`,
+      and says GitHub's answer had no project,
+      never a `TypeError`.
+      The poll fails and the next one tries again.
     - **Tokens.**
       Board reads and writes use `projectToken` when `owner.type` is `user`,
       and the App's installation token when it's `org`.
@@ -2957,11 +2972,20 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     It runs first,
     so step 1 never sends such a parent back to Eligible when its label is back,
     and step 1 skips one whose sub-issues this step couldn't read;
-  - lists new and changed eligible items from the cursor;
+  - lists new and changed eligible items from the cursor.
+    The listing is the poll's one board read,
+    made before the first step,
+    and when the backlog hands back its `board`,
+    each later step looks its items up there,
+    not through `getItem`,
+    and passes `openDependencies` the item's repo from it.
+    An item missing from that read is off the board.
+    A change made on the board while the poll runs is newer than the cursor the read saves,
+    so the next poll lists it (PBI 470);
   - reads `prState` for every InReview item,
     before any withdrawal,
     so a PR merged just before its item closed still counts as a merge;
-  - calls `getItem` for every item the factory holds in Eligible,
+  - calls `getItem`, or looks in the poll's read, for every item the factory holds in Eligible,
     NotReady,
     Queued,
     InProgress,

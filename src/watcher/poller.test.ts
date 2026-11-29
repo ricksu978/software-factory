@@ -74,6 +74,35 @@ describe("pollOnce", dbTest, () => {
     judged = [];
   });
 
+  test("a poll whose listing hands back the board looks every item up there, and reads dependencies in its repo (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const review = await held("InReview", { pr: true });
+    const gone = await held("InReview", { pr: true });
+    const fresh = await seed();
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const board = async () => (await Promise.all([queued.ext, review.ext, fresh].map((e) => fake.adapter.getItem(e)))).filter((i) => i !== null);
+    const onBoard = await board();
+    // Item `gone` was taken off the board, so the read neither lists it nor finds it.
+    fake.adapter.listEligible = async (cursor) => {
+      const l = await list(cursor);
+      return { ...l, items: l.items.filter((i) => i.externalId !== gone.ext), board: onBoard };
+    };
+    fake.adapter.getItem = async (ext) => {
+      throw new Error(`the poll read the board again for item ${ext}`);
+    };
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    assert.equal((await row(gone.ext)).state, "Abandoned");
+    assert.equal((await row(queued.ext)).state, "Queued");
+    assert.equal((await row(review.ext)).state, "InReview");
+    assert.equal((await row(fresh)).state, "Queued");
+    assert.deepEqual(asked.sort(), [[queued.ext, REPO], [review.ext, REPO], [fresh, REPO]].sort());
+  });
+
   test("an item that passes the gate is Queued, with its results and readiness sha stored", async () => {
     const ext = await seed();
     await poll();

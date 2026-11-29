@@ -172,8 +172,12 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     };
   };
 
-  // ponytail: every read scans the whole board, 100 items a page; fine for a personal board, index by issue if it grows.
+  // Each read pages through the whole board, 100 items a page. A poll reads it once (PBI 470): listEligible hands the
+  // poller every item it found, and the writes after it find an item's repo and project item in what the last read
+  // saw, so none of them reads the board again. An item that read didn't see is looked for in a fresh read.
   // externalId is the issue number, so a board mixing repos with clashing numbers resolves to the first one.
+  let seen = new Map<string, Located>();
+  const boardName = `the board ${cfg.owner.login} project ${cfg.projectNumber}`;
   const scan = async (): Promise<Located[]> => {
     const p = await resolve();
     const gh = await board();
@@ -181,17 +185,21 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     let after: string | null = null;
     do {
       const res: any = await gh.graphql(ITEMS, { id: p.id, after });
-      const page = res.node.items;
+      const page = res?.node?.items;
+      if (!page) throw new Error(`reading ${boardName} failed: GitHub's answer had no project`);
       for (const raw of page.nodes as RawItem[]) {
         const item = toItem(raw, out.length + 1, p.id);
         if (item) out.push({ item, itemId: raw.id });
       }
       after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     } while (after);
+    const fresh = new Map<string, Located>();
+    for (const l of out) if (!fresh.has(l.item.externalId)) fresh.set(l.item.externalId, l);
+    seen = fresh;
     return out;
   };
   const locate = async (externalId: string): Promise<Located> => {
-    const found = (await scan()).find((l) => l.item.externalId === externalId);
+    const found = seen.get(externalId) ?? (await scan()).find((l) => l.item.externalId === externalId);
     if (!found) throw new Error(`no issue #${externalId} on project ${cfg.projectNumber}`);
     return found;
   };
@@ -314,15 +322,16 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       // >= rather than >: timestamps have one-second precision, and the poller's upsert makes a repeat harmless.
       const items = all.map((l) => l.item).filter((i) => !i.closed && i.labels.includes(cfg.fieldMap.optInLabel) && i.updatedAt >= since);
       const newest = all.map((l) => l.item.updatedAt).sort().at(-1);
-      return { items, cursor: newest ?? since };
+      return { items, cursor: newest ?? since, board: all.map((l) => l.item) };
     },
 
     async getItem(externalId) {
       return (await scan()).find((l) => l.item.externalId === externalId)?.item ?? null;
     },
 
-    async openDependencies(externalId) {
-      const i = await issue(externalId);
+    async openDependencies(externalId, repo) {
+      const [owner, name] = repo ? repo.split("/") : [];
+      const i = owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
       const blockers = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { ...i, per_page: 100 })).data as { number: number; state: string }[];
       return blockers.filter((b) => b.state === "open").map((b) => String(b.number));
     },

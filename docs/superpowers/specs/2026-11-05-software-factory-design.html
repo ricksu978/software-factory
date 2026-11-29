@@ -550,6 +550,16 @@ flowchart LR
 
       and polls every 5 minutes to catch missed events.
 
+      Each poll reads the board once,
+
+      and every step of it takes the items,
+
+      their fields and their repos from that one read,
+
+      an item's open dependencies included (PBI 470).
+
+      A change made on the board while a poll runs reaches the item by the end of the next poll.
+
       Each backlog system gets its own adapter,
 
       described below.
