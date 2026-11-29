@@ -550,6 +550,24 @@ flowchart LR
 
       and polls every 5 minutes to catch missed events.
 
+      Each poll reads the board once,
+
+      and every step of it takes the items,
+
+      their fields and their repos from that one read,
+
+      an item's open dependencies included (PBI 470).
+
+      An issue number the board holds from two repos resolves to its first copy there,
+
+      in the poll and in the writes alike,
+
+      and a status write GitHub refuses for a project item that read saw reads the board again,
+
+      as happens once an issue is taken off the board and put back.
+
+      A change made on the board while a poll runs reaches the item by the end of the next poll.
+
       Each backlog system gets its own adapter,
 
       described below.
