@@ -12,7 +12,7 @@ import { issueRepos } from "../store/issues.ts";
 import { repoName } from "../store/runs.ts";
 import { withTx } from "../store/db.ts";
 import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, moveInQueue, nextUp } from "../store/items.ts";
-import { PRODUCTION_LINE_ROWS, twoLists, type ProductionLineRow, type WaitingOnYouRow } from "./floor-lists.ts";
+import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "./floor-lists.ts";
 import { readinessChecks, readinessSpend } from "../store/readiness-checks.ts";
 import { activeOverrides, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { readCellImage } from "../store/cell-image.ts";
@@ -23,7 +23,7 @@ import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { requireRole, type Auth, type Role } from "./auth.ts";
 import { zoneFrom } from "./format.ts";
-import { failedOnMain } from "../store/rechecks.ts";
+import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { BadRequest, readJson, type Handler } from "./server.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "./configuration.ts";
 import { activityPage, configurationPage, floorPage, noAccessPage, phase0Page, runDetailPage, signInPage, transcriptPage, type ActivityRow, type MainBreakRow, type Phase0Row, type Restart, type RunDetail, type Scenario } from "./views.ts";
@@ -59,20 +59,37 @@ const FACTORY_KINDS: OverrideKind[] = ["pause", "resume", "drain", "kill", "rest
 const ITEM_KINDS: OverrideKind[] = ["hold", "unhold", "stop_run", "requeue", "start_now", "move_up", "move_down"];
 
 /**
+ * True for a SignOff or NeedsInput item whose question was answered, with no newer open question: it waits for a cell,
+ * not on a person (Run contract 3, PBI 329).
+ */
+export async function answered(pool: pg.Pool, id: string, state: string): Promise<boolean> {
+  return (await answerDecision(pool, id, state)) !== null;
+}
+
+/**
+ * The decision on the last answered question of an answered item, as `answered` reads it: approve, changes or answer.
+ * Null for an item that isn't answered. Floor and the item page word the label by it, so scenarios sent back for
+ * changes don't read as approved.
+ */
+export async function answerDecision(pool: pg.Pool, id: string, state: string): Promise<string | null> {
+  if (state !== "SignOff" && state !== "NeedsInput") return null;
+  const r = (await pool.query<{ decision: string | null }>(
+    `select (select q.decision from question q where q.item_id = i.id and q.answer is not null
+               order by q.answered_at desc nulls last, q.asked_at desc limit 1) as decision
+     from item i where i.id = $1
+       and exists (select from question q where q.item_id = i.id and q.answer is not null)
+       and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
+  )).rows[0];
+  return r ? (r.decision ?? "answer") : null;
+}
+
+/**
  * Which of PBI 265's selection overrides an item takes. Start now fits an item that can still be picked up: Eligible,
  * NotReady, Queued, or waiting on a question that's been answered. Move up and Move down fit an item in the factory
  * queue: Queued, or answered.
  */
 export async function selectable(pool: pg.Pool, id: string, state: string): Promise<{ startable: boolean; movable: boolean }> {
-  let answered = false;
-  if (state === "SignOff" || state === "NeedsInput") {
-    answered = (await pool.query(
-      `select from item i where i.id = $1
-         and exists (select from question q where q.item_id = i.id and q.answer is not null)
-         and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
-    )).rowCount === 1;
-  }
-  const movable = state === "Queued" || answered;
+  const movable = state === "Queued" || (await answered(pool, id, state));
   return { startable: movable || state === "Eligible" || state === "NotReady", movable };
 }
 // The paths the cell API hands out: transcripts/<run>/<stage>-<attempt>.jsonl and reports/<run>/<stage>-<attempt>.ndjson.
@@ -193,12 +210,14 @@ export async function floor(pool: pg.Pool) {
   // PBI 369: each item that failed its Definition of Done on main, since its move to Failed, and when the factory
   // last re-checked it.
   const failed = await failedOnMain(pool);
+  // PBI 337: every Failed item, whichever way it failed, for Floor's "Failed" list.
+  const allFailed = await failedItems(pool);
   // PBI 430: each split child the factory holds, with the parent it's part of.
   const parents = new Map((await pool.query<{ child: string; id: string; external_id: string }>(
     `select c.id as child, p.id, p.external_id from split_child sc join item p on p.id = sc.parent_id
      join item c on c.source_id = p.source_id and c.external_id = sc.external_id`,
   )).rows.map((r) => [r.child, { id: r.id, external_id: r.external_id }]));
-  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed].map((r) => r.id));
+  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed, ...allFailed].map((r) => r.id));
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
   const part = (id: string) => parents.get(id) ?? null;
   const waiting: Omit<WaitingOnYouRow, "repo">[] = [
@@ -210,7 +229,7 @@ export async function floor(pool: pg.Pool) {
   ];
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
-    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id),
+    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({
@@ -219,8 +238,9 @@ export async function floor(pool: pg.Pool) {
     claimable: withRepo(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
     queue: withRepo(queue.map(queued)),
   });
+  const failedList: FailedRow[] = withRepo(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
   return {
-    ...lists, waitingCount, capacity, factory, keys,
+    ...lists, failed: failedList, waitingCount, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
     restart, running, cellImage: await readCellImage(pool),
   };
@@ -415,6 +435,8 @@ async function runDetail(deps: DashboardDeps, id: string, canOperate: boolean, i
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null }, run, policies, stages, readiness: await readinessChecks(pool, id), question, criteria, scope, pending, features,
     verdicts: await verdicts(deps, item.external_id, stages), linkBlobs: Boolean(deps.readBlob),
     fixingCi: fixingCi(item.state, run, stages),
+    answered: await answered(pool, id, item.state),
+    decision: await answerDecision(pool, id, item.state),
     durations: await itemTime(pool, id, item.state, (deps.now ?? (() => new Date()))()),
     ruleChanges: await ruleChangesOf(pool, id, isOwner),
     rewrite: item.state === "NotReady" ? await rewriteOf(pool, id, isOwner && !!deps.rewrites) : null,

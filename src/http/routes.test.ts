@@ -283,6 +283,19 @@ describe("dashboard routes", dbTest, () => {
     assert.deepEqual(ev, { actor: "human", actor_id: userId, consumer: "decision_announcement" });
   });
 
+  test("PBI 329: scenarios sent back for changes read as sent back and waiting for a cell, not as approved", async () => {
+    await person("po", "operator", true);
+    const { id } = await item("SignOff");
+    await db.pool.query("insert into run (item_id, run_number, next_stage, scenarios_sha) values ($1, 1, 'sign-off', 'abc')", [id]);
+    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'q')", [id]);
+    assert.equal((await post(`/items/${id}/signoff`, "po", "decision=changes&note=Wrong+month")).status, 303);
+    const page = (await get(`/items/${id}`, "po")).html;
+    assert.match(page, /Sent back for changes, waiting for a cell, resumes at specify/);
+    const floor = (await get(`/`, "po")).html;
+    assert.match(floor, /<td>Sent back for changes, waiting for a cell, resumes at specify<\/td>/);
+    assert.doesNotMatch(page + floor, /Approved, waiting for a cell/);
+  });
+
   test("a path with dot segments never signs in or reaches a dashboard route", async () => {
     await person("po", "owner", true);
     const { id } = await item("SignOff");

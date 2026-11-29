@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { activityPage, blockedReason, claimLines, configurationPage, floorPage, issueRef, phase0Page, prLink, runDetailPage, standing, type RunDetail } from "./views.ts";
-import type { ProductionLineRow, WaitingOnYouRow } from "./floor-lists.ts";
+import type { FailedRow, ProductionLineRow, WaitingOnYouRow } from "./floor-lists.ts";
 
 describe("activityPage", () => {
   const at = new Date("2026-11-07T09:05:00Z");
@@ -177,7 +177,7 @@ describe("Floor's two lists (PBI 430)", () => {
 
   test("shows the two lists, each saying when it's empty, and none of the eight old sections", () => {
     const html = floorPage(base, null);
-    assert.deepEqual([...html.matchAll(/<h2>([^<]+)<\/h2>/g)].map((m) => m[1]), ["Waiting on you", "Production Line", "Controls"]);
+    assert.deepEqual([...html.matchAll(/<h2>([^<]+)<\/h2>/g)].map((m) => m[1]), ["Waiting on you", "Production Line", "Failed", "Controls"]);
     assert.match(section(html, "Waiting on you"), /Nothing waits on you\./);
     assert.match(section(html, "Production Line"), /Nothing is in production\./);
   });
@@ -206,6 +206,39 @@ describe("Floor's two lists (PBI 430)", () => {
     assert.match(rows, /<p class="muted">2 more items are queued\.<\/p>/);
     assert.match(section(floorPage({ ...base, productionMore: 1, productionLine: [lineRow({ id: "b" })] }, null), "Production Line"), /1 more item is queued\./);
     assert.doesNotMatch(floorPage({ ...base, productionLine: [lineRow({ id: "b" })] }, null), /more items? (is|are) queued/);
+  });
+
+  test("shows a queued SignOff or NeedsInput row as approved or answered and waiting for a cell (PBI 329)", () => {
+    const rows = section(floorPage({ ...base, productionLine: [
+      lineRow({ id: "s", state: "SignOff", resumes_at: "red" }),
+      lineRow({ id: "n", state: "NeedsInput", resumes_at: "green" }),
+    ] }, null), "Production Line");
+    assert.match(rows, /<td>Approved, waiting for a cell, resumes at red<\/td>/);
+    assert.match(rows, /<td>Answered, waiting for a cell, resumes at green<\/td>/);
+    assert.doesNotMatch(rows, /SignOff|NeedsInput/);
+  });
+});
+
+describe("Floor's Failed list (PBI 337)", () => {
+  const base = { ...noLists, waitingCount: 0, capacity: 3, factory: [], canOperate: true };
+  const section = (html: string) => html.slice(html.indexOf("<h2>Failed</h2>"), html.indexOf("<h2>", html.indexOf("<h2>Failed</h2>") + 1));
+  const failedRow = (extra: Partial<FailedRow> & { id: string }): FailedRow => ({
+    external_id: "482", repo: null, title: "Export orders", failed_at: new Date("2026-11-26T09:00:00Z"), event: "retries_exhausted", partOf: null, ...extra,
+  });
+
+  test("says no item has failed when none has", () => {
+    assert.match(section(floorPage(base, null)), /<p class="muted">No item has failed\.<\/p>/);
+  });
+
+  test("names each Failed item, its title linked to its Run detail, with when and why it failed in the viewer's zone", () => {
+    const html = floorPage({ ...base, zone: "Europe/Berlin", failed: [
+      failedRow({ id: "a" }),
+      failedRow({ id: "b", external_id: "483", title: "Broke <main>", event: "dod_failed", failed_at: new Date("2026-11-25T14:30:00Z") }),
+    ] }, null);
+    const list = section(html);
+    assert.match(list, /<li>#482 <a href="\/items\/a">Export orders<\/a> <span class="muted">Failed at 2026-11-26 10:00: a stage ran out of retries \(retries_exhausted\)\.<\/span><\/li>/);
+    assert.match(list, /<li>#483 <a href="\/items\/b">Broke &lt;main&gt;<\/a> <span class="muted">Failed at 2026-11-25 15:30: CI failed on its merge to main \(dod_failed\)\.<\/span><\/li>/);
+    assert.doesNotMatch(list, /No item has failed/);
   });
 });
 
@@ -374,6 +407,15 @@ describe("runDetailPage at sign-off", () => {
 
   test("shows no Scope section when there's no scope", () => {
     assert.doesNotMatch(runDetailPage(detail(), null), /<h2>Scope<\/h2>/);
+  });
+
+  test("gives an approved item's state as approved and waiting for a cell, and a waiting one's as SignOff (PBI 329)", () => {
+    const run = { next_stage: "red" } as RunDetail["run"];
+    const approved = runDetailPage(detail({ run, question: null, criteria: null, answered: true }), null);
+    assert.match(approved, /<p>Approved, waiting for a cell, resumes at red<\/p>/);
+    const waiting = runDetailPage(detail({ run: { next_stage: "sign-off" } as RunDetail["run"] }), null);
+    assert.match(waiting, /<p>SignOff, resumes at sign-off<\/p>/);
+    assert.doesNotMatch(waiting, /waiting for a cell/);
   });
 });
 

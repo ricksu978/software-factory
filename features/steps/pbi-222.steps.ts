@@ -153,7 +153,7 @@ export async function startCellApi(world: object, port: number): Promise<void> {
     return;
   }
   try {
-    c.cellApi = await mod.serveCellApi(deps(world), await scenarioPorts(world).real(port));
+    c.cellApi = await scenarioPorts(world).listen(port, (real) => mod.serveCellApi!(deps(world), real));
     // PBI 16's Thens check the cell API it calls is up.
     p16ctx(world).server = c.cellApi.server;
   } catch (e) {
@@ -164,7 +164,7 @@ export async function startCellApi(world: object, port: number): Promise<void> {
 async function startControl(world: object, port: number): Promise<void> {
   const c = ctx(world);
   const mod = (await load<MainModule>("src/main.ts"))!;
-  c.control = await mod.serveControl(deps(world), await scenarioPorts(world).real(port));
+  c.control = await scenarioPorts(world).listen(port, (real) => mod.serveControl(deps(world), real));
   p16ctx(world).server = c.control.server;
 }
 

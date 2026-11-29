@@ -123,6 +123,9 @@ Given("the factory holds an item in state {string}", long, async function (state
 // One step for both: Cucumber ignores the keyword. Before the scenario holds the item it's the setup, and after, the
 // outcome, which needs a poll to have run.
 Given("the factory holds item {int} in state {string}", long, async function (n: number, state: string) {
+  // PBI 337's scenarios read the state of an item their own steps set up, through `holdsItemIn`.
+  const own = (this as { holdsItemIn?: (n: number, state: string) => Promise<void> }).holdsItemIn;
+  if (own) return own(n, state);
   const c = pollCtx(this);
   if (!c.extIds.includes(String(n))) {
     await hold(this, state, String(n));

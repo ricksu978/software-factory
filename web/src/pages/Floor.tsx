@@ -1,13 +1,16 @@
 // Floor in the SPA (redesign step 8b): the factory's banners, its two lists, "Waiting on you" and "Production Line"
 // (PBI 430), and an operator's Controls, as today's Floor in src/http/views.ts shows them. Since step 8c (PBI 280) it
 // also shows when the worker last ticked, with the count of outbox rows set aside beside it, and a "Scheduler not
-// ticking" banner once that heartbeat is more than a minute old.
+// ticking" banner once that heartbeat is more than a minute old. Since PBI 337 it lists every Failed item under
+// "Failed", with when and why it failed.
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CiFailure, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
+import { failedLine } from "../../../src/http/format.ts";
+import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { PATHS, runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
@@ -54,7 +57,7 @@ function LineRow({ r, now, standing }: { r: ProductionLineRow; now: Date; standi
         {standing}
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
       </TableCell>
-      <TableCell>{r.state}</TableCell>
+      <TableCell>{busy ? r.state : queuedState(r)}</TableCell>
       <TableCell>{busy ? (r.ci_failure ? <FixingCiStage f={r.ci_failure} /> : r.stage ?? "") : ""}</TableCell>
       <TableCell>{busy ? age(r.since, now) : ""}</TableCell>
       {busy ? <CostCell usd={r.cost} /> : <TableCell />}
@@ -190,6 +193,13 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
         </Table>
       ) : <Empty>Nothing is in production.</Empty>}
       {f.productionMore > 0 && <Empty>{moreQueued(f.productionMore)}</Empty>}
+      <H2>Failed</H2>
+      <List empty="No item has failed." rows={(f.failed ?? []).map((r) => (
+        <li key={r.id}>
+          <ItemName r={r} /><PartOfLink p={r.partOf} />{" "}
+          <span className="text-muted-foreground">{failedLine(r.event, r.failed_at ? new Date(r.failed_at) : null, zone)}</span>
+        </li>
+      ))} />
       {f.canOperate && (
         <>
           <H2>Controls</H2>
