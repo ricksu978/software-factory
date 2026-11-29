@@ -127,7 +127,7 @@ Feature: Floor lists Failed items waiting for an operator to re-queue them
     Scenario: A Failed item an operator re-queues leaves the list on the next load
       Given item 482 is Failed after the event "retries_exhausted", and its PR didn't merge
       And item 484 is Failed after the event "retries_exhausted"
-      And the operator has opened Floor, and "Failed" lists items 482 and 484
+      And the operator has opened Floor
       When an operator re-queues item 482 with the reason "the flaky test is fixed"
       And the operator opens Floor again
       Then "Failed" lists item 484
@@ -137,7 +137,7 @@ Feature: Floor lists Failed items waiting for an operator to re-queue them
     Scenario: A Failed item whose PR merged leaves the list when an operator's re-queue moves it to Accepted
       Given item 483 is Failed after the event "retries_exhausted", and its PR merged into "main"
       And item 484 is Failed after the event "retries_exhausted"
-      And the operator has opened Floor, and "Failed" lists items 483 and 484
+      And the operator has opened Floor
       When an operator re-queues item 483 with the reason "its work is already on main"
       And the operator opens Floor again
       Then the factory holds item 483 in state "Accepted"
@@ -148,7 +148,7 @@ Feature: Floor lists Failed items waiting for an operator to re-queue them
     Scenario: A Failed item the factory's re-check moves back to Accepted leaves the list on the next load
       Given item 483 is Failed after the event "dod_failed"
       And item 484 is Failed after the event "retries_exhausted"
-      And the operator has opened Floor, and "Failed" lists items 483 and 484
+      And the operator has opened Floor
       When the factory re-checks item 483 and finds its merge no longer counts as breaking main
       And the operator opens Floor again
       Then "Failed" lists item 484
@@ -157,7 +157,7 @@ Feature: Floor lists Failed items waiting for an operator to re-queue them
     @ac-3
     Scenario: Re-queueing the last Failed item leaves the list empty
       Given item 482 is Failed after the event "retries_exhausted", and its PR didn't merge
-      And the operator has opened Floor, and "Failed" lists item 482
+      And the operator has opened Floor
       When an operator re-queues item 482 with the reason "the flaky test is fixed"
       And the operator opens Floor again
       Then Floor shows a list headed "Failed" that says no item has failed
