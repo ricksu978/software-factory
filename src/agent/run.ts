@@ -8,6 +8,7 @@ import { fenced } from "../core/fence.ts";
 import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
+import { briefLine } from "./brief.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
@@ -128,9 +129,16 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
 /** The SDK's `query`, which sends the call to the model. Tests pass one that records each request instead (PBI 319). */
 export type Send = (q: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 
+/**
+ * Sends the call and folds its messages. Its transcript starts with the brief line (PBI 326), which onMessage hears
+ * first, so a running attempt's transcript so far shows the brief too.
+ */
 export async function runAgent(a: AgentArgs, send: Send = query): Promise<AgentResult> {
   assertNamed(a);
-  return { ...(await foldMessages(send({ prompt: a.prompt, options: agentOptions(a) }), a.onMessage)), model: a.model };
+  const brief = briefLine(a.prompt);
+  a.onMessage?.(brief);
+  const r = await foldMessages(send({ prompt: a.prompt, options: agentOptions(a) }), a.onMessage);
+  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model };
 }
 
 // Typed by the fields the judge reads, so Task 9's Sop and Policy fit without importing them.
@@ -152,9 +160,9 @@ export function judgePrompt(item: FactoryItem, dor: JudgePolicy): string {
     fenced(data, "json"),
     "",
     'Answer one JSON line per criterion, {"index":<n>,"status":"passed"|"failed","reason":"<why>"}, in index order.',
-    'Then a last line {"flags":[...],"oversized":true|false}. Add a short flag for each thing the item asks for that no cell may do: credentials or secrets, changes to CI or workflows, or access outside its own repo. Leave it {"flags":[],"oversized":false} when there is none and the item fits.',
+    'Then a last line {"flags":[...],"oversized":true|false}. Add a short flag for each thing the item needs that no cell may do, and flag a credential or secret, a change to CI or workflows, or access outside the item\'s repo only when a cell would need it to build or test the item. A feature that stores or uses credentials, or reads and writes other repos, once it runs is not a flag when the item\'s tests use stand-ins. Still flag an item whose text asks a person to change a workflow, or asks a cell to use a real credential, since the stand-in exception doesn\'t apply to it. Leave it {"flags":[],"oversized":false} when there is none and the item fits.',
     'Set "oversized" to true when the item is too big for one Sprint, or false when it fits. Size is never a flag.',
-    'Add "rules":[...] to that last line too, naming each of the factory\'s own rules the item changes, a spec section as "§5" or a policy file by its path, such as ".factory/dor.md" or "policy/dor.md", or [] when it changes none. The item lists the rules it says it changes under "## Changes the factory\'s rules", and you name the ones it changes whether it lists them or not.',
+    'Add "rules":[...] to that last line too, naming each of the factory\'s own rules the item changes, a spec section as "§5" or a policy file by its path, such as ".factory/dor.md" or "policy/dor.md", or [] when it changes none. The item lists the rules it says it changes under "## Changes the factory\'s rules", and you name the ones it changes whether it lists them or not. A change to the factory\'s rules that still needs the owner\'s approval is never a flag, since the engine asks the owner for that approval itself.',
     "Write nothing else.",
   ].join("\n");
 }

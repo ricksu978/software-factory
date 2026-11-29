@@ -11,20 +11,22 @@ import { decide, decideFeatureChange, FEATURE_CHANGE, revivable, type DecisionKi
 import { issueRepos } from "../store/issues.ts";
 import { repoName } from "../store/runs.ts";
 import { withTx } from "../store/db.ts";
-import { claimKeys, ENDED_BY_BOARD_ORDER, LEASE_RAN_OUT, moveInQueue, nextUp } from "../store/items.ts";
+import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, moveInQueue, nextUp } from "../store/items.ts";
+import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "./floor-lists.ts";
 import { readinessChecks, readinessSpend } from "../store/readiness-checks.ts";
 import { activeOverrides, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { readCellImage } from "../store/cell-image.ts";
 import { splitChildren } from "../store/splits.ts";
 import { approveRuleChange, latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
+import { acceptRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { requireRole, type Auth, type Role } from "./auth.ts";
 import { zoneFrom } from "./format.ts";
-import { failedOnMain } from "../store/rechecks.ts";
+import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { BadRequest, readJson, type Handler } from "./server.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "./configuration.ts";
-import { activityPage, configurationPage, floorPage, noAccessPage, phase0Page, runDetailPage, signInPage, type ActivityRow, type MainBreakRow, type Phase0Row, type Restart, type RunDetail, type Scenario } from "./views.ts";
+import { activityPage, configurationPage, floorPage, noAccessPage, phase0Page, runDetailPage, signInPage, transcriptPage, type ActivityRow, type MainBreakRow, type Phase0Row, type Restart, type RunDetail, type Scenario } from "./views.ts";
 
 export type DashboardDeps = {
   pool: pg.Pool;
@@ -40,10 +42,46 @@ export type DashboardDeps = {
   readBlob?: (path: string) => Promise<string | null>;
   /** The time now: what Run detail's durations count open spells up to (PBI 187), and how long a running stage attempt has taken so far (PBI 189). Defaults to the system clock. */
   now?: () => Date;
+  /**
+   * PBI 439: what accepting a proposed rewrite on the item page needs. `editBody` writes the accepted text over the
+   * item's issue body as the factory, and `recheck` runs the readiness check on the item at once, without waiting for
+   * the poller. Without it, no rewrite can be accepted.
+   */
+  rewrites?: RewriteDeps;
+};
+
+export type RewriteDeps = {
+  editBody(externalId: string, body: string): Promise<void>;
+  recheck(itemId: string): Promise<void>;
 };
 
 const FACTORY_KINDS: OverrideKind[] = ["pause", "resume", "drain", "kill", "restart"];
 const ITEM_KINDS: OverrideKind[] = ["hold", "unhold", "stop_run", "requeue", "start_now", "move_up", "move_down"];
+
+/**
+ * True for a SignOff or NeedsInput item whose question was answered, with no newer open question: it waits for a cell,
+ * not on a person (Run contract 3, PBI 329).
+ */
+export async function answered(pool: pg.Pool, id: string, state: string): Promise<boolean> {
+  return (await answerDecision(pool, id, state)) !== null;
+}
+
+/**
+ * The decision on the last answered question of an answered item, as `answered` reads it: approve, changes or answer.
+ * Null for an item that isn't answered. Floor and the item page word the label by it, so scenarios sent back for
+ * changes don't read as approved.
+ */
+export async function answerDecision(pool: pg.Pool, id: string, state: string): Promise<string | null> {
+  if (state !== "SignOff" && state !== "NeedsInput") return null;
+  const r = (await pool.query<{ decision: string | null }>(
+    `select (select q.decision from question q where q.item_id = i.id and q.answer is not null
+               order by q.answered_at desc nulls last, q.asked_at desc limit 1) as decision
+     from item i where i.id = $1
+       and exists (select from question q where q.item_id = i.id and q.answer is not null)
+       and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
+  )).rows[0];
+  return r ? (r.decision ?? "answer") : null;
+}
 
 /**
  * Which of PBI 265's selection overrides an item takes. Start now fits an item that can still be picked up: Eligible,
@@ -51,18 +89,12 @@ const ITEM_KINDS: OverrideKind[] = ["hold", "unhold", "stop_run", "requeue", "st
  * queue: Queued, or answered.
  */
 export async function selectable(pool: pg.Pool, id: string, state: string): Promise<{ startable: boolean; movable: boolean }> {
-  let answered = false;
-  if (state === "SignOff" || state === "NeedsInput") {
-    answered = (await pool.query(
-      `select from item i where i.id = $1
-         and exists (select from question q where q.item_id = i.id and q.answer is not null)
-         and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
-    )).rowCount === 1;
-  }
-  const movable = state === "Queued" || answered;
+  const movable = state === "Queued" || (await answered(pool, id, state));
   return { startable: movable || state === "Eligible" || state === "NotReady", movable };
 }
 // The paths the cell API hands out: transcripts/<run>/<stage>-<attempt>.jsonl and reports/<run>/<stage>-<attempt>.ndjson.
+// PBI 326: an attempt's transcript page, the blob path transcripts/<run>/<stage>-<attempt>.jsonl without its .jsonl.
+export const TRANSCRIPT_PAGE = /^\/transcripts\/([0-9a-f-]{36})\/([a-z0-9-]+)-(\d+)$/;
 export const BLOB_PATH = /^\/blobs\/((?:transcripts\/[0-9a-f-]{36}\/[a-z0-9-]+-\d+\.jsonl)|(?:reports\/[0-9a-f-]{36}\/[a-z0-9-]+-\d+\.ndjson))$/;
 
 type User = { id: string; role: Role; product_owner: boolean; github_login: string | null };
@@ -98,36 +130,35 @@ export function tokenBanner(env: Record<string, string | undefined>, now = Date.
 }
 
 export async function floor(pool: pg.Pool) {
-  // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3).
-  const waiting = (await pool.query(
-    `select i.id, i.external_id, i.title, i.state, min(q.asked_at) as since from item i
+  // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3). The
+  // question shown is that oldest one's.
+  const asked = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date; question: string }>(
+    `select distinct on (i.id) i.id, i.external_id, i.title, i.state, q.asked_at as since, q.body as question from item i
      join question q on q.item_id = i.id and q.answer is null and q.closed_at is null
-     where i.state in ('SignOff', 'NeedsInput') group by i.id order by since`,
+     where i.state in ('SignOff', 'NeedsInput') order by i.id, q.asked_at, q.id`,
   )).rows;
   const reviews = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, (select max(at) from event e where e.item_id = i.id and e.payload->>'to' = 'InReview') as since,
        r.pr_number, r.pr_url
      from item i left join lateral (select pr_number, pr_url from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
-     where i.state = 'InReview' order by since nulls last, i.title`,
+     where i.state = 'InReview'`,
   )).rows;
   // PBI 366: an item in FeatureChangeRequest waits on the Product Owner from its move there, with no question asked.
   const featureChanges = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, true as feature_change,
        (select max(at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'FeatureChangeRequest') as since
-     from item i where i.state = 'FeatureChangeRequest' order by since nulls last, i.title`,
+     from item i where i.state = 'FeatureChangeRequest'`,
   )).rows;
   const capacity = (await pool.query<{ review_capacity: number }>("select review_capacity from wip_policy limit 1")).rows[0]?.review_capacity ?? 3;
   // An engine rule or a judge flag is stored at index 0 with its explanation in reason, as the gate's comment reads it.
-  const notReady = (await pool.query<{ id: string; external_id: string; title: string; failed: string[] }>(
-    `select i.id, i.external_id, i.title, coalesce(array_agg(case when p.criterion_index > 0 then p.criterion else p.reason end order by p.criterion_index)
-       filter (where p.id is not null), '{}') as failed
+  // A Not ready item waits from its last move to NotReady, or else from the gate's verdict.
+  const notReady = (await pool.query<{ id: string; external_id: string; title: string; state: string; failed: string[]; since: Date | null }>(
+    `select i.id, i.external_id, i.title, i.state, coalesce(array_agg(case when p.criterion_index > 0 then p.criterion else p.reason end order by p.criterion_index)
+       filter (where p.id is not null), '{}') as failed,
+       coalesce((select max(e.at) from event e where e.item_id = i.id and e.kind in ('transition', 'override') and e.payload->>'to' = 'NotReady'), max(p.at)) as since
      from item i left join policy_result p on p.item_id = i.id and p.file = 'dor' and p.status = 'failed'
        and p.at = (select max(at) from policy_result where item_id = i.id and file = 'dor')
-     where i.state = 'NotReady' group by i.id order by i.title`,
-  )).rows;
-  // A Queued item the gate passed but whose dependencies are still open waits here, not in Next up (PBI 237).
-  const blocked = (await pool.query<{ id: string; external_id: string; title: string; blocked_by: string[] }>(
-    "select id, external_id, title, blocked_by from item where state = 'Queued' and cardinality(blocked_by) > 0 order by title",
+     where i.state = 'NotReady' group by i.id`,
   )).rows;
   // PBI 215: items waiting on a question that says the base fails in the cell, for Floor's notice.
   const baseFails = (await pool.query<{ id: string; external_id: string; title: string; sha: string; tests: string[] }>(
@@ -136,15 +167,6 @@ export async function floor(pool: pg.Pool) {
      from item i join question q on q.item_id = i.id and q.answer is null and q.closed_at is null and q.base_failure is not null
      where i.state = 'NeedsInput' order by q.asked_at`,
   )).rows;
-  // PBI 227: Split parents with a child still to follow, one the factory doesn't hold or holds short of an end state.
-  const splitParents = (await pool.query<{ id: string; external_id: string; title: string }>(
-    `select p.id, p.external_id, p.title from item p where p.state = 'Split' and exists (
-       select 1 from split_child sc left join item ci on ci.source_id = p.source_id and ci.external_id = sc.external_id
-       where sc.parent_id = p.id and (ci.state is null or ci.state not in ('Done', 'Abandoned', 'Split')))
-     order by p.title`,
-  )).rows;
-  const children = await splitChildren(pool, splitParents.map((p) => p.id));
-  const split = splitParents.map((p) => ({ ...p, children: children.get(p.id) ?? [] }));
   // PBI 255: each break on main that still stands, with the item it charged and its bug item, for Floor's notice.
   const mainBreaks = (await pool.query<{ branch: string; sha: string; repo_url: string; pr_number: number | null; charged: string | null; bug_external_id: string | null; bug_id: string | null; bug_title: string | null; bug_state: string | null }>(
     `select b.branch, b.merge_sha as sha, repo.url as repo_url, b.pr_number, charged.external_id as charged, b.bug_external_id, bug.id as bug_id, bug.title as bug_title, bug.state as bug_state
@@ -153,6 +175,7 @@ export async function floor(pool: pg.Pool) {
   )).rows.map(({ repo_url, ...b }): MainBreakRow => ({ ...b, repo: repoName(repo_url) }));
   const overrides = await activeOverrides(pool, new Date());
   const overridden = new Set(overrides.filter((o) => o.scope === "item").map((o) => o.targetId));
+  const badges = (r: { id: string; held: boolean }) => [...(r.held ? ["held"] : []), ...(overridden.has(r.id) ? ["override"] : [])];
   // PBI 292: an item In progress whose run's newest attempt is a Green attempt sent back to fix a CI failure is fixing
   // CI, with the commit CI failed on and the failed checks.
   // The last agent message is the newest non-empty one the open run's stages sent (the cell API cuts it to 500). The
@@ -162,12 +185,12 @@ export async function floor(pool: pg.Pool) {
        (select max(started_at) from stage_run s where s.run_id = r.id) as since,
        coalesce((select sum(cost_usd) from stage_run s where s.run_id = r.id), 0)::text as cost,
        (select message from stage_run s where s.run_id = r.id and message <> '' and message <> $1 order by ended_at desc nulls last, started_at desc limit 1) as message,
-       (select case when i.state = 'InProgress' and s.stage_id = 'green' then s.ci_failure end from stage_run s
+       (select case when s.stage_id = 'green' then s.ci_failure end from stage_run s
          where s.run_id = r.id order by s.started_at desc, s.attempt desc limit 1) as ci_failure
      from item i left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
-     where i.state in ('InProgress', 'SignOff', 'NeedsInput', 'InReview') order by i.title`,
+     where i.state = 'InProgress' order by i.title`,
     [LEASE_RAN_OUT],
-  )).rows.map((a) => ({ ...a, badges: [...(a.held ? ["held"] : []), ...(overridden.has(a.id) ? ["override"] : [])] }));
+  )).rows.map(({ held, ...a }) => ({ ...a, badges: badges({ id: a.id, held }), waitsOn: [] as string[] }));
   const factory = overrides.filter((o) => o.scope === "factory").map((o) => ({ kind: o.kind, reason: o.reason }));
   // A restart being prepared (PBI 140) and a drain (PBI 316) both show how many cells still hold a live lease, counted
   // once so the two lines agree. None is stopped (PBI 300).
@@ -177,25 +200,48 @@ export async function floor(pool: pg.Pool) {
     ? (await pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress' and lease_expires > now()")).rows[0].n
     : undefined;
   const restart: Restart | null = prepared ? { running: running!, reason: prepared.reason } : null;
-  // "Next up" applies the same brake the scheduler does: at capacity, only work already in flight starts.
-  const waitingCount = waiting.length + featureChanges.length + reviews.length;
-  const next = await nextUp(pool, 5, { resumeOnly: waitingCount >= capacity });
-  // PBI 320: each item's priority and group, and every final-stage item, an item in the group through a dependent
-  // included, wherever it is, in the order the group is claimed.
+  // The claimable items come from the claim's own query, so Production Line can't show an order the claim doesn't
+  // take. It applies the same brake the scheduler does: at capacity, only work already in flight starts.
+  const waitingCount = asked.length + featureChanges.length + reviews.length;
+  const queue = await factoryQueue(pool);
+  const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS, { resumeOnly: waitingCount >= capacity });
+  // PBI 320: each item's priority and group, an item in the group through a dependent included.
   const keys = await claimKeys(pool);
-  const finalIds = [...keys].filter(([, k]) => k.finalStage).sort(([, a], [, b]) => a.priority - b.priority).map(([id]) => id);
-  const finalRows = (await pool.query<{ id: string; external_id: string; title: string; state: string }>(
-    "select id, external_id, title, state from item where id = any($1::uuid[])", [finalIds],
-  )).rows;
-  const finalStage = finalIds.flatMap((id) => finalRows.filter((r) => r.id === id));
-  // PBI 369: each item that failed its Definition of Done on main, and when the factory last re-checked it.
+  // PBI 369: each item that failed its Definition of Done on main, since its move to Failed, and when the factory
+  // last re-checked it.
   const failed = await failedOnMain(pool);
-  const repos = await issueRepos(pool, [...waiting, ...featureChanges, ...reviews, ...notReady, ...blocked, ...active, ...next, ...baseFails, ...finalStage, ...split, ...failed].map((r) => r.id));
+  // PBI 337: every Failed item, whichever way it failed, for Floor's "Failed" list.
+  const allFailed = await failedItems(pool);
+  // PBI 430: each split child the factory holds, with the parent it's part of.
+  const parents = new Map((await pool.query<{ child: string; id: string; external_id: string }>(
+    `select c.id as child, p.id, p.external_id from split_child sc join item p on p.id = sc.parent_id
+     join item c on c.source_id = p.source_id and c.external_id = sc.external_id`,
+  )).rows.map((r) => [r.child, { id: r.id, external_id: r.external_id }]));
+  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed, ...allFailed].map((r) => r.id));
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
+  const part = (id: string) => parents.get(id) ?? null;
+  const waiting: Omit<WaitingOnYouRow, "repo">[] = [
+    ...asked.map((r) => ({ ...r, why: r.state === "SignOff" ? "sign-off" as const : "question" as const, partOf: part(r.id) })),
+    ...reviews.map((r) => ({ ...r, why: "review" as const, partOf: part(r.id) })),
+    ...featureChanges.map((r) => ({ ...r, why: "feature-change" as const, partOf: part(r.id) })),
+    ...notReady.map((r) => ({ ...r, why: "not-ready" as const, partOf: part(r.id) })),
+    ...failed.map(({ failed_at, ...f }) => ({ ...f, state: "Failed", since: failed_at, why: "failed-on-main" as const, partOf: part(f.id) })),
+  ];
+  const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
+    id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
+    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
+  });
+  const inQueue = new Map(queue.map((r) => [r.id, r]));
+  const lists = twoLists({
+    waiting: withRepo(waiting),
+    inProgress: withRepo(active.map((a) => ({ ...a, partOf: part(a.id) }))),
+    claimable: withRepo(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
+    queue: withRepo(queue.map(queued)),
+  });
+  const failedList: FailedRow[] = withRepo(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
   return {
-    active: withRepo(active), waiting: withRepo([...waiting, ...featureChanges, ...reviews]), waitingCount, capacity, next: withRepo(next), notReady: withRepo(notReady), blocked: withRepo(blocked), factory,
-    keys, finalStage: withRepo(finalStage),
-    baseFails: withRepo(baseFails), mainBreaks, split: withRepo(split), failed: withRepo(failed),
+    ...lists, failed: failedList, waitingCount, capacity, factory, keys,
+    baseFails: withRepo(baseFails), mainBreaks,
     restart, running, cellImage: await readCellImage(pool),
   };
 }
@@ -325,6 +371,41 @@ export async function ruleChangesOf(pool: pg.Pool, id: string, isOwner: boolean)
   };
 }
 
+/** PBI 439: the rewrite proposed for the item that stands, and whether this viewer may accept it. Null when none does. */
+async function rewriteOf(pool: pg.Pool, id: string, canAccept: boolean): Promise<RunDetail["rewrite"]> {
+  const p = (await proposedRewrites(pool, id)).at(-1);
+  return p ? { id: p.id, current: p.current, body: p.body, canAccept } : null;
+}
+
+/**
+ * PBI 439: the owner accepts the rewrite proposed for the item. In one transaction the proposal is accepted, with the
+ * owner's approval of a rules section it adds or changes and the outbox row the worker posts the acceptance's comment
+ * from, retrying it until it's posted, and the issue's body is edited to it, so a failed edit accepts nothing. An edit
+ * that lands under a transaction that then fails to commit leaves the proposal standing with the issue reading its
+ * body: the poller neither withdraws it, nor moves the item out of NotReady, nor asks for a rewrite of that text, so
+ * the owner's retry accepts it without editing again. Then the readiness check runs at once.
+ */
+async function acceptance(deps: DashboardDeps, rw: RewriteDeps, a: { itemId: string; rewriteId: string; user: User; login: string }):
+  Promise<{ status: number; text: string }> {
+  const item = (await deps.pool.query<{ external_id: string }>("select external_id from item where id = $1", [a.itemId])).rows[0];
+  if (!item) return { status: 404, text: "No such item." };
+  const fi = await deps.adapter.getItem(item.external_id);
+  if (!fi) return { status: 404, text: "The item's issue isn't on the board." };
+  const at = (deps.now ?? (() => new Date()))();
+  const out = await withTx(deps.pool, async (c) => {
+    const r = await acceptRewrite(c, { itemId: a.itemId, rewriteId: a.rewriteId, userId: a.user.id, login: a.login, at, issueBody: fi.body });
+    if (r.outcome === "accepted" && r.edit) await rw.editBody(item.external_id, r.rewrite.body);
+    return r;
+  });
+  if (out.outcome === "unknown") return { status: 404, text: "No such proposed rewrite." };
+  if (out.outcome === "withdrawn") return { status: 409, text: "That proposed rewrite was withdrawn by an edit to the item." };
+  if (out.outcome === "edited") return { status: 409, text: "The item was edited since the rewrite was proposed, so the proposal is withdrawn." };
+  if (out.outcome === "accepted_already") return { status: 409, text: "That proposed rewrite was accepted already." };
+  if (out.outcome === "not_waiting") return { status: 409, text: "That item isn't waiting in NotReady, so it takes no rewrite." };
+  await rw.recheck(a.itemId);
+  return { status: 303, text: "" };
+}
+
 async function runDetail(deps: DashboardDeps, id: string, canOperate: boolean, isOwner = false, productOwner = false): Promise<RunDetail | null> {
   const { pool } = deps;
   const item = (await pool.query("select id, title, state, external_id from item where id = $1", [id])).rows[0];
@@ -354,8 +435,11 @@ async function runDetail(deps: DashboardDeps, id: string, canOperate: boolean, i
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null }, run, policies, stages, readiness: await readinessChecks(pool, id), question, criteria, scope, pending, features,
     verdicts: await verdicts(deps, item.external_id, stages), linkBlobs: Boolean(deps.readBlob),
     fixingCi: fixingCi(item.state, run, stages),
+    answered: await answered(pool, id, item.state),
+    decision: await answerDecision(pool, id, item.state),
     durations: await itemTime(pool, id, item.state, (deps.now ?? (() => new Date()))()),
     ruleChanges: await ruleChangesOf(pool, id, isOwner),
+    rewrite: item.state === "NotReady" ? await rewriteOf(pool, id, isOwner && !!deps.rewrites) : null,
     featureChange: await featureChangeRequest(pool, id),
     // PBI 365: only the Product Owner decides on a feature change request, as at sign-off.
     canDecideFeatureChange: productOwner,
@@ -404,7 +488,22 @@ export async function itemStanding(pool: pg.Pool, id: string, state: string, can
     claim,
     splitInto: (await splitChildren(pool, [id])).get(id) ?? [],
     recheck: await recheckOf(pool, id, state),
+    featuresMissing: await featuresMissingOf(pool, id, state),
   };
+}
+
+/**
+ * PBI 440: the feature files an Accepted item's open run added or changed that the factory found gone from the branch
+ * it waits on, at a commit where CI passed, with that branch. Null when none is missing or the item isn't Accepted.
+ */
+async function featuresMissingOf(pool: pg.Pool, id: string, state: string): Promise<RunDetail["featuresMissing"]> {
+  if (state !== "Accepted") return null;
+  const row = (await pool.query<{ branch: string; files: string[] }>(
+    `select waits_on_branch as branch, features_missing as files from run
+     where item_id = $1 and ended_at is null and waits_on_branch is not null and cardinality(features_missing) > 0
+     order by run_number desc limit 1`, [id],
+  )).rows[0];
+  return row ? { branch: row.branch, files: row.files } : null;
 }
 
 /** PBI 369: when a Failed item that failed its Definition of Done on main was last re-checked. Null for any other item. */
@@ -563,6 +662,33 @@ export function dashboardRoutes(deps: DashboardDeps): Handler & { close(): Promi
       else send(res, 303, "", { location: `/configuration?changed=${encodeURIComponent(outcome.updates[0].key)}` });
       return true;
     }
+    const tp = TRANSCRIPT_PAGE.exec(path);
+    if (req.method === "GET" && tp) {
+      // An attempt with no end is running only while the item is In progress on an open run, and only if it's the
+      // run's newest attempt, as Run detail has it: a row a dead cell left open is stopped (PBI 209, PBI 239).
+      const row = (await deps.pool.query(
+        `select s.stage_id, s.attempt, s.status, s.ended_at, s.transcript_ref, i.id as item_id, i.title, i.external_id, i.state,
+           r.ended_at is null as open,
+           s.started_at is not null and s.started_at = (select max(started_at) from stage_run where run_id = r.id) as newest
+         from stage_run s join run r on r.id = s.run_id join item i on i.id = r.item_id
+         where s.run_id = $1 and s.stage_id = $2 and s.attempt = $3`, [tp[1], tp[2], Number(tp[3])],
+      )).rows[0];
+      if (!row) {
+        send(res, 404, "No such stage attempt.");
+        return true;
+      }
+      const running = row.state === "InProgress" && row.open && row.newest && !row.ended_at;
+      const ref: string | null = row.transcript_ref;
+      const served = Boolean(deps.readBlob && ref && BLOB_PATH.test(`/blobs/${ref}`));
+      send(res, 200, transcriptPage({
+        item: { id: row.item_id, title: row.title, external_id: row.external_id, repo: (await issueRepos(deps.pool, [row.item_id])).get(row.item_id) ?? null },
+        stage: { stage_id: row.stage_id, attempt: row.attempt }, running,
+        stopped: !running && (row.status === "stopped" || (row.status === "started" && !row.ended_at)),
+        rawHref: served ? `/blobs/${ref}` : null,
+        jsonl: served && deps.readBlob && ref ? await deps.readBlob(ref) : null,
+      }, banner));
+      return true;
+    }
     const blob = BLOB_PATH.exec(path);
     if (req.method === "GET" && blob) {
       const text = deps.readBlob ? await deps.readBlob(blob[1]) : null;
@@ -623,7 +749,7 @@ export function dashboardRoutes(deps: DashboardDeps): Handler & { close(): Promi
       await streams.open(req, res);
       return true;
     }
-    const itemPath = /^\/items\/([0-9a-f-]{36})(?:\/(signoff|answer|rule-approval|feature-change))?$/.exec(path);
+    const itemPath = /^\/items\/([0-9a-f-]{36})(?:\/(signoff|answer|rule-approval|feature-change|rewrite-acceptance))?$/.exec(path);
     if (itemPath && req.method === "GET" && !itemPath[2]) {
       const detail = await runDetail(deps, itemPath[1], requireRole(user, "operator"), requireRole(user, "owner"), user.product_owner);
       if (!detail) send(res, 404, "No such item.");
@@ -648,6 +774,29 @@ export function dashboardRoutes(deps: DashboardDeps): Handler & { close(): Promi
         console.log(`rule change: ${identity.subject} approved the rule changes of item ${itemPath[1]}`);
         send(res, 303, "", { location: `/items/${itemPath[1]}` });
       }
+      return true;
+    }
+    // PBI 439: only the owner accepts a proposed rewrite, and only while it stands.
+    if (itemPath && req.method === "POST" && itemPath[2] === "rewrite-acceptance") {
+      if (!requireRole(user, "owner")) {
+        send(res, 403, "Only the owner can accept a proposed rewrite.");
+        return true;
+      }
+      if (!deps.rewrites) {
+        send(res, 503, "This dashboard can't edit the board, so no rewrite can be accepted here.");
+        return true;
+      }
+      const rewriteId = (await form(req)).rewrite ?? "";
+      if (!/^[0-9a-f-]{36}$/.test(rewriteId)) {
+        send(res, 400, "Name the proposed rewrite to accept.");
+        return true;
+      }
+      const login = user.github_login ?? identity.subject;
+      const out = await acceptance(deps, deps.rewrites, { itemId: itemPath[1], rewriteId, user, login });
+      if (out.status === 303) {
+        console.log(`rewrite: ${identity.subject} accepted the proposed rewrite of item ${itemPath[1]}`);
+        send(res, 303, "", { location: `/items/${itemPath[1]}` });
+      } else send(res, out.status, out.text);
       return true;
     }
     // PBI 365: the Product Owner approves or turns down a feature change request, with the same effect as the comment.

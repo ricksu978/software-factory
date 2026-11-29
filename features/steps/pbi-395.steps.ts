@@ -20,8 +20,10 @@
 //   "### <policy file path>" heading, then "**Before**" and "**After**", each followed by its text as a "> " quote.
 // - What the readiness check read is ruleChangesRead in src/store/rule-changes.ts.
 // - An item waits for the owner's approval while it's NotReady and its last readiness check's dor.md results (the
-//   policy_result rows the poller writes, file 'dor', no run, at the newest `at`) hold one that isn't passed and is about
-//   the owner's approval: its criterion or its reason says "approv". A finding on a dor.md line is its row there.
+//   policy_result rows the poller writes, file 'dor', no run, at the newest `at`) hold one of the engine's own (criterion
+//   index 0) that isn't passed and is about the owner's approval: its criterion or its reason says "approv". A judged
+//   dor.md line never counts, so a line that asks for the approval, or a judge's reason that mentions it, isn't the wait
+//   (PBI 414). A finding on a dor.md line is its row there.
 // - Each item page is the SPA's Run detail, rendered in UTC from what the orchestrator API's GET /v1/items/<id> answers
 //   a signed-in user ("user" rows by login, put under the test issuer by features/support/split-services.ts, which
 //   builds the API in-process). The page's "Rule changes" section (the content after its <h2> up to the next <h2>)
@@ -32,13 +34,21 @@
 //   hash, from the API's answer, as `ruleChangesHash` to /bff/v1/items/<id>/rule-approval, which goes to the API's /v1
 //   path as the BFF forwards it. A user who sends an approval posts that body to the API's
 //   POST /v1/items/<id>/rule-approval: the owner's post answers 200, anyone else's 403.
+// - PBI 439's owner accepts a proposed rewrite on today's dashboard, which can edit the issue and the API can't. Its
+//   scenarios set `dashboardDeps`, and their item page is the dashboard's /items/<id> instead, made by `dashboard` with
+//   those deps and opened in UTC with the headers Container Apps adds.
 // - The approval is an event of kind "rule_change_approved" whose actor is human, its actor_id the approver's user id,
 //   at the time of the approval, and the item's move to Eligible is a transition whose event is "rule_change_approved".
 //   The rest of the readiness check runs on the next poll, so an approval here is the post, then one poll.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import { apiApp } from "../../src/api/main.ts";
+import { createAuth } from "../../src/http/auth.ts";
+import { dashboardRoutes, type DashboardDeps } from "../../src/http/routes.ts";
+import { startServer } from "../../src/http/server.ts";
 import type { Policy } from "../../src/policy/policy.ts";
 import { ruleChangesRead, type RuleChange } from "../../src/store/rule-changes.ts";
 import { readItem, type Call, type ItemData } from "../../web/src/api.ts";
@@ -50,6 +60,7 @@ import { ctx as itemCtx, type Item } from "./pbi-131.steps.ts";
 import { ctx as commentCtx } from "./pbi-149.steps.ts";
 import { text } from "./pbi-189.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { heldInState, standIn } from "./pbi-470.steps.ts";
 
 const SPEC = "docs/superpowers/specs/2026-11-05-software-factory-design.html";
 const HEAD = "w1";
@@ -66,17 +77,25 @@ const AFTERS: Record<string, string> = {
 const OWNER = "olive";
 const VIEWER = "vic";
 
-type Role = "viewer" | "operator" | "owner";
+export type Role = "viewer" | "operator" | "owner";
 type Entry = { place: string; before?: string; after?: string };
-type Ctx = {
+export type Ctx = {
   /** Each spec section's HTML body and each policy file's rule, by ref, then by place ("§6" or "policy/dor.md"). */
   rules: Map<string, Map<string, string>>;
   /** The item's rules section: the entries the steps built, or the scenario's own text, or none. */
   entries: Entry[];
   section?: string | null;
   lead: string;
+  /** The item's acceptance criteria. Unset, CRITERIA (PBI 439 sets its own). */
+  criteria?: string[];
+  /** More dependencies the dashboard is made with (PBI 439). */
+  dashboardDeps?: Partial<DashboardDeps>;
   fake?: ReturnType<typeof fakeBacklog>;
   host?: ReturnType<typeof fakeRepoHost>;
+  /** Today's dashboard, which PBI 439's item page is, and its address; `close` closes its routes. */
+  server?: Server;
+  origin?: string;
+  close?: () => Promise<void>;
   /** The orchestrator API the item page reads and approvals go to, and the time it takes as now. */
   api?: ReturnType<typeof apiApp>;
   clock?: Date;
@@ -92,32 +111,40 @@ type Ctx = {
   finding?: { reason: string | null };
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi395?: Ctx };
   w.pbi395 ??= { rules: new Map(), entries: [], lead: LEAD, roles: new Map() };
   return w.pbi395;
 }
 
 const pool = () => need().pool;
+const headers = (login: string) => ({ "x-ms-client-principal-idp": "aad", "x-ms-client-principal-id": login, "x-ms-client-principal-name": login });
 
-Before({ tags: "@pbi-395", ...long }, async function () {
+// PBI 414's feature runs on these steps too, with its own item.
+Before({ tags: "@pbi-395 or @pbi-414", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-After({ tags: "@pbi-395", ...long }, async function () {
+// PBI 439's feature runs on these steps too, and its own After closes the dashboard `dashboard` opens for it.
+After({ tags: "@pbi-395 or @pbi-414 or @pbi-439", ...long }, async function ({ pickle }) {
   // PBI 131's After only closes its own scenarios' server, and this feature builds its own API.
-  await (this as { pbi395?: Ctx }).pbi395?.api?.close();
+  const c = (this as { pbi395?: Ctx }).pbi395;
+  await c?.api?.close();
+  if (!c?.server || pickle.tags.some((t) => t.name === "@pbi-439")) return;
+  await c.close?.();
+  c.server.closeAllConnections();
+  await new Promise<void>((resolve) => c.server!.close(() => resolve()));
 });
 
-function item(world: object): Item {
+export function item(world: object): Item {
   const it = itemCtx(world).items.at(-1);
   assert.ok(it, "no item was set up");
   return it;
 }
 
-function named(world: object, ext: string): Item {
+export function named(world: object, ext: string): Item {
   const it = item(world);
   assert.equal(it.ext, ext, `the scenario's item is ${it.ext}, not ${ext}`);
   return it;
@@ -125,7 +152,7 @@ function named(world: object, ext: string): Item {
 
 // ---- the factory's own rules ----
 
-function rulesAt(c: Ctx, ref: string): Map<string, string> {
+export function rulesAt(c: Ctx, ref: string): Map<string, string> {
   let m = c.rules.get(ref);
   if (!m) c.rules.set(ref, (m = new Map()));
   return m;
@@ -143,7 +170,7 @@ function specHtml(sections: Map<string, string>): string {
   return `<!doctype html>\n<html><body>\n<h1>Software factory</h1>\n${body.join("\n\n")}\n</body></html>\n`;
 }
 
-function factoryRepo(c: Ctx): FactoryRepo {
+export function factoryRepo(c: Ctx): FactoryRepo {
   return {
     async readFile(ref, path) {
       const m = c.rules.get(ref);
@@ -156,7 +183,7 @@ function factoryRepo(c: Ctx): FactoryRepo {
 }
 
 /** The rule's text on main, as an item quotes it. */
-function onMain(c: Ctx, place: string): string {
+export function onMain(c: Ctx, place: string): string {
   const raw = rulesAt(c, "main").get(place);
   assert.ok(raw !== undefined, `main holds no rule at ${place}`);
   return place.startsWith("§") ? text(raw) : raw;
@@ -194,8 +221,8 @@ function rulesSection(c: Ctx): string {
   return `${RULES_HEADING}\n\n${c.entries.map(entry).join("\n")}`;
 }
 
-function body(c: Ctx): string {
-  const criteria = `## Acceptance criteria\n\n${CRITERIA.map((a) => `- ${a}`).join("\n")}\n`;
+export function body(c: Ctx): string {
+  const criteria = `## Acceptance criteria\n\n${(c.criteria ?? CRITERIA).map((a) => `- ${a}`).join("\n")}\n`;
   const rules = rulesSection(c);
   return `${c.lead}\n${criteria}${rules ? `\n${rules}\n` : ""}`;
 }
@@ -205,7 +232,7 @@ function setSection(world: object, ext: string, section: string | null): void {
   ctx(world).section = section;
 }
 
-function addEntry(world: object, place: string, before?: string): void {
+export function addEntry(world: object, place: string, before?: string): void {
   const c = ctx(world);
   c.section = undefined;
   c.entries.push({ place, before: before ?? onMain(c, place), after: AFTERS[place] ?? `${onMain(c, place)} Changed.` });
@@ -250,10 +277,12 @@ Given("item {string}'s rules section changes spec sections {string} and {string}
 
 // ---- the readiness judge ----
 
-function judge(world: object, rules: string[], fail?: { index: number; reason: string }): void {
+export function judge(world: object, rules: string[], fail?: { index: number; reason: string } | { index: number; reason: string }[]): void {
   const p = pollCtx(world);
-  p.judge = fail ? "fail" : "pass";
-  p.failLine = fail;
+  const many = Array.isArray(fail) ? fail : undefined;
+  p.judge = (many ? many.length > 0 : fail) ? "fail" : "pass";
+  p.failLine = many ? undefined : (fail as { index: number; reason: string } | undefined);
+  p.failLines = many;
   p.failText = undefined;
   p.lastLine = { rules };
 }
@@ -297,7 +326,7 @@ Given("the readiness judge passes line {int} and finds the item changes spec sec
 
 // ---- the board, the repo and the poll ----
 
-async function board(world: object): Promise<void> {
+export async function board(world: object): Promise<void> {
   const c = ctx(world);
   const p = pollCtx(world);
   const it = item(world);
@@ -316,19 +345,19 @@ async function board(world: object): Promise<void> {
     p.lastLine ??= { rules: [] };
   }
   await c.fake.seed({
-    externalId: it.ext, title: it.title, body: body(c), acceptanceCriteria: CRITERIA, labels: ["factory"], status: "Backlog", rank: 1,
+    externalId: it.ext, title: it.title, body: body(c), acceptanceCriteria: c.criteria ?? CRITERIA, labels: ["factory"], status: "Backlog", rank: 1,
     repo: "acme/widgets", fields: {}, closed: false,
   });
 }
 
 /** Counts the board item's comments so far, so the comment steps read only the ones that come after. */
-async function markComments(world: object): Promise<void> {
+export async function markComments(world: object): Promise<void> {
   const c = ctx(world);
   const it = item(world);
   commentCtx(world).commentsBefore.set(it.ext, c.fake ? (await c.fake.comments(it.ext)).length : 0);
 }
 
-async function check(world: object): Promise<void> {
+export async function check(world: object): Promise<void> {
   await board(world);
   await markComments(world);
   // A poll that fails is kept in the harness, and the Thens that read it say so.
@@ -359,11 +388,26 @@ function api(world: object): NonNullable<Ctx["api"]> {
   return c.api;
 }
 
+/** Today's dashboard, made with PBI 439's `dashboardDeps`, which its owner accepts a proposed rewrite on. */
+export async function dashboard(world: object): Promise<Ctx> {
+  const c = ctx(world);
+  if (c.server) return c;
+  let handler: ReturnType<typeof dashboardRoutes> | undefined;
+  c.server = await startServer([(req, res) => handler!(req, res)], { port: 0 });
+  c.origin = `http://127.0.0.1:${(c.server.address() as AddressInfo).port}`;
+  handler = dashboardRoutes({
+    pool: pool(), auth: createAuth({ mode: "azure" }), origin: c.origin, adapter: (c.fake ?? fakeBacklog()).adapter, sourceId: item(world).sourceId,
+    now: () => c.clock ?? new Date(), ...c.dashboardDeps,
+  });
+  c.close = handler.close;
+  return c;
+}
+
 /**
  * The user `login`, made with `role` unless a step made them already, such as PBI 105's "..., a viewer, is signed in",
  * whose row may already hold the login.
  */
-async function user(login: string, role: Role, set = false): Promise<string> {
+export async function user(login: string, role: Role, set = false): Promise<string> {
   await pool().query(
     `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, $2) on conflict do nothing`,
     [login, role],
@@ -376,9 +420,19 @@ function roleOf(c: Ctx, login: string): Role {
   return c.roles.get(login) ?? (login === OWNER ? "owner" : "viewer");
 }
 
-/** The item page as `login` opens it: the SPA's Run detail, drawn in UTC from what the API answers them. */
-async function openPage(world: object, login: string): Promise<void> {
+/**
+ * The item page as `login` opens it: the SPA's Run detail, drawn in UTC from what the API answers them, or for PBI 439's
+ * scenarios today's dashboard's item page.
+ */
+export async function openPage(world: object, login: string): Promise<void> {
   const c = ctx(world);
+  if (c.dashboardDeps) {
+    await dashboard(world);
+    await user(login, roleOf(c, login));
+    const r = await fetch(`${c.origin}/items/${item(world).id}`, { headers: { ...headers(login), cookie: "tz=UTC" }, redirect: "manual" });
+    c.page = { status: r.status, html: await r.text() };
+    return;
+  }
   await user(login, roleOf(c, login));
   const r = await callApi(api(world).app, pool(), login, "GET", `/v1/items/${item(world).id}`);
   c.page = { status: r.status, html: r.status === 200 ? await renderPage("item", r.json) : r.text };
@@ -585,22 +639,25 @@ Then("the other names the policy file {string} with the After {string}", functio
 
 // ---- the factory's state, history and events ----
 
-async function stateOf(world: object, ext: string): Promise<string> {
+export async function stateOf(world: object, ext: string): Promise<string> {
   const r = await pool().query<{ state: string }>("select state from item where id = $1", [named(world, ext).id]);
   return r.rows[0]?.state ?? "(none)";
 }
 
 Then("the factory holds item {string} in state {string}", long, async function (ext: string, state: string) {
+  // PBI 470 holds its items on its stand-in for GitHub, and uses this text as a Given too.
+  const standing = standIn(this);
+  if (standing) return heldInState(standing, ext, state);
   polled(pollCtx(this));
   assert.equal(await stateOf(this, ext), state);
 });
 
-type Result = { criterion: string; status: string; reason: string | null };
+export type Result = { criterion_index: number; criterion: string; status: string; reason: string | null };
 
 /** The dor.md results of the item's last readiness check. */
-async function lastResults(world: object, ext: string): Promise<Result[]> {
+export async function lastResults(world: object, ext: string): Promise<Result[]> {
   return (await pool().query<Result>(
-    `select criterion, status, reason from policy_result
+    `select criterion_index, criterion, status, reason from policy_result
      where item_id = $1 and file = 'dor' and run_id is null
        and at = (select max(at) from policy_result where item_id = $1 and file = 'dor' and run_id is null)
      order by criterion_index`,
@@ -608,12 +665,12 @@ async function lastResults(world: object, ext: string): Promise<Result[]> {
   )).rows;
 }
 
-const showResults = (rs: Result[]) => rs.map((r) => `${r.status}: ${r.criterion} (${r.reason ?? ""})`).join("\n") || "(no results)";
+export const showResults = (rs: Result[]) => rs.map((r) => `${r.status}: ${r.criterion} (${r.reason ?? ""})`).join("\n") || "(no results)";
 
 async function isWaiting(world: object, ext: string): Promise<{ waiting: boolean; why: string }> {
   const state = await stateOf(world, ext);
   const rs = await lastResults(world, ext);
-  const about = rs.filter((r) => r.status !== "passed" && /approv/i.test(`${r.criterion} ${r.reason ?? ""}`));
+  const about = rs.filter((r) => r.criterion_index === 0 && r.status !== "passed" && /approv/i.test(`${r.criterion} ${r.reason ?? ""}`));
   return { waiting: state === "NotReady" && about.length > 0, why: `the item is ${state}, and its last readiness check's results are:\n${showResults(rs)}` };
 }
 
@@ -703,7 +760,7 @@ Then("item {string} still holds the owner's approval of its change to spec secti
 
 // ---- the readiness comments ----
 
-async function fresh(world: object): Promise<string[]> {
+export async function fresh(world: object): Promise<string[]> {
   const p = pollCtx(world);
   polled(p);
   const ext = item(world).ext;
@@ -711,7 +768,7 @@ async function fresh(world: object): Promise<string[]> {
   return all.slice(commentCtx(world).commentsBefore.get(ext) ?? 0);
 }
 
-const READINESS = /can't start this item|readiness/i;
+export const READINESS = /can't start this item|readiness/i;
 const MISMATCH = /doesn['’]t match|does not match|isn['’]t what|differs/i;
 const linesOf = (comment: string) => comment.split("\n");
 
@@ -755,7 +812,7 @@ Then("the board item's new readiness comment doesn't say the Before quoted for s
   for (const b of all) assert.ok(!linesOf(b).some(offLine(section)), `the comment says the Before for ${section} is off:\n${b}`);
 });
 
-const WAITS = /wait(s|ing)? for the owner|owner['’]s approval|owner (to )?approves?/i;
+export const WAITS = /wait(s|ing)? for the owner|owner['’]s approval|owner (to )?approves?/i;
 
 Then("the board item has a new readiness comment saying the item waits for the owner to approve its change to spec section {string}", long, async function (section: string) {
   await commentWith(this, `the item waits for the owner to approve its change to ${section}`, (l) => l.includes(section) && WAITS.test(l));
@@ -775,14 +832,14 @@ Then("that comment doesn't mention the owner's approval", long, async function (
 
 // ---- reading the item page ----
 
-function html(world: object): string {
+export function html(world: object): string {
   const p = ctx(world).page;
   assert.ok(p, "no item page was opened");
   assert.equal(p.status, 200, `the item page answered ${p.status}: ${p.html.slice(0, 300)}`);
   return p.html;
 }
 
-function rulesPart(world: object): string {
+export function rulesPart(world: object): string {
   const page = html(world);
   for (const part of page.split(/<h2\b[^>]*>/i).slice(1)) {
     const end = part.search(/<\/h2>/i);
@@ -792,7 +849,7 @@ function rulesPart(world: object): string {
 }
 
 /** The HTML of the page's entry for `place`, from its data-rule element up to the next one. */
-function ruleEntry(world: object, place: string): string {
+export function ruleEntry(world: object, place: string): string {
   const part = rulesPart(world);
   const starts = [...part.matchAll(/<[a-z][a-z0-9]*\b[^>]*\bdata-rule="([^"]*)"[^>]*>/gi)];
   const decode = (s: string) => text(s);
@@ -801,7 +858,7 @@ function ruleEntry(world: object, place: string): string {
   return part.slice(starts[i].index, starts[i + 1]?.index ?? part.length);
 }
 
-function side(entry: string, which: "before" | "after"): string {
+export function side(entry: string, which: "before" | "after"): string {
   const m = new RegExp(`<blockquote\\b[^>]*\\bdata-side="${which}"[^>]*>([\\s\\S]*?)</blockquote>`, "i").exec(entry);
   assert.ok(m, `the entry shows no ${which === "before" ? "Before" : "After"}: ${text(entry)}`);
   return m[1];

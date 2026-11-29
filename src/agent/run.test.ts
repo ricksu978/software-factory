@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
 import { agentOptions, foldMessages, haikuJudge, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
+import { BRIEF_TYPE } from "./brief.ts";
 
 const ids = { uuid: "00000000-0000-0000-0000-000000000000", session_id: "s1" };
 
@@ -222,6 +223,19 @@ test("the judge prompt fences the item so its text can't close the fence", () =>
   assert.match(p, /## Changes the factory's rules/);
 });
 
+test("the judge prompt flags a credential, CI change or outside access only when building or testing the item needs it (PBI 433)", () => {
+  const p = judgePrompt(item, dor);
+  assert.match(p, /flag a credential or secret, a change to CI or workflows, or access outside the item's repo only when a cell would need it to build or test the item\./);
+  assert.match(p, /A feature that stores or uses credentials, or reads and writes other repos, once it runs is not a flag when the item's tests use stand-ins\./);
+  assert.match(p, /Still flag an item whose text asks a person to change a workflow, or asks a cell to use a real credential, since the stand-in exception doesn't apply to it\./);
+  assert.doesNotMatch(p, /flag for each thing the item asks for/);
+});
+
+test("the judge prompt says a rule change still needing the owner's approval is never a flag, since the engine asks for it (PBI 444)", () => {
+  const p = judgePrompt(item, dor);
+  assert.match(p, /A change to the factory's rules that still needs the owner's approval is never a flag, since the engine asks the owner for that approval itself\./);
+});
+
 test("the readiness logic holds the judge prompt's own words, with no item or dor.md in it, and the readiness version", () => {
   const logic = readinessLogic();
   assert.equal(logic.version, READINESS_VERSION);
@@ -293,4 +307,13 @@ test("a run's session id comes back, so a later call can resume it (PBI 190)", a
 test("a call that names a session resumes it, and one that names none starts fresh (PBI 190)", () => {
   assert.equal(agentOptions({ ...base, mode: "cell", agent: "factory-pr-reviewer", resume: "s-7" }).resume, "s-7");
   assert.equal("resume" in agentOptions({ ...base, mode: "cell" }), false);
+});
+
+test("a call's transcript starts with the brief it was given, which onMessage hears first (PBI 326)", async () => {
+  const msgs = [{ type: "assistant", n: 1 }, result("success", false, {})];
+  const heard: string[] = [];
+  const r = await runAgent({ ...base, prompt: "Write the <b>feature</b> files", mode: "cell", onMessage: (l) => heard.push(l) }, () => stream(...msgs) as never);
+  const lines = r.transcript.trimEnd().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(lines, [{ type: BRIEF_TYPE, prompt: "Write the <b>feature</b> files" }, ...msgs]);
+  assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
 });

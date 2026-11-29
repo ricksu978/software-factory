@@ -113,11 +113,13 @@ async function recorder(world: object, named: number, status: (path: string) => 
     req.resume();
     req.on("end", () => res.writeHead(status(path), { "content-type": "text/plain" }).end(status(path) === 204 ? undefined : "ok"));
   });
-  const port = await scenarioPorts(world).real(named);
-  await new Promise<void>((resolve, reject) => {
+  await scenarioPorts(world).listen(named, (port) => new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve());
-  });
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  }));
   c.recorders.set(named, { server, seen });
 }
 

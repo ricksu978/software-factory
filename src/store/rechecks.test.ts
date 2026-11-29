@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { failedOnMain } from "./rechecks.ts";
+import { failedItems, failedOnMain } from "./rechecks.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 describe("Failed items the factory re-checks (PBI 369)", dbTest, () => {
@@ -35,5 +35,25 @@ describe("Failed items the factory re-checks (PBI 369)", dbTest, () => {
       [charged, at("12:00").toISOString()], [fresh, null], [again, null],
     ].sort());
     assert.deepEqual((await failedOnMain(db.pool, fresh)).map((r) => r.id), [fresh]);
+  });
+
+  test("gives each item the time of its last move to Failed", async () => {
+    const again = await item("6", "Failed", [["06:00", "Failed", "dod_failed"], ["07:00", "Accepted", "rechecked"], ["09:00", "Failed", "dod_failed"]]);
+    const row = (await failedOnMain(db.pool, again))[0];
+    assert.equal(row.failed_at.toISOString(), at("09:00").toISOString());
+  });
+
+  // PBI 337: Floor's "Failed" list takes every Failed item, whichever way it failed.
+  test("every Failed item is listed once, with its last move to Failed and that move's event, oldest failure first", async () => {
+    const retries = await item("7", "Failed", [["05:00", "Failed", "retries_exhausted"]]);
+    const twice = await item("8", "Failed", [["01:00", "Failed", "dod_failed"], ["02:00", "Queued", "requeued"], ["04:00", "Failed", "retries_exhausted"]]);
+    const requeued = await item("9", "Queued", [["03:00", "Failed", "retries_exhausted"], ["03:30", "Queued", "requeued"]]);
+    const rows = (await failedItems(db.pool)).filter((r) => [retries, twice, requeued].includes(r.id));
+    assert.deepEqual(rows.map((r) => [r.id, r.external_id, r.event, r.failed_at?.toISOString()]), [
+      [twice, "8", "retries_exhausted", at("04:00").toISOString()],
+      [retries, "7", "retries_exhausted", at("05:00").toISOString()],
+    ]);
+    const onMain = (await failedItems(db.pool)).find((r) => r.external_id === "1");
+    assert.equal(onMain?.event, "dod_failed");
   });
 });

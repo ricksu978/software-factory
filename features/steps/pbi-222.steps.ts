@@ -166,7 +166,7 @@ export async function startCellApi(world: object, port: number): Promise<void> {
     return;
   }
   try {
-    c.cellApi = await mod.serveCellApi(deps(world), await scenarioPorts(world).real(port));
+    c.cellApi = await scenarioPorts(world).listen(port, (real) => mod.serveCellApi!(deps(world), real));
     // PBI 16's Thens check the cell API it calls is up.
     p16ctx(world).server = c.cellApi.server;
   } catch (e) {
@@ -179,22 +179,31 @@ async function startControl(world: object, port: number): Promise<void> {
   const c = ctx(world);
   const mod = await load<ApiModule>("src/api/main.ts");
   assert.ok(mod?.apiApp, "src/api/main.ts has no apiApp");
-  const { app, close } = mod.apiApp(deps(world));
-  const server = createAdaptorServer({ fetch: app.fetch }) as Server;
-  const real = await scenarioPorts(world).real(port);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(real, "::", () => resolve());
-  });
-  c.control = {
-    server,
-    async stop() {
+  const apiApp = mod.apiApp;
+  // Another worker's server can take the port between picking it and listening on it, so ScenarioPorts.listen tries
+  // another free port then, and a start that can't listen closes what it opened before rejecting.
+  c.control = await scenarioPorts(world).listen(port, async (real) => {
+    const { app, close } = apiApp(deps(world));
+    const server = createAdaptorServer({ fetch: app.fetch }) as Server;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(real, "::", () => resolve());
+      });
+    } catch (e) {
       await close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
-  };
-  p16ctx(world).server = server;
+      throw e;
+    }
+    return {
+      server,
+      async stop() {
+        await close();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      },
+    };
+  });
+  p16ctx(world).server = c.control.server;
 }
 
 /** A cell's call to `port` under /internal/cells/<run>, with its token, unless the service on it never started. */

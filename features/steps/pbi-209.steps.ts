@@ -2,8 +2,9 @@
 //
 // PBI 131's steps make the item in its GitHub repo ("item ... is an issue in the repo ..."), on PBI 4's shared test
 // database, and its "a viewer opens the item's Run detail" renders the SPA's Run detail from the orchestrator API this
-// file's Before builds for it, with a readBlob that reads this scenario's blob store, so Run detail links stored
-// transcripts and a viewer can follow each link to the API's /v1/blobs route, as the BFF forwards /bff/v1/blobs.
+// file's Before builds for it, with a readBlob that reads this scenario's blob store, so Run detail links each stored
+// transcript's page (PBI 326) and a viewer can follow it to the raw file at the API's /v1/blobs route, as the BFF
+// forwards /bff/v1/blobs.
 //
 // Each scenario runs a cell of its own, made of the parts a real cell is made of:
 // - the engine's stageMeter, which every cell agent call goes through. Given a TranscriptUploads, it uploads the open
@@ -46,6 +47,7 @@ import { expireLeases, transitionItem } from "../../src/store/items.ts";
 import { ctx as itemCtx, open } from "./pbi-131.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { callApi, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
+import { transcriptPath } from "../../web/src/routes.ts";
 
 const SECRET = "pbi-209-cell-secret";
 const MODEL = "claude-opus-5-5";
@@ -481,13 +483,33 @@ function link(html: string, stage: string, n: number): string | null {
   return /<a\b[^>]*\bhref\s*=\s*"([^"]*)"/i.exec(r.html[column(t, /^Transcript$/i)])?.[1].replace(/&amp;/g, "&") ?? null;
 }
 
+/**
+ * Follows a transcript link to the stored file. Run detail links the attempt's transcript page (PBI 326), which keeps
+ * the raw JSON Lines file one click away: this follows that click too.
+ */
 async function blob(world: object, href: string): Promise<{ status: number; text: string }> {
-  // The SPA links each transcript under the BFF's /bff/v1/blobs, which the BFF forwards to the API's /v1/blobs.
+  // The SPA's transcript page, /runs/{id}/transcripts/{stage}/{attempt}, reads the item from the API and links the raw
+  // file under the BFF's /bff/v1/blobs, which the BFF forwards to the API's /v1/blobs, as its readTranscript does.
   const api = itemCtx(world).api;
   assert.ok(api, "no orchestrator API was built");
+  const get = async (path: string) => {
+    const r = await callApi(api.app, pool(), "viewer", "GET", path);
+    return { status: r.status, text: r.text, json: r.json };
+  };
+  const page = /^\/runs\/([^/]+)\/transcripts\/([^/]+)\/([1-9]\d*)$/.exec(href);
+  if (page) {
+    const id = decodeURIComponent(page[1]);
+    const stage = decodeURIComponent(page[2]);
+    const got = await get(`/v1/items/${encodeURIComponent(id)}`);
+    if (got.status !== 200) return got;
+    const s = (got.json as { stages: { stage_id: string; attempt: number; transcript_ref: string | null }[] }).stages
+      .find((x) => x.stage_id === stage && x.attempt === Number(page[3]));
+    if (!s?.transcript_ref) return { status: 404, text: `${href} links no raw JSON Lines file` };
+    href = `/bff/v1/blobs/${s.transcript_ref}`;
+  }
   assert.ok(href.startsWith("/bff/v1/"), `the transcript link isn't the BFF's: ${href}`);
-  const r = await callApi(api.app, pool(), "viewer", "GET", href.slice("/bff".length));
-  return { status: r.status, text: r.text };
+  const { status, text } = await get(href.slice("/bff".length));
+  return { status, text };
 }
 
 /** Follows the attempt's transcript link. A missing link or file is kept as the reason, for the Then to report. */
@@ -845,7 +867,7 @@ Then("the transcript stored at {string} holds the first call's {int} messages fo
 Then("Run detail links that transcript for {string} attempt {int}", long, async function (stage: string, n: number) {
   const c = ctx(this);
   const href = link(await runDetail(this), stage, n);
-  assert.equal(href, `/bff/v1/blobs/transcripts/${c.runId}/${stage}-${n}.jsonl`);
+  assert.equal(href, transcriptPath(c.itemId!, stage, n));
   const got = await blob(this, href);
   assert.equal(got.status, 200);
   assert.equal(got.text, c.blobs.get(`transcripts/${c.runId}/${stage}-${n}.jsonl`));
@@ -944,7 +966,7 @@ Then("the Stages table shows {string} attempt {int} as still running", function 
 
 Then("the Stages table links the transcript for {string} attempt {int}", function (stage: string, n: number) {
   const href = link(itemCtx(this).page!, stage, n);
-  assert.equal(href, `/bff/v1/blobs/transcripts/${ctx(this).runId}/${stage}-${n}.jsonl`);
+  assert.equal(href, transcriptPath(ctx(this).itemId!, stage, n));
 });
 
 When("a viewer follows the transcript link for {string} attempt {int} on Run detail", long, async function (stage: string, n: number) {
@@ -1005,7 +1027,7 @@ Then("the Stages table links a transcript for {string} attempt {int} showing tho
 
 Then("the Stages table links a separate transcript for {string} attempt {int}", long, async function (stage: string, n: number) {
   const href = link(itemCtx(this).page!, stage, n);
-  assert.equal(href, `/bff/v1/blobs/transcripts/${ctx(this).runId}/${stage}-${n}.jsonl`);
+  assert.equal(href, transcriptPath(ctx(this).itemId!, stage, n));
   const got = await blob(this, href);
   assert.deepEqual(ids(got.text), attemptOf(this, stage, n).messages);
 });

@@ -8,10 +8,14 @@
 import type pg from "pg";
 import { revivable } from "../control/decisions.ts";
 import { placeKey, placeName, ruleChangesHash, wordDiff } from "../gate/rule-changes.ts";
-import { criteriaWithScenarios, featureChangeDecision, fixingCi, itemStanding, itemTime, ruleChangesOf, verdicts } from "../http/routes.ts";
+import {
+  answerDecision, answered, criteriaWithScenarios, featureChangeDecision, fixingCi, itemStanding, itemTime, ruleChangesOf, verdicts,
+} from "../http/routes.ts";
+import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
+import { proposedRewrites } from "../store/rewrites.ts";
 
 type File = { path: string; sha: string; text: string };
 
@@ -34,6 +38,12 @@ async function ruleChangesView(pool: pg.Pool, id: string, isOwner: boolean) {
       words: c.before !== null && c.after !== null ? wordDiff(c.before, c.after) : null,
     })),
   };
+}
+
+/** The standing proposal's current body beside its proposed body, line by line, as the item page marks them. */
+async function rewriteDiff(pool: pg.Pool, id: string) {
+  const p = (await proposedRewrites(pool, id)).at(-1);
+  return p ? bodyDiff(p.current, p.body) : null;
 }
 
 /**
@@ -88,6 +98,8 @@ export async function itemDetail(
     // The API serves every stored transcript at /v1/blobs/{ref}, so each one is a link.
     linkBlobs: true,
     fixingCi: fixingCi(item.state, run, stages),
+    answered: await answered(pool, id, item.state),
+    decision: await answerDecision(pool, id, item.state),
     // PBI 366: the request the item waits on in FeatureChangeRequest, or null.
     featureChange: await featureChangeRequest(pool, id),
     // PBI 395: the rule changes the last readiness check read, and the owner's approval of them.
@@ -95,6 +107,9 @@ export async function itemDetail(
     // PBI 365: only a product owner decides on a feature change request, and the latest decision on one shows after.
     canDecideFeatureChange: viewer.productOwner,
     featureChangeDecision: await featureChangeDecision(pool, id),
+    // PBI 439: the rewrite proposed for a NotReady item's body, the current body beside it, each word that changes
+    // marked, or null. The API can't edit the issue, so the SPA shows it and the owner accepts it on the dashboard.
+    rewrite: item.state === "NotReady" ? await rewriteDiff(pool, id) : null,
     ...(await itemStanding(pool, id, item.state, canOperate)),
   };
 }

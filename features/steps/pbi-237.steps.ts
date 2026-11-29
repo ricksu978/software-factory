@@ -193,7 +193,7 @@ const sentences = (body: string) => body.split(/(?<=[.!?])\s+|\n+/).map((s) => s
 const negated = (s: string) => /\b(none|no|not|never|without|nor)\b|n't\b/i.test(s);
 const namesLabel = (s: string, label: string) => s.includes(label) && /\blabel/i.test(s);
 
-/** The titles on Floor's "Not ready" list as the orchestrator API reports it now, as a viewer reads it. */
+/** The titles of the Not ready rows of Floor's "Waiting on you" (PBI 430), as the orchestrator API reports them now, as a viewer reads them. */
 async function notReadyList(): Promise<string[]> {
   await pool().query(
     `insert into "user" (issuer, subject, github_login, role) values ($1, $2, $2, 'viewer') on conflict do nothing`,
@@ -205,7 +205,7 @@ async function notReadyList(): Promise<string[]> {
   try {
     const r = await callApi(api.app, pool(), VIEWER, "GET", "/v1/floor");
     assert.equal(r.status, 200, `Floor answered ${r.status}: ${r.text.slice(0, 300)}`);
-    return (r.json as FloorData).notReady.map((i) => i.title);
+    return (r.json as FloorData).waitingOnYou.filter((i) => i.why === "not-ready").map((i) => i.title);
   } finally {
     await api.close();
   }
@@ -420,10 +420,10 @@ Then("the readiness judge was asked about child {string}", function (title: stri
   assert.ok((ctx(this).asked.get(ch.externalId) ?? 0) > 0, `the readiness judge was never asked about child "${title}"`);
 });
 
-Then("the dashboard's \"Not ready\" list shows child {string}", long, async function (title: string) {
+Then("the dashboard's \"Waiting on you\" list shows child {string} as Not ready", long, async function (title: string) {
   child(this, title);
   const list = await notReadyList();
-  assert.ok(list.includes(title), `the "Not ready" list doesn't show child "${title}": ${JSON.stringify(list)}`);
+  assert.ok(list.includes(title), `"Waiting on you" doesn't show child "${title}" as Not ready: ${JSON.stringify(list)}`);
 });
 
 // Shared with PBI 264, whose scenarios poll with PBI 144's in-memory pass. Only the real scheduler has to have looked.

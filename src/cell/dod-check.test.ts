@@ -61,6 +61,22 @@ describe("checkDefinitionOfDone with a ci: line", () => {
     assert.ok(r.verdicts[0].reason.includes(`${URL}-2`));
   });
 
+  test("a check whose only run was cancelled neither fails nor passes the line, so its command runs, and the notes say why (PBI 423)", async () => {
+    const r = await check([`A. \`run: ${mark(0)}\` \`ci: ci\``], [{ name: "ci", conclusion: "cancelled", url: URL }]);
+    assert.equal(r.ran, true);
+    assert.equal(r.verdicts[0].reason, "exit 0");
+    assert.ok(r.missing.some((m) => /"ci".*cancelled on abc1234.*neither fails nor passes/.test(m)), r.missing.join("\n"));
+  });
+
+  test("a cancelled run beside a passed run of the same check passes the line on the passed one (PBI 423)", async () => {
+    const r = await check([`A. \`run: ${mark(1)}\` \`ci: ci\``], [
+      { name: "ci", conclusion: "cancelled", url: URL }, { name: "ci", conclusion: "success", url: `${URL}-2` },
+    ]);
+    assert.equal(r.ran, false);
+    assert.equal(r.verdicts[0].status, "passed");
+    assert.ok(r.verdicts[0].reason.includes(`${URL}-2`), r.verdicts[0].reason);
+  });
+
   test("a line with a check and no command goes to the judge when the check is missing", async () => {
     const r = await check(["Docs read well. `ci: docs`"], [], async (j) => j.map((c) => ({ index: c.index, criterion: c.text, status: "passed", reason: "judged" })));
     assert.equal(r.verdicts[0].reason, "judged");
@@ -199,5 +215,23 @@ describe("gateNote", () => {
   });
   test("is empty with no gate run", () => {
     assert.equal(gateNote(null, "@pbi-7"), "");
+  });
+});
+
+// PBI 321: a failed run: line's reason names the failing tests its output lists, so Green's retry brief says which.
+describe("checkDefinitionOfDone with a failed run: line", () => {
+  const prints = (out: string, code: number) => `node -e "process.stdout.write(${JSON.stringify(out).replace(/"/g, '\\"')});process.exit(${code})"`;
+
+  test("names the failing tests the output lists on a line of their own, before the output", async () => {
+    const out = "Pending scenarios:\n  1) A discount is shown on the invoice # features/invoices.feature:15\n\n6 scenarios (1 pending, 5 passed)\n";
+    const r = await check([`Scenarios pass. \`run: ${prints(out, 1)}\``], null);
+    const [first, ...rest] = r.verdicts[0].reason.split("\n");
+    assert.equal(first, `exit 1. Failing tests: "A discount is shown on the invoice".`);
+    assert.equal(rest.join("\n"), out.trim());
+  });
+
+  test("keeps `exit N: <output>` when the output names no test", async () => {
+    const r = await check([`Types check. \`run: ${prints("src/a.ts(3,1): error TS2304", 2)}\``], null);
+    assert.equal(r.verdicts[0].reason, "exit 2: src/a.ts(3,1): error TS2304");
   });
 });

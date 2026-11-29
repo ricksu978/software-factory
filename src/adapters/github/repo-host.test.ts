@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
 import { botKey, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, type GitHubClient } from "./repo-host.ts";
+import { githubFailed } from "./errors.ts";
 
 type Call = { route: string; params: Record<string, any> };
 
@@ -279,6 +280,12 @@ describe("githubRepoHost", () => {
     assert.equal(await at([{ filename: "big.ts", changes: 9000 }]).diffLines("o/r", 3, "def"), null);
   });
 
+  test("diffLines never reads a compare with no files list as a diff with no lines (PBI 334)", async () => {
+    const at = (compare: unknown) => stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr, "GET /repos/{owner}/{repo}/compare/{basehead}": () => compare }).host;
+    for (const compare of ["", {}, { files: "x" }]) await assert.rejects(at(compare).diffLines("o/r", 3, "def"), (e) => githubFailed(e), JSON.stringify(compare));
+    assert.deepEqual(await at({ files: [] }).diffLines("o/r", 3, "def"), []);
+  });
+
   test("hunkRanges reads a one-line hunk and skips one that only deletes", () => {
     assert.deepEqual(hunkRanges("a.ts", "@@ -3 +3 @@\n-x\n+y\n@@ -9,2 +9,0 @@\n-z\n-w"), [{ path: "a.ts", from: 3, to: 3 }]);
   });
@@ -388,6 +395,13 @@ describe("githubRepoHost", () => {
       [[], 1, "pending"],
       [[], 0, "none"],
       [[run("completed", "success"), run("completed", "skipped")], 0, "success"],
+      // PBI 423: a cancelled run neither fails nor passes the commit.
+      [[run("completed", "success"), run("completed", "cancelled")], 0, "cancelled"],
+      [[run("completed", "cancelled"), run("completed", "cancelled")], 0, "cancelled"],
+      [[run("completed", "failure"), run("completed", "cancelled")], 0, "failure"],
+      [[run("in_progress", null), run("completed", "cancelled")], 0, "pending"],
+      [[run("completed", "success"), run("completed", "timed_out")], 0, "failure"],
+      [[run("completed", "success"), run("completed", "action_required")], 0, "failure"],
     ];
     for (const [runs, statuses, want] of cases) {
       const { host } = stubGitHub({
@@ -421,7 +435,6 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.failedChecksOnSha("o/r", "abc"), [
       { name: "unit", url: "https://ci/2", log: lines(250).slice(150).join("\n") },
       { name: "lint", url: "https://ci/3", log: lines(12).join("\n") },
-      { name: "deploy", url: "https://ci/4", log: null },
       { name: "types", url: "https://ci/7", log: lines(3).join("\n") },
     ]);
   });
@@ -460,7 +473,7 @@ describe("githubRepoHost", () => {
     const { host, calls } = stubGitHub({
       "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
         run("ci", "completed", "success"), run("lint", "completed", "failure"), run("docs", "in_progress", null),
-        run("skip", "completed", "skipped"), run("slow", "completed", "timed_out"),
+        run("skip", "completed", "skipped"), run("slow", "completed", "timed_out"), run("e2e", "completed", "cancelled"),
       ] }),
     });
     assert.deepEqual(await host.ciChecksOnSha("o/r", "abc"), [
@@ -469,6 +482,8 @@ describe("githubRepoHost", () => {
       { name: "docs", conclusion: "pending", url: "https://github.com/o/r/runs/docs" },
       { name: "skip", conclusion: "success", url: "https://github.com/o/r/runs/skip" },
       { name: "slow", conclusion: "failure", url: "https://github.com/o/r/runs/slow" },
+      // PBI 423: a cancelled run neither failed nor passed.
+      { name: "e2e", conclusion: "cancelled", url: "https://github.com/o/r/runs/e2e" },
     ]);
     assert.equal(calls[0].params.ref, "abc");
     const none = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [] }) });
@@ -540,6 +555,16 @@ describe("githubRepoHost", () => {
       ] }),
     });
     await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["ci", "lint"]), /no failed check named lint/);
+    assert.ok(!calls.some((c) => c.route.startsWith("POST")));
+  });
+
+  test("rerunChecksOnSha refuses a check that was cancelled on the sha, since a cancelled run didn't fail (PBI 423)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 1, name: "e2e", status: "completed", conclusion: "cancelled" }, { id: 2, name: "ci", status: "completed", conclusion: "failure" },
+      ] }),
+    });
+    await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["e2e"]), /no failed check named e2e/);
     assert.ok(!calls.some((c) => c.route.startsWith("POST")));
   });
 

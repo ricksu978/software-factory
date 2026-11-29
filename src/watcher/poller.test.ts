@@ -74,6 +74,77 @@ describe("pollOnce", dbTest, () => {
     judged = [];
   });
 
+  test("a poll whose listing hands back the board looks every item up there, and reads dependencies in its repo (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const review = await held("InReview", { pr: true });
+    const gone = await held("InReview", { pr: true });
+    const fresh = await seed();
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const board = async () => (await Promise.all([queued.ext, review.ext, fresh].map((e) => fake.adapter.getItem(e)))).filter((i) => i !== null);
+    const onBoard = await board();
+    // Item `gone` was taken off the board, so the read neither lists it nor finds it.
+    fake.adapter.listEligible = async (cursor) => {
+      const l = await list(cursor);
+      return { ...l, items: l.items.filter((i) => i.externalId !== gone.ext), board: onBoard };
+    };
+    fake.adapter.getItem = async (ext) => {
+      throw new Error(`the poll read the board again for item ${ext}`);
+    };
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    assert.equal((await row(gone.ext)).state, "Abandoned");
+    assert.equal((await row(queued.ext)).state, "Queued");
+    assert.equal((await row(review.ext)).state, "InReview");
+    assert.equal((await row(fresh)).state, "Queued");
+    assert.deepEqual(asked.sort(), [[queued.ext, REPO], [review.ext, REPO], [fresh, REPO]].sort());
+  });
+
+  test("a board holding one issue number from two repos resolves it to its first copy, as the adapter's writes do (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const clash = { ...first, repo: "other/repo", labels: [...first.labels, "bug"] };
+    // The issue is unchanged, so only the board read finds it, and both copies are on it.
+    fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [], board: [first, clash] });
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    const r = (await db.pool.query<{ repo: string | null; bug_label: boolean }>(
+      "select repo, bug_label from item where external_id = $1", [queued.ext],
+    )).rows[0];
+    assert.equal(r.repo, first.repo);
+    assert.equal(r.bug_label, first.labels.includes("bug"));
+    assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
+  test("a listing holding one changed issue number from two repos resolves it to its first copy all poll (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const clash = { ...first, repo: "other/repo", labels: [...first.labels, "bug"] };
+    // Both copies changed since the cursor, so the listing holds both, as the board does.
+    fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [first, clash], board: [first, clash] });
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    const r = (await db.pool.query<{ repo: string | null; bug_label: boolean }>(
+      "select repo, bug_label from item where external_id = $1", [queued.ext],
+    )).rows[0];
+    assert.equal(r.repo, first.repo);
+    assert.equal(r.bug_label, first.labels.includes("bug"));
+    assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
   test("an item that passes the gate is Queued, with its results and readiness sha stored", async () => {
     const ext = await seed();
     await poll();
@@ -445,6 +516,22 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await row(ext)).state, "Queued");
     const events = (await db.pool.query("select payload->>'event' as e from event where item_id = $1 order by at", [(await row(ext)).id])).rows.map((x) => x.e);
     assert.deepEqual(events, ["readiness_failed", "item_edited", "ready"]);
+  });
+
+  test("a NotReady item whose issue reads a standing proposal's body stays NotReady for the owner's retry to accept (PBI 439)", async () => {
+    verdict = "failed";
+    const ext = await seed({ body: "old" });
+    await poll();
+    const { id } = await row(ext);
+    await db.pool.query("insert into item_rewrite (item_id, text_hash, body, current) values ($1, 'h-old', 'new', 'old')", [id]);
+    // The factory's edit landed; the acceptance's transaction didn't commit.
+    await fake.seed({ externalId: ext, labels: ["factory"], repo: REPO, body: "new" });
+    verdict = "passed";
+    judged = [];
+    await poll();
+    assert.equal((await row(ext)).state, "NotReady");
+    assert.deepEqual(judged, []);
+    assert.equal((await db.pool.query("select count(*)::int as n from item_rewrite where item_id = $1 and withdrawn_at is null and accepted_at is null", [id])).rows[0].n, 1);
   });
 
   test("the factory's own board write doesn't re-gate a NotReady item", async () => {

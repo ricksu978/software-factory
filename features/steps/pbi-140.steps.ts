@@ -497,6 +497,9 @@ Then("cell {string} is not stopped", function (cell: string) {
 // ---- Floor and Run detail ----
 
 When("the operator opens Floor", long, async function () {
+  // PBI 337's scenarios open Floor in the viewer's time zone, through `openFloor`.
+  const own = (this as { openFloor?: () => Promise<void> }).openFloor;
+  if (own) return own();
   await open(p89(this), "/");
 });
 

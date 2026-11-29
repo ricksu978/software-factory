@@ -39,7 +39,7 @@
 //
 // The @db scenarios serve the real dashboard on PBI 4's test database, as PBI 215's do. An item fixing CI is one in
 // progress whose cell holds its lease, with a run at green, whose Green attempt the real cell API's POST /stage
-// reported started with `ciFailure`. On the Floor, an item's row is the In flight table's <tr> that links to
+// reported started with `ciFailure`. On the Floor, an item's row is the Production Line table's <tr> that links to
 // /items/<id>, and its stage is that row's cell under the "Stage" heading. The item "says it is fixing CI" when the
 // text says "fixing CI". The item's page is GET /items/<id>; it names a check when its text holds the check's name as a
 // word and its markup holds the check's URL.
@@ -67,7 +67,8 @@ const repo = process.cwd();
 const ADDRESSER = "factory-pr-addresser";
 const MAX_READS = 40;
 
-type Check = { name: string; conclusion: "success" | "failure"; url: string; failingTests: string[] };
+/** PBI 423: `cancelled` is a run that ended cancelled; what it reads as is the control plane's reading (ci-reading.ts). */
+type Check = { name: string; conclusion: "success" | "failure" | "cancelled"; url: string; failingTests: string[] };
 type Role = { kind: "head" } | { kind: "address" } | { kind: "fix"; n: number } | { kind: "sha"; sha: string };
 type Ctx = {
   /** Each label's role, as the steps that named the commit gave it. */
@@ -113,7 +114,7 @@ function greenStarts(run: CellCtx): number {
 // ---- naming commits ----
 
 /** The role a commit's words give: the PR's first head, with or without a label, or a label an earlier step named. */
-function roleOf(world: object, head: string | undefined, label: string | undefined): Role {
+export function roleOf(world: object, head: string | undefined, label: string | undefined): Role {
   const c = ctx(world);
   if (head) {
     const role: Role = { kind: "head" };
@@ -149,7 +150,7 @@ function headSha(world: object): string {
   return sha;
 }
 
-function addRule(world: object, role: Role, check: Check) {
+export function addRule(world: object, role: Role, check: Check) {
   const c = ctx(world);
   const list = c.rules.get(keyOf(role)) ?? [];
   list.push(check);
@@ -285,9 +286,10 @@ Given(new RegExp(`^CI reports the check "([^"]+)" failed on ${ON} at "([^"]+)", 
 Given(new RegExp(`^these checks report on ${ON}:$`), function (head: string | undefined, headLabel: string | undefined, label: string | undefined, table: DataTable) {
   const role = roleOf(this, head, headLabel ?? label);
   for (const r of table.hashes()) {
-    assert.ok(["passed", "failed"].includes(r.status), `not a check status: ${r.status}`);
+    assert.ok(["passed", "failed", "cancelled"].includes(r.status), `not a check status: ${r.status}`);
     const tests = (r["failing tests"] ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-    addRule(this, role, { name: r.check, conclusion: r.status === "failed" ? "failure" : "success", url: r.url, failingTests: tests });
+    const conclusion = r.status === "failed" ? "failure" : r.status === "cancelled" ? "cancelled" : "success";
+    addRule(this, role, { name: r.check, conclusion, url: r.url, failingTests: tests });
   }
 });
 
@@ -582,7 +584,15 @@ Then("item {int}'s stage on the Floor says it is fixing CI", function (n: number
 });
 
 Then("item {int}'s stage on the Floor doesn't say it is fixing CI", function (n: number) {
-  const { stage } = floorRow(this, n);
+  // PBI 430: an item waiting on a question is listed under "Waiting on you", which has no Stage column, so its whole
+  // row there mustn't say it either.
+  const html = page(this);
+  const id = itemId(this, n);
+  const from = html.indexOf("<h2>Waiting on you</h2>");
+  const to = html.indexOf("<h2>Production Line</h2>");
+  const waiting = from < 0 ? "" : html.slice(from, to < 0 ? undefined : to);
+  const listed = [...waiting.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((m) => m[1]).find((r) => r.includes(`href="/items/${id}"`));
+  const stage = listed === undefined ? floorRow(this, n).stage : text(listed);
   assert.doesNotMatch(stage, FIXING, `item ${n}'s stage on the Floor is "${stage}"`);
 });
 

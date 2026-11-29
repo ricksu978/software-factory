@@ -582,7 +582,9 @@ Then("green's attempt {int} doesn't show {string}", function (n: number, shown: 
 });
 
 Then("green's attempt {int} links its transcript", function (n: number) {
-  assert.match(stageRow(this, "green", n).transcript, new RegExp(`<a\\b[^>]*href="/bff/v1/blobs/transcripts/[0-9a-f-]{36}/green-${n}\\.jsonl"`), `green's attempt ${n} doesn't link its transcript`);
+  // Run detail links the attempt's transcript page (PBI 326), which reads the stored file the API names.
+  assert.match(stageRow(this, "green", n).transcript, new RegExp(`<a\\b[^>]*href="/runs/[0-9a-f-]{36}/transcripts/green/${n}"`), `green's attempt ${n} doesn't link its transcript`);
+  assert.match(stageJson(this, "green", n).transcript_ref ?? "", new RegExp(`^transcripts/[0-9a-f-]{36}/green-${n}\\.jsonl$`), `the API gives green's attempt ${n} no stored transcript`);
 });
 
 Then("green's attempt {int} shows as stopped, with the message saying the cell's lease ran out", function (n: number) {

@@ -109,6 +109,9 @@ const QUEUE_TIE = `coalesce((${LATEST_MOVE}->>'tie')::numeric, ${ID_NUM})`;
 const ANSWERED = `(i.state in ('SignOff', 'NeedsInput')
            and exists (select from question q where q.item_id = i.id and q.answer is not null)
            and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null))`;
+// The decision on an item's last answered question: approve, changes or answer (PBI 329).
+const LATEST_DECISION = `(select q.decision from question q where q.item_id = i.id and q.answer is not null
+           order by q.answered_at desc nulls last, q.asked_at desc limit 1)`;
 // The bug item of a break on main that still stands (PBI 255), ahead of everything else, Start now included.
 const MAIN_BREAK_BUG = `exists (select from main_break b where b.bug_item_id = i.id and b.cleared_at is null)`;
 // PBI 320: an item is final-stage on its own while its open run's PR is open and it's in the review loop: InReview,
@@ -199,8 +202,8 @@ const BUG_FIRST = `((k.fs or k.p = 1) and k.bug)`;
 // items, the older priority column, then the queue rank.
 const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, k.fs desc, k.p asc, ${BUG_FIRST} desc, i.state = 'Queued', i.priority desc, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
 
-// The claim order, shared by claimNext and Floor's "Next up", so the preview can't drift from what's claimed. $1 is
-// `resumeOnly`, the waiting-count brake. The bug item of a break that still stands comes first, so the factory fixes
+// The claim order, shared by claimNext and Floor's "Production Line", so the preview can't drift from what's claimed.
+// $1 is `resumeOnly`, the waiting-count brake. The bug item of a break that still stands comes first, so the factory fixes
 // main before it builds anything else (PBI 255). None of the overrides above gets an item past a hold, an open blocker
 // or the readiness gate: they only order the items that are claimable anyway.
 // A priority-1 item, its own or inherited, gets past the brake (PBI 320), though never past a hold or a blocker.
@@ -411,6 +414,21 @@ export async function nextUp(
   c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean } = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
   return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $2`, [opts.resumeOnly ?? false, limit])).rows;
+}
+
+/**
+ * PBI 430: the factory queue in the claim's order, every Queued or answered item, held ones and ones with an open
+ * dependency included, as Move up and Move down read it. Floor's "Production Line" lists the claimable items from
+ * nextUp first, then the rest of these. `resumes_at` is the stage the item's open run resumes at, or null without one.
+ * `decision` is an answered row's last answer, approve, changes or answer, and null for a Queued row.
+ */
+export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; resumes_at: string | null; decision: string | null }[]> {
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; resumes_at: string | null; decision: string | null }>(
+    `${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state, i.held, i.blocked_by,
+       (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) as resumes_at,
+       (case when i.state <> 'Queued' then ${LATEST_DECISION} end) as decision
+     from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
+  )).rows;
 }
 
 /**

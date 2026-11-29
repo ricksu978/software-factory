@@ -146,8 +146,8 @@ async function read<T>(world: object, path: string): Promise<T> {
   return r.json as T;
 }
 
-/** Floor's sections by the heading the SPA's Floor gives them. */
-const SECTIONS: Record<string, keyof FloorData> = { "Waiting on you": "waiting", "Next up": "next", "Not ready": "notReady" };
+/** Floor's two lists (PBI 430) by the heading the SPA's Floor gives them. */
+const SECTIONS: Record<string, keyof FloorData> = { "Waiting on you": "waitingOnYou", "Production Line": "productionLine" };
 
 Then("{string} on the dashboard doesn't list the item", long, async function (name: string) {
   polled(pollCtx(this));

@@ -25,6 +25,7 @@ import { tick, TICK_MS } from "../../src/scheduler/scheduler.ts";
 import { workOutbox } from "../../src/worker/outbox.ts";
 import { recordOpened, recordSignIn } from "../support/sign-ins.ts";
 import { renderPage, type Page } from "../support/split-services.ts";
+import { transcriptPath } from "../../web/src/routes.ts";
 import { browserOf, signIn, startDashboard, viaBff, type Dashboard } from "./pbi-19.steps.ts";
 import { Browser, type Seen } from "./pbi-288.steps.ts";
 import { APPHOST, describe, startAspire, ctx as aspireCtx } from "./pbi-6.steps.ts";
@@ -202,6 +203,8 @@ export async function startControlPlane(world: object): Promise<void> {
   const blobs = c.blobs;
   c.dash = await startDashboard({
     pool: pool(), webhookSecret: WEBHOOK_SECRET, repoHost: c.host, readBlob: async (path) => blobs.get(path) ?? null,
+    // The API's environment, which a feature that sets one (PBI 430's Claude token age) hands over as `controlEnv`.
+    env: (world as { controlEnv?: Record<string, string | undefined> }).controlEnv,
     cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl }),
   });
   running = c.dash;
@@ -448,9 +451,18 @@ Then("the scenario {string} shows red at Red and green at Green", function (name
 
 Then("the red stage links its transcript, and the link opens it", async function () {
   const c = ctx(this);
-  const href = `/bff/v1/blobs/transcripts/${c.runId}/red-1.jsonl`;
+  // Run detail links the attempt's transcript page (PBI 326). That page reads the item through the BFF and links the
+  // raw JSON Lines file under the BFF's /bff/v1/blobs, as its readTranscript does.
+  const href = transcriptPath(c.itemId!, "red", 1);
   assert.ok(c.html!.includes(`href="${href}"`), "Run detail has no transcript link");
-  const r = await viaBff(c.dash!, await browserOf(c.dash!, c.login!), "GET", href);
+  const browser = await browserOf(c.dash!, c.login!);
+  const item = await viaBff(c.dash!, browser, "GET", `/bff/v1/items/${c.itemId}`);
+  assert.equal(item.status, 200, item.body);
+  const stage = (JSON.parse(item.body) as { stages: { stage_id: string; attempt: number; transcript_ref: string | null }[] }).stages
+    .find((s) => s.stage_id === "red" && s.attempt === 1);
+  const raw = `/bff/v1/blobs/${stage?.transcript_ref}`;
+  assert.equal(raw, `/bff/v1/blobs/transcripts/${c.runId}/red-1.jsonl`, "the transcript page doesn't link the raw file");
+  const r = await viaBff(c.dash!, browser, "GET", raw);
   assert.equal(r.status, 200, r.body);
   assert.equal(r.body, '{"type":"assistant"}\n');
 });

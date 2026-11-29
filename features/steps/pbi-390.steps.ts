@@ -56,7 +56,7 @@ type Practice = { dir: string; features: PracticeFeature[]; runs: number };
 
 type Output = { status: number | null; out: string };
 type Entry = { scenario: string; event: "start" | "end" | "server"; at: number; worker: string | null; port?: number };
-type Run = Output & { report: string; records: Entry[] };
+export type Run = Output & { report: string; records: Entry[] };
 
 type Holder = { port: number; server: net.Server; reached: number };
 
@@ -75,7 +75,7 @@ type Ctx = {
   cleanup: string[];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi390?: Ctx };
   w.pbi390 ??= { holders: [], cleanup: [] };
   return w.pbi390;
@@ -567,7 +567,7 @@ function scratchRepo(world: object): string {
   return dir;
 }
 
-async function runInScratch(world: object, args: string[], workers: string | null): Promise<Run> {
+export async function runInScratch(world: object, args: string[], workers: string | null): Promise<Run> {
   const dir = scratchRepo(world);
   const out = await run("npm", ["run", "bdd", "--", ...args], dir, cleanEnv(workers), ownerRun.timeout);
   process.stdout.write(tail(out.out) + "\n");

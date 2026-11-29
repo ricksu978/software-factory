@@ -12,7 +12,7 @@ export type ItemEvent =
   | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed"
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
   | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited"
-  | "feature_change_requested" | "feature_change_decided";
+  | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Eligible", "readiness_failed", "NotReady"],
@@ -44,6 +44,9 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"],
   ["InProgress", "usage_limited", "Queued"],
+  // PBI 423: a stage waiting on CI for its own commit, whose run a later push to the branch cancelled, ends its claim
+  // without charging the attempt, and the item goes back to Queued at the same stage.
+  ["InProgress", "ci_superseded", "Queued"],
   ["Failed", "requeued", "Queued"],
   ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"],
@@ -69,6 +72,9 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   // A Failed item's re-check finds today's post-merge rules no longer say its merge broke main, so it's Accepted again
   // and waits on main or goes to Done as an Accepted item does (PBI 369).
   ["Failed", "rechecked", "Accepted"],
+  // A person re-queues a Failed item whose PR merged. Its work is already on main, so it's Accepted again on the same
+  // run and waits on main, rather than starting a new run (PBI 440). The factory's own re-check never fires this.
+  ["Failed", "requeued_merged", "Accepted"],
   // The owner's approval of an item's change to the factory's own rules is a readiness input that changed, so the item
   // waiting for it goes back through the rest of the readiness check (PBI 395).
   ["NotReady", "rule_change_approved", "Eligible"],

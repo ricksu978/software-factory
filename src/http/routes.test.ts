@@ -101,7 +101,10 @@ describe("dashboard routes", dbTest, () => {
     assert.match((await get("/", "octo")).html, /2 of 3 waiting/);
   });
 
-  test("Next up follows the scheduler's brake: at capacity, a fresh Queued item isn't next", async () => {
+  /** A Floor section's markup, from its heading to the next one. */
+  const section = (html: string, h: string) => html.slice(html.indexOf(`<h2>${h}</h2>`), html.indexOf("<h2", html.indexOf(`<h2>${h}</h2>`) + 1));
+
+  test("Production Line follows the scheduler's brake: at capacity, a fresh Queued item comes after the one it would claim (PBI 430)", async () => {
     await person("octo", "viewer");
     for (let n = 0; n < 3; n++) await item("InReview", `review ${n}`);
     const fresh = await item("Queued", "fresh item");
@@ -111,12 +114,12 @@ describe("dashboard routes", dbTest, () => {
     const run = (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, next_stage) values ($1, 1, 'address') returning id", [back.id])).rows[0].id;
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'passed')", [run]);
     const { html } = await get("/", "octo");
-    const next = html.slice(html.indexOf(">Next up<"), html.indexOf("<h2", html.indexOf(">Next up<")));
-    assert.ok(next.includes("item back to address<"));
-    assert.ok(!next.includes("fresh item<"), "a fresh item shows as next while the brake is on");
+    const line = section(html, "Production Line");
+    assert.ok(line.includes("item back to address<"), line);
+    assert.ok(line.indexOf("item back to address<") < line.indexOf("fresh item<"), "a fresh item shows as next while the brake is on");
   });
 
-  test("Not ready shows an engine rule's reason and a dor.md line's criterion", async () => {
+  test("Waiting on you shows a Not ready item's engine rule reason and dor.md line criterion (PBI 430)", async () => {
     await person("octo", "viewer");
     const { id } = await item("NotReady", "held back");
     await db.pool.query(
@@ -125,7 +128,7 @@ describe("dashboard routes", dbTest, () => {
        ($1, 'dor', 'repo', 1, 'Has a Size of 5 or less', 'failed', 'Size is 8')`, [id],
     );
     const { html } = await get("/", "octo");
-    const view = html.slice(html.indexOf(">Not ready<"), html.indexOf("<h2", html.indexOf(">Not ready<")));
+    const view = section(html, "Waiting on you");
     assert.ok(view.includes("The item depends on #7, which is still open"), view);
     assert.ok(view.includes("Has a Size of 5 or less"), view);
     assert.ok(!view.includes("engine rule"), view);
@@ -141,17 +144,14 @@ describe("dashboard routes", dbTest, () => {
     return parent;
   };
 
-  test("Floor shows a Split parent with its children and their states while any child is still open (PBI 227)", async () => {
+  test("Floor shows a split child as part of its parent, and the parent in neither list (PBI 430)", async () => {
     await person("octo", "viewer");
-    await splitParent("Checkout redesign", [{ ext: "141", title: "Card payments", state: "InReview" }, { ext: "142", title: "Bank transfers" }]);
-    await splitParent("Search revamp", [{ ext: "151", title: "Search filters", state: "Done" }, { ext: "152", title: "Search ranking", state: "Abandoned" }]);
+    const parent = await splitParent("Checkout redesign", [{ ext: "141", title: "Card payments", state: "Queued" }, { ext: "142", title: "Bank transfers" }]);
     const { html } = await get("/", "octo");
-    const view = html.slice(html.indexOf("<h2>Split</h2>"), html.indexOf("<h2", html.indexOf("<h2>Split</h2>") + 1));
-    assert.match(view, /Checkout redesign<\/a> <span class="muted">Split into<\/span>/);
-    assert.ok(view.includes(`<a href="https://github.com/o/r/issues/141">#141</a> Card payments <span class="muted">InReview</span>`), view);
-    assert.ok(view.includes(`<a href="https://github.com/o/r/issues/142">#142</a> Bank transfers <span class="muted">Not in the factory</span>`), view);
-    // A parent whose children have all finished has nothing left to follow on Floor. Its Run detail still shows them.
-    assert.doesNotMatch(view, /Search revamp/);
+    const ext = (await db.pool.query<{ external_id: string }>("select external_id from item where id = $1", [parent.id])).rows[0].external_id;
+    const line = section(html, "Production Line");
+    assert.match(line, new RegExp(`Card payments</a> <span class="muted">part of <a href="/items/${parent.id}">#${ext}</a></span>`));
+    assert.doesNotMatch(html, /Checkout redesign/);
   });
 
   test("Run detail shows a Split parent's children under \"Split into\", and an item with none shows no \"Split into\" (PBI 227)", async () => {
@@ -163,18 +163,17 @@ describe("dashboard routes", dbTest, () => {
     assert.doesNotMatch((await get(`/items/${plain.id}`, "octo")).html, /Split into/);
   });
 
-  test("Blocked lists a Queued item with open dependencies and names them, and Next up leaves it out (PBI 237)", async () => {
+  test("Production Line lists a Queued item with open dependencies after the claimable ones and names them (PBI 237, PBI 430)", async () => {
     await person("octo", "viewer");
     const { id } = await item("Queued", "second child");
     await db.pool.query("update item set blocked_by = '{40}' where id = $1", [id]);
     await item("Queued", "free item");
     const { html } = await get("/", "octo");
-    const view = html.slice(html.indexOf(">Blocked<"), html.indexOf("<h2", html.indexOf(">Blocked<")));
-    assert.ok(view.includes("second child<"), view);
-    assert.ok(view.includes("Waits on #40, which is still open."), view);
-    assert.ok(!view.includes("free item<"), view);
-    const next = html.slice(html.indexOf(">Next up<"), html.indexOf("<h2", html.indexOf(">Next up<")));
-    assert.ok(!next.includes("second child<"), next);
+    const line = section(html, "Production Line");
+    assert.ok(line.includes("Waits on #40, which is still open."), line);
+    assert.ok(line.indexOf("free item<") >= 0 && line.indexOf("free item<") < line.indexOf("second child<"), line);
+    const free = line.slice(line.indexOf("free item<"), line.indexOf("</tr>", line.indexOf("free item<")));
+    assert.doesNotMatch(free, /Waits on/);
   });
 
   test("an item with two open questions counts and lists once", async () => {
@@ -183,7 +182,7 @@ describe("dashboard routes", dbTest, () => {
     await db.pool.query("insert into question (item_id, kind, body) values ($1, 'needs_input', 'q1'), ($1, 'needs_input', 'q2')", [id]);
     const { html } = await get("/", "octo");
     assert.match(html, /1 of 3 waiting/);
-    assert.equal(html.split("two questions<").length - 1, 2, "listed in Waiting on you and In flight only");
+    assert.equal(html.split("two questions<").length - 1, 1, "listed in Waiting on you only");
   });
 
   test("Run detail shows the run's pins, policy results, stages and tier", async () => {
@@ -197,7 +196,7 @@ describe("dashboard routes", dbTest, () => {
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref) values ($1, 'green', 2, 'passed', 'claude-opus-5-5', 100, 50, 2.5, 'transcripts/r/green-2.jsonl')", [run]);
     const { status, html } = await get(`/items/${id}`, "octo");
     assert.equal(status, 200);
-    for (const want of ["0.1.0", "cfg123", "lock456", "Medium", "touches caching", "dod.md", "repo", "Tests pass", "npm test exited 0", "claude-opus-5-5", "100 in, 50 out", "$2.5", "transcripts/r/green-2.jsonl"]) {
+    for (const want of ["0.1.0", "cfg123", "lock456", "Medium", "touches caching", "dod.md", "repo", "Tests pass", "npm test exited 0", "claude-opus-5-5", "100 in, 50 out", "$2.5", "transcripts/r/green-2"]) {
       assert.ok(html.includes(want), `${want} missing`);
     }
   });
@@ -210,7 +209,7 @@ describe("dashboard routes", dbTest, () => {
        values ($1, 1, now() - interval '2 days', now() - interval '1 day', 'failed', 40, 'https://github.com/o/r/pull/40')`, [id]);
     await db.pool.query("insert into run (item_id, run_number, next_stage, pr_number, pr_url) values ($1, 2, 'review', 42, 'https://github.com/o/r/pull/42')", [id]);
     const floor = (await get("/", "octo")).html;
-    assert.equal(floor.match(/<a href="https:\/\/github.com\/o\/r\/pull\/42">PR #42<\/a>/g)?.length, 2);
+    assert.equal(floor.match(/<a href="https:\/\/github.com\/o\/r\/pull\/42">PR #42<\/a>/g)?.length, 1);
     assert.doesNotMatch(floor, /pull\/40|PR #40/);
     assert.match((await get(`/items/${id}`, "octo")).html, /<p>InReview <a href="https:\/\/github.com\/o\/r\/pull\/42">PR #42<\/a>/);
     await db.pool.query("update run set pr_url = null where run_number = 2 and item_id = $1", [id]);
@@ -282,6 +281,19 @@ describe("dashboard routes", dbTest, () => {
     assert.deepEqual(await fake.comments(ext), []);
     const ev = (await db.pool.query("select actor, actor_id, o.consumer from event e join outbox o on o.event_id = e.id where e.item_id = $1 and e.kind = 'decision'", [id])).rows[0];
     assert.deepEqual(ev, { actor: "human", actor_id: userId, consumer: "decision_announcement" });
+  });
+
+  test("PBI 329: scenarios sent back for changes read as sent back and waiting for a cell, not as approved", async () => {
+    await person("po", "operator", true);
+    const { id } = await item("SignOff");
+    await db.pool.query("insert into run (item_id, run_number, next_stage, scenarios_sha) values ($1, 1, 'sign-off', 'abc')", [id]);
+    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'q')", [id]);
+    assert.equal((await post(`/items/${id}/signoff`, "po", "decision=changes&note=Wrong+month")).status, 303);
+    const page = (await get(`/items/${id}`, "po")).html;
+    assert.match(page, /Sent back for changes, waiting for a cell, resumes at specify/);
+    const floor = (await get(`/`, "po")).html;
+    assert.match(floor, /<td>Sent back for changes, waiting for a cell, resumes at specify<\/td>/);
+    assert.doesNotMatch(page + floor, /Approved, waiting for a cell/);
   });
 
   test("a path with dot segments never signs in or reaches a dashboard route", async () => {
@@ -571,13 +583,40 @@ describe("dashboard routes", dbTest, () => {
     const { html } = await get(`/items/${id}`, "octo");
     assert.match(html, /<td>Exports one month<\/td><td>red<\/td><td>green<\/td>/);
     assert.doesNotMatch(html, /Someone else/);
-    assert.ok(html.includes(`<a href="/blobs/transcripts/${run}/red-1.jsonl">`), "transcript link");
+    assert.ok(html.includes(`<a href="/transcripts/${run}/red-1">transcript</a>`), "transcript link");
     const t = await fetch(`${origin}/blobs/transcripts/${run}/red-1.jsonl`, { headers: as("octo") });
     assert.equal(t.status, 200);
     assert.equal(await t.text(), '{"type":"assistant"}\n');
     assert.equal((await fetch(`${origin}/blobs/transcripts/${run}/missing-1.jsonl`, { headers: as("octo") })).status, 404);
     assert.equal((await fetch(`${origin}/blobs/secrets/${run}/red-1.jsonl`, { headers: as("octo") })).status, 404);
     assert.equal((await fetch(`${origin}/blobs/transcripts/${run}/red-1.jsonl`)).status, 401);
+  });
+
+  test("PBI 326: the transcript link opens the attempt as a conversation, drawn as text, with the raw file a click away", async () => {
+    await person("octo", "viewer");
+    const { id } = await item("InProgress", "Add search");
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, next_stage) values ($1, 1, 'build') returning id", [id])).rows[0].id;
+    await db.pool.query(
+      "insert into stage_run (run_id, stage_id, attempt, status, transcript_ref, started_at) values ($1, 'build', 1, 'started', $2, now())",
+      [run, `transcripts/${run}/build-1.jsonl`],
+    );
+    blobs.set(`transcripts/${run}/build-1.jsonl`, [
+      { type: "factory_brief", prompt: "Write <b>it</b>" },
+      { type: "assistant", message: { id: "m1", content: [{ type: "thinking", thinking: "Read first" }, { type: "text", text: "<script>x</script>" }, { type: "tool_use", id: "t1", name: "Read", input: { file_path: "docs/spec.html" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "the spec" }] } },
+    ].map((m) => JSON.stringify(m) + "\n").join(""));
+    const { status, html } = await get(`/transcripts/${run}/build-1`, "octo");
+    assert.equal(status, 200);
+    assert.match(html, /Transcript of build attempt 1/);
+    assert.match(html, /The attempt is still running/);
+    assert.ok(html.includes(`<a href="/blobs/transcripts/${run}/build-1.jsonl">Raw JSON Lines file</a>`), "raw link");
+    assert.ok(html.includes("&lt;script&gt;x&lt;/script&gt;") && !html.includes("<script>x"), "text, not HTML");
+    const order = ["data-entry=\"brief\"", "Write &lt;b&gt;it&lt;/b&gt;", "Thinking", "Read first", "data-slot=\"tool-name\">Read<", "docs/spec.html", "data-part=\"tool-result\"", "the spec"].map((x) => html.indexOf(x));
+    assert.ok(order.every((at, k) => at >= 0 && (k === 0 || at > order[k - 1])), String(order));
+    blobs.clear();
+    assert.match((await get(`/transcripts/${run}/build-1`, "octo")).html, /can't be found: it's no longer stored/);
+    assert.equal((await get(`/transcripts/${run}/build-2`, "octo")).status, 404);
+    assert.equal((await fetch(`${origin}/transcripts/${run}/build-1`)).status, 401);
   });
 
   test("/phase0 lists each merged run with its own cost and tier, under the count, total and mean", async () => {

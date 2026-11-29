@@ -550,6 +550,24 @@ flowchart LR
 
       and polls every 5 minutes to catch missed events.
 
+      Each poll reads the board once,
+
+      and every step of it takes the items,
+
+      their fields and their repos from that one read,
+
+      an item's open dependencies included (PBI 470).
+
+      An issue number the board holds from two repos resolves to its first copy there,
+
+      in the poll and in the writes alike,
+
+      and a status write GitHub refuses for a project item that read saw reads the board again,
+
+      as happens once an issue is taken off the board and put back.
+
+      A change made on the board while a poll runs reaches the item by the end of the next poll.
+
       Each backlog system gets its own adapter,
 
       described below.
@@ -809,14 +827,14 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main
+  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
   InProgress --> Failed: retry budget spent
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, or a usage limit
+  InProgress --> Queued: lease expired, a usage limit, or a later push cancelled the CI run a stage waits on
   Accepted --> Failed: DoD fails after merge, bug PBI filed
-  Failed --> Queued: human re-queues
-  Failed --> Accepted: re-check finds the merge no longer broke main
+  Failed --> Queued: human re-queues an item whose PR didn't merge
+  Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
   Abandoned --> Queued: re-queued, or a late answer
   Abandoned --> SignOff: re-queued, sign-off still open
   Abandoned --> NeedsInput: re-queued, question still open, PR not closed
@@ -1075,9 +1093,31 @@ stateDiagram-v2
 
     It resumes at its last checkpoint,
 
-    except when its PR has already merged;
+    except when its PR has already merged.
 
-    then it starts a new run on a new branch.
+    A Failed item whose PR merged has its work on <code>main</code> already,
+
+    so a person's re-queue moves it to Accepted on the same run and starts no new run,
+
+    whether the factory recorded the merge or only learns of it from GitHub at the re-queue (PBI 440).
+
+    It waits on <code>main</code>,
+
+    and it's Done once CI passes on a <code>main</code> commit that contains its merge,
+
+    as long as every feature file its run added or changed is still on <code>main</code> at that commit.
+
+    A later item's edit to one of those files doesn't hold it back.
+
+    When the files are gone, as when the change was reverted, it stays Accepted,
+
+    and its item page says its feature files are no longer on <code>main</code>.
+
+    Only a person's re-queue does this.
+
+    The factory's own re-check of a Failed item stays as Red main in §10 describes.
+
+    An Abandoned item whose PR merged starts a new run on a new branch.
 
     When a person closed its PR without merging,
 
@@ -1257,7 +1297,7 @@ stateDiagram-v2
 
     on the next poll and before the readiness gate sees it,
 
-    so it leaves Floor's "Not ready" list.
+    so it leaves Floor's Not ready items under "Waiting on you".
 
     It has no run,
 
@@ -1657,13 +1697,63 @@ stateDiagram-v2
 
       CI green.</td>
       
-      <td>Before a red CI is charged to the attempt,
+      <td>A check run that was cancelled neither failed nor passed,
+
+      as when GitHub cancels a push's run because a newer push to the same branch started under <code>concurrency: cancel-in-progress</code>.
+
+      No read of a PR's or a branch's checks takes it as failed or as passed (PBI 423).
+
+      A commit whose only unpassed checks were cancelled isn't green:
+
+      the cell API answers <code>cancelled</code> for it,
+
+      names no failed check,
+
+      and gives each cancelled check the conclusion <code>cancelled</code>.
+
+      A check that failed beside a cancelled one is still a failure,
+
+      and it is the only one named.
+
+      A timed-out check and one that needs action still count as failed.
+
+      Before a red CI is charged to the attempt,
 
       the factory re-runs the failed checks once,
 
       and only those,
 
       so a flaky check doesn't cost an attempt.
+
+      A check run that was cancelled is neither failed nor passed, and it is never charged.
+
+      When a later push to the branch cancelled the run a stage waits on, the stage ends its wait without charging the attempt, and the item goes back to Queued at the same stage, so its next claim starts from the branch's newest commit.
+
+      A later push cancelled the run when CI on the commit a stage pushed reads cancelled and the run's branch on origin has moved on from that commit.
+
+      The stage ends its wait at once,
+
+      whatever the pending CI cap,
+
+      and reports its attempt stopped, so it goes to no Green pass.
+
+      The item goes back to Queued through the event <code>ci_superseded</code>,
+
+      and its next claim clones the branch, reads CI there,
+
+      and starts the stage afresh rather than resuming the stopped attempt.
+
+      An operator's stop-run on the item still wins: the claim stays, and the item is failed and held as any stopped run is.
+
+      When the branch still points at the commit,
+
+      as when a person cancelled the run,
+
+      the cell waits as it does for pending CI,
+
+      for a re-run or a push,
+
+      and after 60 minutes asks a person instead.
 
       A pass on the re-run counts as green,
 
@@ -1888,9 +1978,17 @@ stateDiagram-v2
 
       whichever claim opened it.
 
-      Only the factory's own replies make up that conversation:
+      That conversation holds the factory's own replies and every reply a trusted person left inside the thread,
 
-      a reply someone else left inside the thread never reaches the reviewer or the addresser.
+      in order, each marked with who wrote it (PBI 328).
+
+      The reviewer weighs a trusted person's "Not fixed" in its verdict on the thread,
+
+      and holds the thread unless the new head fixes what the reply names.
+
+      The addresser gets the same conversation, so its fix or reply answers the person too.
+
+      A reply from someone not on the allowlist never reaches the reviewer or the addresser.
 
       So a thread an earlier claim left open is checked again at the new head,
 
@@ -1975,6 +2073,12 @@ stateDiagram-v2
       and the failing check only holds the merge.
 
       A base whose CI can't be read leaves the failure the item's.
+
+      A cancelled check on the head isn't a failure,
+
+      so a head whose only unpassed checks were cancelled leaves the item in review and re-runs nothing,
+
+      and a failed check beside a cancelled one sends the item back naming only the failed check (PBI 423).
 
       Before the item goes back, its failed checks on the head are re-run once, as the cell re-runs them (PBI 233),
 
@@ -2704,6 +2808,18 @@ Feature: Export invoices to CSV
 
     and each port a scenario names stands for a free port of that scenario's own.
 
+    Another worker's server can still take a free port between the pick and the bind,
+
+    so a step that starts a server as a child process counts it as up only when that process says it listens on the port and the port answers (PBI 418).
+
+    When the process exits because the port is taken, the step starts it again on another free port,
+
+    and the scenario's later steps call that port.
+
+    A step that starts a server in its own process does the same when the listen fails because the port is taken,
+
+    and the server's start rejects then instead of ending the process.
+
     A check over the step definitions names any step that breaks this rule, by file and line.
 
     Every worker writes into the one Cucumber Messages report,
@@ -3194,6 +3310,18 @@ Feature: Export invoices to CSV
 
     and happens only after a line has failed.
 
+    The factory has one reader of the tests a log says failed,
+
+    and the base check, the cell's CI finding and the bug item for a red <code>main</code> all use it,
+
+    so the same log names the same tests whoever reads it.
+
+    It names node's failing tests and each scenario cucumber lists as failed, ambiguous, undefined or pending.
+
+    A failed line's reason names those tests,
+
+    so the stage's retry says which tests to fix.
+
     If every test that failed on the item's branch fails on the base too,
 
     the stage doesn't retry.
@@ -3240,6 +3368,10 @@ Feature: Export invoices to CSV
 
     and an item waiting on any other question still waits for a person (PBI 260).
 
+    A base commit whose only unpassed checks were cancelled gives no verdict either way,
+
+    so an older commit decides and the answer doesn't name it (PBI 423).
+
     <span class="tag call">My call</span></li>
 
     <li><b>CI checks.</b>
@@ -3281,6 +3413,14 @@ Feature: Export invoices to CSV
     or the check is still running,
 
     the cell runs the line's command or judges the line as it did before.
+
+    A run of the named check that was cancelled neither fails nor passes the line (PBI 423).
+
+    When every run of it on the commit was cancelled,
+
+    the line falls back the same way,
+
+    and the attempt's notes say the check was cancelled.
 
     A named check that CI didn't run on a commit it did report on also falls back,
 
@@ -3412,7 +3552,15 @@ Feature: Export invoices to CSV
 
         <li>The readiness check flags item text that asks for credentials,
 
-        CI changes or access outside the repo.</li>
+        CI changes or access outside the repo that building the item needs.
+
+        A feature the item builds that handles credentials or other repos once it runs isn't flagged,
+
+        as long as the item's tests use stand-ins (PBI 433).
+
+        Nor is a change to the factory's rules that waits for the owner's approval,
+
+        since the engine asks for that approval once the item is filed and passes everything else.</li>
 
         <li>The readiness check reports whether an item is too big for one Sprint.
 
@@ -3816,7 +3964,7 @@ Feature: Export invoices to CSV
 
     in the same commit that moves the parent to Split,
 
-    so Floor and the parent's Run detail can show it as "Split into" (PBI 227).
+    so the parent's Run detail can show it as "Split into" and Floor can show each child as part of it (PBI 227, PBI 430).
 
     Filing is safe to repeat.
 
@@ -3894,6 +4042,24 @@ Feature: Export invoices to CSV
 
     files no child of the split.
 
+    A child with a <code>## Changes the factory's rules</code> section has it held to <code>main</code> and to the rules the judge finds,
+
+    as any item's is,
+
+    so a Before that isn't on <code>main</code> word for word,
+
+    or a rule the section misses,
+
+    fails the child.
+
+    Waiting for the owner's approval doesn't:
+
+    nobody can approve a child before it's filed,
+
+    so a child that passes every other check is filed,
+
+    and then waits in NotReady for that approval like any item with the section (PBI 444).
+
     The proposal comment then names,
 
     in that child's own section,
@@ -3920,13 +4086,103 @@ Feature: Export invoices to CSV
 
     so a child is rewritten once.
 
-    Any other issue is only commented on.
+    For any other issue that fails only <code>dor.md</code> lines,
+
+    the factory writes one rewrite of its body and proposes it on the item page,
+
+    and the owner accepts it with one click.
+
+    Accepting a rewrite that adds or changes a <code>## Changes the factory's rules</code> section also approves that section,
+
+    since the owner has read its Before and After.
 
     A flag or a permission the App lacks is never rewritten,
 
     since only the owner can clear it,
 
     and the comment says what the owner has to do (PBI 264).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Proposing a rewrite of an item a person wrote.</b>
+
+    An item a person wrote that fails only <code>dor.md</code> lines gets one rewrite of its body from the coding model,
+
+    given the lines it failed and the judge's reasons,
+
+    as a split's child does (PBI 439).
+
+    The factory doesn't apply it.
+
+    It keeps the proposal and shows it on the item page beside the current body,
+
+    and the readiness comment says a rewrite is proposed there for the owner to accept.
+
+    The proposal keeps the body's acceptance criteria word for word,
+
+    except a criterion the judge found untestable,
+
+    which moves to the Notes with a line saying why.
+
+    The factory proposes at most one rewrite per version of the item's text,
+
+    asked for when the readiness check first judges that version,
+
+    so a re-check after a policy change asks for none,
+
+    and none for a text that is a rewrite the owner accepted,
+
+    or for an item the judge finds too big for one Sprint.
+
+    A proposal nobody accepted stays until the text changes.
+
+    A person's edit withdraws it,
+
+    which the item's history logs,
+
+    and the item is checked again as edited.
+
+    An item that fails a readiness flag or an engine rule gets no proposal,
+
+    and its readiness comment says what the owner has to do, as before.
+
+    The SPA's Run detail shows the proposal too, read from Postgres,
+
+    but the API holds no board credentials and can't edit the issue,
+
+    so the page sends the owner to the dashboard's item page to accept it.
+
+    Only the owner accepts a proposal.
+
+    Accepting edits the issue's body to the proposed text,
+
+    posts one comment saying the factory applied the rewrite the owner accepted,
+
+    which the worker posts from the acceptance's outbox row and retries until it's posted,
+
+    and checks the item again at once:
+
+    the acceptance's <code>rewrite_accepted</code> event wakes the worker through Postgres's LISTEN/NOTIFY,
+
+    and the worker runs the item's board's poll then rather than waiting for the poll interval.
+
+    The worker listens on a connection of its own, outside its pool, as it holds its lock,
+
+    and its tick runs the same check too, for an acceptance whose wake-up was missed.
+
+    The recheck counts as done even when its poll fails:
+
+    the failure is logged, and the board's regular poll checks the item again,
+
+    so a failing board isn't polled on every tick.
+
+    When the accepted text adds or changes a <code>## Changes the factory's rules</code> section,
+
+    accepting also records the owner's approval of that section as it reads,
+
+    so the item doesn't wait for a second click.
+
+    The factory's own edit when the owner accepts is never read as a person's edit.
 
     <span class="tag call">My call</span></li>
 
@@ -3997,6 +4253,12 @@ Feature: Export invoices to CSV
 
     and the finding names each section the item's section should cover.
 
+    For an item with the section, the engine alone decides that line:
+
+    it passes when every entry holds against <code>main</code> and the section covers every rule the judge finds,
+
+    whatever verdict the judge gave it.
+
     An item whose section covers every rule the judge finds,
 
     and that passes everything else,
@@ -4051,13 +4313,19 @@ Feature: Export invoices to CSV
 
     and an item that changes no rule and has no such section is checked as before.
 
+    The judge's prompt says a rule change that still needs the owner's approval is never a flag,
+
+    since the engine asks for that approval,
+
+    so only the owner's approval holds such an item back (PBI 444).
+
     <span class="tag call">My call</span></li>
 
     <li><b>Visible results.</b>
 
     Run detail lists every criterion with its result and reason.
 
-    Floor's not-ready strip shows the <code>dor.md</code> lines an item failed.
+    Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed.
 
     The PR body carries the <code>dod.md</code> checklist with the cell's results,
 
@@ -4619,9 +4887,37 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <tr><td>Floor</td>
 
-      <td>Every item in flight,
+      <td>Three lists,
 
-      with its stage,
+      under the banners and above the Controls (PBI 430, PBI 337).
+
+      "Waiting on you" holds every item that needs the owner,
+
+      oldest first by when it began waiting:
+
+      a question or sign-off from the factory's oldest open question,
+
+      a PR in review from its move to InReview,
+
+      a feature change request from its move there,
+
+      an item the readiness gate turned away from its move to NotReady,
+
+      with the <code>dor.md</code> lines it failed,
+
+      and an item that failed on <code>main</code> from its move to Failed.
+
+      Each row says why it waits.
+
+      "Production Line" holds the factory's own work,
+
+      up to 10 rows.
+
+      Every item in flight comes first,
+
+      with its state,
+
+      stage,
 
       time in stage,
 
@@ -4645,29 +4941,69 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       with each check's URL and failing tests (PBI 292).
 
-      Above it,
+      Then come the queued items that wait on no open dependency,
 
-      four strips:
+      in the order the claim takes them,
 
-      what waits on you,
+      read from the claim's own query,
 
-      the next five items in the factory queue,
+      then the Queued items blocked by open dependencies,
 
-      items the readiness gate turned away,
-
-      with its reasons,
-
-      and Queued items blocked by open dependencies,
-
-      with the issues each waits on.
+      each naming the issues it waits on.
 
       The gate no longer turns an item away for an open dependency,
 
-      so the Blocked strip is where the owner sees why a ready item doesn't start (PBI 237).
+      so the Production Line is where the owner sees why a ready item doesn't start (PBI 237).
 
-      Below those,
+      A line under the list says how many more items are queued than fit.
 
-      each Split parent with a child still to follow shows as "Split into",
+      A SignOff item whose scenarios the owner approved,
+
+      or a NeedsInput item whose question was answered with no newer one open,
+
+      waits for a cell to claim it,
+
+      not on a person.
+
+      Its row reads as waiting for a cell,
+
+      with the stage it resumes at,
+
+      worded by the decision on its last answered question:
+
+      approved scenarios read "Approved, waiting for a cell, resumes at red",
+
+      scenarios sent back for changes read "Sent back for changes, waiting for a cell, resumes at specify",
+
+      never as approved,
+
+      and an answered question reads "Answered, waiting for a cell, resumes at green".
+
+      Its Run detail gives its state the same way (PBI 329).
+
+      That's only how the two pages read it:
+
+      its state stays SignOff or NeedsInput in the event log,
+
+      on the board,
+
+      in <code>GET /v1/floor</code>
+
+      and wherever the factory picks items by state.
+
+      No item shows in both "Waiting on you" and "Production Line",
+
+      or twice in one list.
+
+      A split child shows "part of #N",
+
+      linking to its parent's Run detail.
+
+      A Split parent shows in neither list,
+
+      since its work goes on in its children.
+
+      Its Run detail shows it as "Split into",
 
       with a link to each child's issue and the child's state,
 
@@ -4683,13 +5019,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       such as one split before PBI 227,
 
-      gets its filed children kept by the next poll.
-
-      A parent leaves the strip once every child is Done,
-
-      Abandoned or Split,
-
-      and its Run detail still lists them (PBI 227).
+      gets its filed children kept by the next poll (PBI 227).
 
       While any item waits on a question that says the base fails in the cell,
 
@@ -4707,15 +5037,39 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       that a restart is needed and the commit it would pick up (PBI 210).
 
-      Below Split,
-
-      "Failed on main" lists each item that failed its Definition of Done on <code>main</code>,
+      An item that failed its Definition of Done on <code>main</code> shows "Failed on main" under "Waiting on you",
 
       with when the factory last re-checked it,
 
       in the viewer's time zone,
 
       or that it's not yet re-checked (PBI 369).
+
+      Below "Production Line",
+
+      a third list headed "Failed" names every Failed item,
+
+      whichever way it failed,
+
+      with its issue number and its title linked to its Run detail.
+
+      An item that failed on <code>main</code> shows there as well as under "Waiting on you".
+
+      Each row says when the item last went to Failed,
+
+      in the viewer's time zone,
+
+      and why:
+
+      CI failed on its merge to main (<code>dod_failed</code>),
+
+      or a stage ran out of retries (<code>retries_exhausted</code>).
+
+      An item leaves the list once it leaves Failed,
+
+      through an operator's re-queue or the factory's re-check,
+
+      and with no Failed item the list says "No item has failed" (PBI 337).
 
       Updates live from the event log.
 
@@ -5047,6 +5401,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and only while the item waits for it.
 
+      An item with a proposed rewrite shows a Proposed rewrite section (PBI 439):
+
+      the current body beside the proposed one,
+
+      the words that change marked,
+
+      and for the owner alone an "Accept rewrite" button.
+
       An item in FeatureChangeRequest shows a Feature change request section (PBI 364):
 
       each file the stage asks to change,
@@ -5257,7 +5619,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   so the owner reaches it in one click.
 
-  That covers Floor's "Waiting on you" and "In flight" table,
+  That covers Floor's "Waiting on you",
 
   and the line with the item's state in Run detail.
 
@@ -5519,7 +5881,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       a NotReady item marked Start now is claimed first once it passes readiness.
 
-      Floor's "Next up" shares the claim order,
+      Floor's "Production Line" shares the claim order,
 
       so it shows each change at once (PBI 265).</td></tr>
 
@@ -6003,7 +6365,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so a check cancelled on the first parent counts as one that never ran there.
 
-    A merge whose own runs were cancelled and none failed broke nothing:
+    A merge whose own runs were cancelled and none failed broke nothing,
+
+    whether CI on it reads as failed or as cancelled (PBI 423):
 
     it isn't charged,
 
@@ -6020,6 +6384,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     each failed check with its URL,
 
     and the failing tests where the check's log names them.
+
+    It says it implements this rule, §10's "Red main",
+
+    so the Definition of Ready passes it (PBI 354).
 
     The scheduler claims it before anything else in the queue,
 
@@ -6389,9 +6757,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     has a 30-second limit,
 
-    and one that runs past it counts as GitHub failing,
-
-    so a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
+    and one that runs past it counts as GitHub failing.
+    The limit covers the whole answer,
+    so one whose headers arrive but whose body stalls or is cut off counts as GitHub failing too,
+    and never reads as an empty answer or a diff with no lines.
+    Either way a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
 
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 
@@ -7728,7 +8098,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       A row with neither an answer nor <code>closed_at</code> is open.
 
-      Open rows feed the Inbox and Floor's waiting strip.</td></tr>
+      Open rows feed the Inbox and Floor's "Waiting on you".</td></tr>
 
       <tr><td>policy_result</td>
 
@@ -8054,6 +8424,46 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   with the transcript as far as it got (PBI 209).</p>
 
+  <p><b>A transcript reads as a conversation (PBI 326).</b>
+
+  Run detail links each stored transcript to the attempt's transcript page,
+
+  in the SPA and on the 7400 dashboard alike,
+
+  which shows the attempt as a conversation in the order it happened.
+
+  Each call's transcript starts with the brief the agent got,
+
+  then come its turns.
+
+  Each assistant turn shows its thinking,
+
+  labelled as thinking,
+
+  then its text,
+
+  then each tool call with the tool's name and a short form of its input,
+
+  each followed by its result.
+
+  A long input or result shows its first lines and opens to the rest,
+
+  so a large transcript reads as a page of short turns.
+
+  Subagent tasks show where they start and finish with the subagent's name,
+
+  and each call's final result shows its cost,
+
+  its tokens and how it ended.
+
+  Everything from the transcript shows as text,
+
+  never as HTML.
+
+  A running attempt's page shows what the cell has uploaded so far and says the attempt is still running,
+
+  and the raw JSON Lines file stays one click away.</p>
+
   <p><b>Every AI call records its cost.</b>
 
   A cell's calls are charged to the stage attempt open at the time,
@@ -8180,7 +8590,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Dashboard with Floor,
 
-      its four strips and Run detail,
+      its two lists and Run detail,
 
       plus the first overrides:
 

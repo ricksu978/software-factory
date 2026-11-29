@@ -3,6 +3,7 @@
 // forwards one for one to the API's /v1/*:
 //   GET  /bff/v1/floor                 FloorData: /v1/floor, today's Floor's data as JSON, with canOperate and claudeToken
 //   GET  /bff/v1/items/{id}            ItemData: /v1/items/{id}, everything today's Run detail shows, as JSON
+//   GET  /bff/v1/blobs/{ref}           a stored transcript as text, which the transcript page reads (PBI 326)
 //   GET  /bff/v1/phase0                Phase0Data: /v1/phase0
 //   GET  /bff/v1/activity              ActivityData: /v1/activity
 //   GET  /bff/v1/configuration         ConfigurationData: /v1/configuration, the runtime and env-backed settings (PBI 175)
@@ -45,23 +46,22 @@ export type MainBreak = {
 };
 
 export type FloorData = {
-  active: (Named & OpenPr & { state: string; stage: string | null; since: string | null; cost: string; badges: string[]; message: string | null; ci_failure?: CiFailure | null })[];
-  /** PBI 366: `feature_change` is true for an item in FeatureChangeRequest, waiting on the Product Owner's decision. */
-  waiting: (Named & OpenPr & { state: string; since: string | null; feature_change?: boolean })[];
+  /** PBI 430: every item that waits on the owner, oldest first by when it began waiting. */
+  waitingOnYou: WaitingOnYouRow[];
+  /** PBI 430: up to 10 rows, the InProgress items, then the claimable ones in claim order, then the rest of the queue, then those waiting on another PBI. */
+  productionLine: ProductionLineRow[];
+  /** PBI 430: how many queued items didn't fit in productionLine. */
+  productionMore: number;
+  /** PBI 337: every Failed item, oldest failure first. Absent from an API older than PBI 337. */
+  failed?: FailedRow[];
   waitingCount: number;
   capacity: number;
-  next: Named[];
-  notReady: (Named & { failed: string[] })[];
-  blocked: (Named & { blocked_by: string[] })[];
   /** The factory-wide overrides in force. */
   factory: { kind: string; reason: string }[];
   /** Every item's claim key, by item id. */
   keys: Record<string, ClaimKey>;
-  finalStage: (Named & { state: string })[];
   baseFails: (Named & { sha: string; tests: string[] })[];
   mainBreaks: MainBreak[];
-  split: (Named & { children: SplitChild[] })[];
-  failed: (Named & { rechecked: string | null })[];
   restart: { running: number; reason?: string } | null;
   /** The cells still running, while a drain or a restart is in force. Absent when the factory gives no count. */
   running?: number;
@@ -73,6 +73,53 @@ export type FloorData = {
   at?: string;
   /** How many outbox rows the worker set aside after their tenth failed attempt (PBI 221, PBI 280). */
   outboxSetAside?: number;
+};
+
+/** PBI 430: the split parent a split child is part of, or null for an item that isn't one. */
+export type PartOf = { id: string; external_id: string } | null;
+
+/**
+ * PBI 430: a row of "Waiting on you". `since` is when it began waiting, as an ISO time: the oldest open question's
+ * asked_at, the move to InReview, FeatureChangeRequest, NotReady or Failed. `why` says what it waits on.
+ */
+export type WaitingOnYouRow = Named & OpenPr & {
+  state: string;
+  since: string | null;
+  why: "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change";
+  /** The open question's text, for a question. */
+  question?: string | null;
+  /** The readiness lines it failed, for an item that's Not ready. */
+  failed?: string[];
+  /** When it was last re-checked, for an item that failed on main, or null before its first re-check. */
+  rechecked?: string | null;
+  /** PBI 366: true for an item in FeatureChangeRequest, waiting on the Product Owner's decision. */
+  feature_change?: boolean;
+  partOf: PartOf;
+};
+
+/**
+ * PBI 337: a row of "Failed". `failed_at` is its last move to Failed, as an ISO time, and `event` the event it moved on:
+ * `retries_exhausted`, `dod_failed`, or another.
+ */
+export type FailedRow = Named & { failed_at: string | null; event: string | null; partOf: PartOf };
+
+/** PBI 430: a row of "Production Line", with In flight's columns for an InProgress item and null ones for a queued item. */
+export type ProductionLineRow = Named & OpenPr & {
+  state: string;
+  stage: string | null;
+  since: string | null;
+  cost: string | null;
+  message: string | null;
+  ci_failure: CiFailure | null;
+  /** "held" and "override". */
+  badges: string[];
+  /** The external id of each open dependency it waits on, with no "#". Empty for an item that waits on none. */
+  waitsOn: string[];
+  partOf: PartOf;
+  /** PBI 329: the stage a queued row's open run resumes at, or null without one. A queued SignOff or NeedsInput row is an answered one. */
+  resumes_at?: string | null;
+  /** PBI 329: an answered row's last decision, approve, changes or answer, which words its label. Null for a Queued row. */
+  decision?: string | null;
 };
 
 export type Stage = {
@@ -123,6 +170,10 @@ export type ItemData = {
   /** True when the stored transcripts can be served, each from /bff/v1/blobs/{transcript_ref}. */
   linkBlobs: boolean;
   fixingCi?: CiFailure | null;
+  /** PBI 329: true for a SignOff or NeedsInput item whose question was answered, which waits for a cell. */
+  answered?: boolean;
+  /** PBI 329: the decision on an answered item's last question, approve, changes or answer, or null. */
+  decision?: string | null;
   /** An operator's override buttons for this item, or null for anyone else. */
   controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean } | null;
   startNow?: { reason: string; by: string | null } | null;
@@ -131,6 +182,8 @@ export type ItemData = {
   durations?: ItemDurations;
   splitInto?: SplitChild[];
   recheck?: { last: string | null } | null;
+  /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */
+  featuresMissing?: { branch: string; files: string[] } | null;
   /** PBI 366: the feature change request the item waits on in FeatureChangeRequest, or null. */
   featureChange?: { path: string; reason: string; before: string; after: string }[] | null;
   /** PBI 365: whether the viewer is a product owner, who decides on a feature change request. */
@@ -139,6 +192,11 @@ export type ItemData = {
   featureChangeDecision?: { kind: "approve" | "changes"; by: string; at: string } | null;
   /** PBI 395: the rule changes the item's last readiness check read, or null when it read none. */
   ruleChanges?: RuleChanges | null;
+  /**
+   * PBI 439: the rewrite the factory proposes for a NotReady item's body, each side line by line, each word marked
+   * when it changes, or null. The owner accepts it on today's dashboard, which can edit the issue.
+   */
+  rewrite?: { current: DiffWord[][]; proposed: DiffWord[][] } | null;
 };
 
 /** A word of a rule's Before or After, marked when it changes. */
@@ -221,6 +279,8 @@ export type FloorProps = {
 };
 export type RunDetailProps = { data: ItemData; zone: string; now: Date; message?: string | null; onSubmit?: OnSubmit };
 export type Phase0Props = { data: Phase0Data };
+/** PBI 326: the transcript page draws with its one read, readTranscript's. */
+export type TranscriptProps = { data: TranscriptData };
 export type ActivityProps = { data: ActivityData };
 /** `notice` says which setting the last change saved. `onChange` takes a setting's key, its new value and the reason. */
 export type ConfigurationProps = {
@@ -255,6 +315,48 @@ async function read<T>(call: Call, path: string): Promise<T> {
 
 /** Floor's one read of the factory. */
 export const readFloor = (call: Call) => read<FloorData>(call, "/bff/v1/floor");
+
+/**
+ * PBI 326: what the transcript page shows for one stage attempt: the item, the attempt's row as Run detail has it,
+ * whether it's still running, the raw JSON Lines file's address, and the transcript as stored, or null when it isn't.
+ */
+export type TranscriptData = {
+  item: Named & { state: string };
+  stage: Stage;
+  running: boolean;
+  /** The raw JSON Lines file, /bff/v1/blobs/{transcript_ref}, or null when the attempt has none. */
+  rawHref: string | null;
+  jsonl: string | null;
+};
+
+/**
+ * The attempt still running, as Run detail has it (PBI 209, PBI 239): the item's newest attempt, if it has no end and the
+ * item is In progress on an open run. A row a dead cell left open is never running.
+ */
+export function runningAttempt(d: ItemData): Stage | null {
+  const at = (s: Stage) => (s.started_at ? Date.parse(s.started_at) : NaN);
+  const newest = d.stages.reduce<Stage | null>((a, s) => (s.started_at && (!a?.started_at || at(s) >= at(a)) ? s : a), null);
+  return newest && d.item.state === "InProgress" && d.run?.open === true && newest.status === "started" && !newest.ended_at ? newest : null;
+}
+
+/**
+ * PBI 326: the transcript page's one read of the factory, for the item's `stage` attempt `attempt`: the item as Run
+ * detail reads it, then the attempt's stored transcript as text from /bff/v1/blobs/{transcript_ref}, as the cell last
+ * uploaded it. A transcript no longer stored, or one that can't be served, reads as null.
+ */
+export async function readTranscript(call: Call, id: string, stage: string, attempt: number): Promise<TranscriptData> {
+  const d = await readItem(call, id);
+  const s = d.stages.find((x) => x.stage_id === stage && x.attempt === attempt);
+  if (!s) throw new Error(`the item has no "${stage}" attempt ${attempt}`);
+  const rawHref = s.transcript_ref && d.linkBlobs ? `/bff/v1/blobs/${s.transcript_ref}` : null;
+  let jsonl: string | null = null;
+  if (rawHref) {
+    const r = await call(rawHref);
+    if (r.ok) jsonl = await r.text();
+    else if (r.status !== 404) throw new Error(`${rawHref} answered ${r.status}`);
+  }
+  return { item: d.item, stage: s, running: runningAttempt(d) === s, rawHref, jsonl };
+}
 
 /** Run detail's one read of the factory. */
 export const readItem = (call: Call, id: string) => read<ItemData>(call, `/bff/v1/items/${encodeURIComponent(id)}`);

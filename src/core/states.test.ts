@@ -14,6 +14,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Accepted", "dod_failed", "Failed"], ["InProgress", "retries_exhausted", "Failed"],
   ["NeedsInput", "timed_out", "Abandoned"], ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
+  ["InProgress", "ci_superseded", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview"] as const).flatMap((s) => [
@@ -28,6 +29,8 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Abandoned", "split_filed", "Split"],
   // PBI 369: a re-check that no longer finds the merge broke main sends the item back to Accepted.
   ["Failed", "rechecked", "Accepted"],
+  // PBI 440: a person's re-queue of a Failed item whose PR merged sends it back to Accepted, to wait on main.
+  ["Failed", "requeued_merged", "Accepted"],
   // PBI 395: the owner's approval of a rule change sends a waiting item on through the gate, and an edit to an approved
   // section sends a Queued or later item back to it.
   ["NotReady", "rule_change_approved", "Eligible"], ["Queued", "rules_edited", "Eligible"],
@@ -58,6 +61,9 @@ test("split_filed moves only a NotReady or Abandoned item", () => {
 test("override goes anywhere", () => assert.equal(overrideTo("Done", "Queued"), "Queued"));
 test("rechecked moves only a Failed item", () => {
   for (const s of ["Accepted", "Abandoned", "Done", "Queued"] as ItemState[]) assert.equal(next(s, "rechecked"), null);
+});
+test("requeued_merged moves only a Failed item (PBI 440)", () => {
+  for (const s of ["Abandoned", "Accepted", "Done", "Queued", "InReview"] as ItemState[]) assert.equal(next(s, "requeued_merged"), null);
 });
 test("only a NotReady item takes a rule change approval, and only a Queued or later one a rules edit", () => {
   for (const s of ["Eligible", "Queued", "InProgress", "Abandoned"] as ItemState[]) assert.equal(next(s, "rule_change_approved"), null);

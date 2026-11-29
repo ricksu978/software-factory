@@ -13,7 +13,8 @@
 // - Each override is a row of the override table with `scope = 'item'`, its kind, the reason, and `created_by` the
 //   person who set it. Active means not cleared and not past any expiry. When one ends, `cleared_at` records when.
 // - While an item has an active `start_now` override, its page says it is "marked Start now", to anyone who opens it.
-// - Floor's "Next up" lists the items in the order the next free slots claim them, each linking to its page.
+// - Floor's "Production Line" lists the items to claim in the order the next free slots claim them, each linking to
+//   its page, after the InProgress items (PBI 430).
 // - The board is the fake board: its order is each issue's `rank`. The factory asks it to reorder nothing, so no
 //   board call beyond reading it and commenting is made from the moment the operator signs in.
 // - The readiness gate's verdicts are the state machine's own moves: passing sends an item to Queued, through
@@ -29,8 +30,10 @@ import type { Server } from "node:http";
 import type { FactoryItem } from "../../src/adapters/types.ts";
 import type { ItemEvent, ItemState } from "../../src/core/states.ts";
 import { withTx } from "../../src/store/db.ts";
-import { nextUp, overrideItem, transitionItem } from "../../src/store/items.ts";
+import { overrideItem, transitionItem } from "../../src/store/items.ts";
 import { pollOnce } from "../../src/watcher/poller.ts";
+import type { FloorData } from "../../web/src/api.ts";
+import { runPath } from "../../web/src/routes.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { renderPage } from "../support/split-services.ts";
 import { signIn, viaBff } from "./pbi-19.steps.ts";
@@ -139,7 +142,7 @@ Given(re(`an operator "([^"]+)" is signed in`), async function (login: string) {
 
 // ---- items ----
 
-async function seedBoard(world: object, name: string, ext: string, rank: number, extra: Partial<FactoryItem> = {}): Promise<void> {
+export async function seedBoard(world: object, name: string, ext: string, rank: number, extra: Partial<FactoryItem> = {}): Promise<void> {
   await p89(world).fake!.seed({ externalId: ext, title: `Item ${name}`, repo: REPO, rank, acceptanceCriteria: ["it works"], ...extra });
 }
 
@@ -149,7 +152,8 @@ export async function newItem(world: object, name: string, state: ItemState): Pr
   const m = ctx(world);
   assert.ok(!m.items.has(name), `item "${name}" was set up twice`);
   const rank = m.nextRank++;
-  const ext = String(100 + rank);
+  // PBI 430's scenarios name their items by issue number, so an item named "41" is issue #41 on the board.
+  const ext = (world as { extByName?: boolean }).extByName && /^\d+$/.test(name) ? name : String(100 + rank);
   await seedBoard(world, name, ext, rank);
   const id = (await pool().query<{ id: string }>(
     `insert into item (source_id, external_id, title, state, backlog_rank, repo) values ($1, $2, $3, $4, $5, $6) returning id`,
@@ -264,7 +268,7 @@ Given(re(`item "([^"]+)" is blocked by an open issue`), async function (name: st
 // ---- the operator's controls ----
 
 /** Sends an override, as the page's Controls do, as the signed-in person, through the BFF. The status is PBI 89's. */
-async function press(world: object, kind: string, name: string, reason: string): Promise<void> {
+export async function press(world: object, kind: string, name: string, reason: string): Promise<void> {
   const c = p89(world);
   const b = c.dash?.browsers.get(c.login!);
   assert.ok(c.dash && b, "the operator isn't signed in through the BFF");
@@ -292,9 +296,9 @@ let lastJson: unknown;
 /**
  * The dashboard's page at `path`, "/" for Floor or "/items/<id>" for an item's Run detail, as `login` sees it: the API's
  * read behind it, through the BFF when they signed in there and with a token the test provider issued them otherwise,
- * and the SPA's own page rendered from what it answered.
+ * and the SPA's own page rendered from what it answered, in the viewer's time zone `zone`.
  */
-export async function fetchPage(world: object, path: string, login: string): Promise<string> {
+export async function fetchPage(world: object, path: string, login: string, zone = "UTC"): Promise<string> {
   const c = p89(world);
   assert.ok(c.dash, "the control plane isn't running");
   const id = /^\/items\/([^/?]+)$/.exec(path)?.[1];
@@ -309,7 +313,7 @@ export async function fetchPage(world: object, path: string, login: string): Pro
   }
   assert.equal(r.status, 200, `${read} answered ${r.status}: ${r.body.slice(0, 300)}`);
   lastJson = JSON.parse(r.body);
-  return renderPage(id ? "item" : "floor", lastJson);
+  return renderPage(id ? "item" : "floor", lastJson, { zone });
 }
 
 export async function openItem(world: object, name: string, login: string): Promise<string> {
@@ -330,7 +334,10 @@ When(re(`"([^"]+)", a viewer, opens item "([^"]+)"'s page`), async function (log
 });
 
 When(re(`the operator opens Floor before the scheduler ticks`), async function () {
-  await fetchPage(this, "/", p89(this).login!);
+  // Kept as PBI 140's "the operator opens Floor" keeps it, for the Thens that read the page opened.
+  const c = p89(this);
+  c.html = await fetchPage(this, "/", c.login!);
+  c.status = 200;
 });
 
 /** The page's section under the heading `title`, from its heading to the next one. */
@@ -417,35 +424,31 @@ Then(re(`item "([^"]+)"'s page no longer shows it is marked "([^"]+)"`), async f
 
 // ---- Floor ----
 
+/**
+ * The items Floor's "Production Line" lists to claim, in order (PBI 430): its rows past the InProgress ones, leaving
+ * out a held item and one that waits on another PBI, which the claim skips.
+ */
 export async function nextUpNames(world: object): Promise<string[]> {
   const page = await fetchPage(world, "/", p89(world).login!);
-  const next = section(page, "Next up");
-  assert.ok(next, "Floor has no Next up");
+  const line = section(page, "Production Line");
+  assert.ok(line, "Floor has no Production Line");
   const byId = new Map([...ctx(world).items.entries()].map(([n, it]) => [it.id, n]));
-  // Each item in the list links to its Run detail, at the SPA's /runs/<id>.
-  const ids = [...next.matchAll(/href="\/runs\/([0-9a-f-]{36})"/g)].map((h) => h[1]);
-  const listed = ((lastJson as { next?: { id: string }[] }).next ?? []).map((n) => n.id);
-  assert.deepEqual(ids, listed, "Floor's Next up doesn't list what the API's floor puts next");
-  // Floor shows the first FLOOR_NEXT_UP items of the claim order. PBI 311's scenarios name more, so for them the rest
-  // is read from the claim order Floor shows, once Floor's own list is found to be its head.
-  if ((world as { nextUpBeyondFloor?: boolean }).nextUpBeyondFloor && ids.length === FLOOR_NEXT_UP) {
-    const all = (await nextUp(pool(), 100)).map((r) => r.id);
-    assert.deepEqual(ids, all.slice(0, FLOOR_NEXT_UP), "Floor's Next up isn't the head of the claim order");
-    ids.push(...all.slice(FLOOR_NEXT_UP));
-  }
+  // The SPA draws each row the API's floor puts on the line, in its order, linking to its Run detail at /runs/<id>.
+  const rows = (lastJson as FloorData).productionLine;
+  const at = rows.map((r) => line.indexOf(`href="${runPath(r.id)}"`));
+  assert.ok(at.every((i) => i >= 0), `Floor's Production Line doesn't link every row the API's floor puts on it: ${at}`);
+  assert.deepEqual([...at].sort((a, b) => a - b), at, "Floor's Production Line doesn't list the API's rows in its order");
+  const ids = rows.filter((r) => r.state !== "InProgress" && r.waitsOn.length === 0 && !r.badges.includes("held")).map((r) => r.id);
   return ids.map((id) => byId.get(id) ?? id);
 }
 
-/** How many items Floor's "Next up" shows. */
-const FLOOR_NEXT_UP = 5;
-
-Then(re(`Floor's "Next up" lists ${LIST}, in that order`), async function (list: string) {
-  assert.deepEqual(await nextUpNames(this), names(list), "Floor's Next up");
+Then(re(`Floor's "Production Line" lists ${LIST} to claim, in that order`), async function (list: string) {
+  assert.deepEqual(await nextUpNames(this), names(list), "Floor's Production Line, to claim");
 });
 
-Then(re(`Floor's "Next up" doesn't list "([^"]+)"`), async function (name: string) {
+Then(re(`Floor's "Production Line" doesn't list "([^"]+)" to claim`), async function (name: string) {
   const listed = await nextUpNames(this);
-  assert.ok(!listed.includes(name), `Floor's Next up lists "${name}": ${listed.join(", ")}`);
+  assert.ok(!listed.includes(name), `Floor's Production Line lists "${name}" to claim: ${listed.join(", ")}`);
 });
 
 // ---- the board ----
@@ -549,8 +552,8 @@ When(re(`the item's author fixes item "([^"]+)" and the readiness gate passes it
 
 // An item reaches Done, Failed, Abandoned or Split by running in the scenario's free WIP slot, and the slot it ran in
 // doesn't free up for another item until a scenario says "a WIP slot frees up", as the readiness rule's scenarios do.
-// So the tick after it only ends the item's overrides, and an item re-queued afterwards is seen in Next up beside the
-// items it was queued with.
+// So the tick after it only ends the item's overrides, and an item re-queued afterwards is seen in Production Line
+// beside the items it was queued with.
 When(re(`item "([^"]+)" reaches (Done|Failed|Abandoned|Split)`), async function (name: string, state: ItemState) {
   const it = itemOf(this, name);
   await withTx(pool(), (c) => overrideItem(c, it.id, state, { actor: "system", actorId: "pbi-265" }, `the scenario moves it to ${state}`));

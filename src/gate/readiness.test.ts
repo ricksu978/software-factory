@@ -422,7 +422,7 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     const b = board(new Map());
     await gate(s.item, s.ctx("", {
       split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: b.file },
-      judge: async (i, d) => verdicts(d, false, i.title !== "A" && i.title !== "B", i.title === "B" ? ["asks for a live API key"] : []),
+      judge: async (i, d) => verdicts(d, false, i.title !== "A" && i.title !== "B", i.title === "B" ? ["asks for a new credential"] : []),
     }));
     assert.equal(rewrites, 0);
     assert.deepEqual(b.created, []);
@@ -463,6 +463,44 @@ describe("gate: split children against dor.md (PBI 264)", () => {
       assert.equal(out.ready, false);
       assert.match((await s.fake.comments(s.id))[0], /No title/);
     }
+  });
+
+  // PBI 444: a proposed child's rules section is held to main as an item's is, but nobody can approve a child before
+  // it's filed, so its wait for the owner's approval never stops the split.
+  const SPEC6 = `<section id="sop">\n<h2><span class="n">06</span>SOP</h2>\n<p>A lease lasts ten minutes.</p>\n</section>`;
+  const mainRules = async (path: string) => (path === SPEC_PATH ? SPEC6 : null);
+  const withRules = (before: string) => JSON.stringify({ children: [
+    { title: "A", body: "a", criteria: [1], needs: [] },
+    { title: "B", body: `b\n\n## Changes the factory's rules\n\n### Spec §6\n**Before**\n> ${before}\n\n**After**\n> A lease lasts five minutes.\n`, criteria: [2], needs: [1] },
+  ] });
+  const ruleJudge = async (i: FactoryItem, d: Policy) => {
+    const lines = verdicts(d, false, i.title !== "A" && i.title !== "B").split("\n");
+    const last = { ...JSON.parse(lines.at(-1)!), rules: i.title === "B" ? ["§6"] : [] };
+    return [...lines.slice(0, -1), JSON.stringify(last)].join("\n");
+  };
+
+  test("a proposed child whose rules section holds against main doesn't stop the split, and isn't rewritten (PBI 444)", async () => {
+    const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    let rewrites = 0;
+    const agent = async (a: AgentArgs) => { if (a.prompt.startsWith("Rewrite")) rewrites++; return answer(withRules("A lease lasts ten minutes.")); };
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: b.file }, judge: ruleJudge, factoryRules: mainRules }));
+    assert.equal(rewrites, 0);
+    assert.deepEqual(b.created, ["A", "B"]);
+    assert.equal(out.filed, true);
+    assert.doesNotMatch((await s.fake.comments(s.id)).find((c) => c.startsWith("The factory proposes splitting"))!, /waits for the owner|Definition of Ready/);
+  });
+
+  test("a proposed child whose Before isn't on main stops the split, and the proposal names its section (PBI 444)", async () => {
+    const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const agent = async () => answer(withRules("A lease lasts eight minutes."));
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: b.file }, judge: ruleJudge, factoryRules: mainRules }));
+    assert.deepEqual(b.created, []);
+    assert.equal(out.filed, undefined);
+    const proposal = (await s.fake.comments(s.id)).find((c) => c.startsWith("The factory proposes splitting"))!;
+    assert.match(proposal.split("### 2.")[1], /Before quoted for spec section §6 doesn't match main word for word/);
+    assert.doesNotMatch(proposal.split("### 2.")[0], /§6/);
   });
 
   test("a permission the App lacks fails the item as an engine rule, and the comment says what the owner has to do", async () => {
@@ -613,10 +651,134 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     assert.ok(other.results.some((r) => r.index === 0 && r.status === "failed" && r.reason.includes("spec section §6")));
   });
 
+  test("PBI 414: with every entry on main and every judged rule covered, the engine passes the rules line the judge failed", async () => {
+    const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+    const out = await gate(s.item, s.ctx(reply(["§6"], { index: 2, reason: "The owner hasn't approved this change yet." }), { factoryRules }));
+    const line = out.results.find((r) => r.index === 2)!;
+    assert.equal(line.status, "passed");
+    assert.match(line.reason, /engine held each entry's Before to main/);
+    assert.match(line.reason, /covers every rule the judge named/);
+    assert.ok(!line.reason.includes("approved"));
+    assert.ok(out.results.some((r) => r.criterion === APPROVAL_CRITERION));
+    const [comment] = await s.fake.comments(s.id);
+    assert.match(comment.split("\n")[0], /It passed every readiness check, and it changes the factory's own rules/);
+    const hash = ruleChangesHash(parseRuleChanges(s.item.body));
+    const approved = await gate(s.item, s.ctx(reply(["§6"], { index: 2, reason: "Not approved." }), { factoryRules, ruleApproval: hash }));
+    assert.equal(approved.ready, true);
+  });
+
+  test("PBI 414: an unreadable judge reply leaves the rules line failed as unreadable, even with a valid section", async () => {
+    const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+    const out = await gate(s.item, s.ctx("garbage", { factoryRules }));
+    assert.equal(out.ready, false);
+    assert.deepEqual([out.results.find((r) => r.index === 2)?.status, out.results.find((r) => r.index === 2)?.reason], ["failed", "readiness check output unreadable"]);
+    assert.ok(!out.results.some((r) => r.criterion === APPROVAL_CRITERION));
+  });
+
+  test("PBI 414: an entry that's off leaves the judge's verdict on the rules line standing", async () => {
+    for (const b of [body("A lease lasts eight minutes."), "Lead.\n\n## Changes the factory's rules\n\n### Spec §6\n**Before**\n> A lease lasts ten minutes.\n"]) {
+      const s = await setup(DOR, { body: b });
+      const failed = await gate(s.item, s.ctx(reply(["§6"], { index: 2, reason: "Not approved." }), { factoryRules }));
+      assert.deepEqual([failed.results.find((r) => r.index === 2)?.status, failed.results.find((r) => r.index === 2)?.reason], ["failed", "Not approved."]);
+      const passed = await gate(s.item, s.ctx(reply(["§6"]), { factoryRules }));
+      assert.deepEqual([passed.results.find((r) => r.index === 2)?.status, passed.results.find((r) => r.index === 2)?.reason], ["passed", "ok"]);
+    }
+  });
+
+  test("PBI 414: an item with no section keeps the judge's verdict on the rules line when it names no rule", async () => {
+    const s = await setup(DOR, { body: "Lead.\n" });
+    const out = await gate(s.item, s.ctx(reply([], { index: 2, reason: "Reads like a rule change." }), { factoryRules }));
+    assert.deepEqual([out.results.find((r) => r.index === 2)?.status, out.results.find((r) => r.index === 2)?.reason], ["failed", "Reads like a rule change."]);
+  });
+
   test("an item that changes no rule and has no section is gated as before", async () => {
     const s = await setup(DOR, { body: "Lead.\n" });
     const out = await gate(s.item, s.ctx(reply([]), { factoryRules }));
     assert.equal(out.ready, true);
     assert.deepEqual(out.ruleChanges, []);
+  });
+});
+
+describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => {
+  const DOR = "- [ ] Every acceptance criterion can be tested\n- [ ] The item names the screen it changes\n";
+  const fails = (index: number, reason: string) =>
+    [1, 2].map((i) => JSON.stringify({ index: i, status: i === index ? "failed" : "passed", reason: i === index ? reason : "ok" })).join("\n");
+  const reply = (lines: string, flags: string[] = []) => `${lines}\n${JSON.stringify({ flags })}`;
+  const coder = (text: string) => {
+    const asked: AgentArgs[] = [];
+    const deps: SplitDeps = {
+      sop: { models: { coding: "c" } } as never, effort: async () => "medium",
+      agent: async (a: AgentArgs): Promise<AgentResult> => {
+        asked.push(a);
+        // Only the reply is read here: no check is recorded, so the run's spend is left out.
+        return { ok: true, text, model: a.model } as unknown as AgentResult;
+      },
+    };
+    return { asked, deps };
+  };
+  const store = (asked: "standing" | "spent" | null = null) => {
+    const kept: (string | null)[] = [];
+    return { kept, rewrites: { fresh: true, asked: async () => asked, keep: async (_i: FactoryItem, body: string | null) => { kept.push(body); } } };
+  };
+  const item = { body: "Make checkout faster.\n\n## Acceptance criteria\n\n- Loads the card\n- Paying takes one click\n", acceptanceCriteria: ["Loads the card", "Paying takes one click"] };
+
+  test("an item failing only dor.md lines gets one proposal, kept and not applied, and the comment says so", async () => {
+    const s = await setup(DOR, item);
+    const c = coder(JSON.stringify({ body: "Make the checkout page faster." }));
+    const st = store();
+    const out = await gate(s.item, s.ctx(reply(fails(2, "No screen is named")), { split: c.deps, rewrites: st.rewrites }));
+    assert.equal(out.ready, false);
+    assert.equal(out.proposed, true);
+    assert.equal(c.asked.length, 1);
+    assert.ok(c.asked[0].prompt.startsWith("Rewrite this item's body"));
+    assert.ok(!c.asked[0].prompt.includes("- Loads the card"), "the criteria section went to the coding model");
+    assert.equal(st.kept[0], "Make the checkout page faster.\n\n## Acceptance criteria\n\n- Loads the card\n- Paying takes one click\n");
+    assert.equal((await s.fake.adapter.getItem(s.id))!.body, item.body);
+    const [comment] = await s.fake.comments(s.id);
+    assert.match(comment, /No screen is named/);
+    assert.match(comment, /proposed a rewrite .*item's page/);
+  });
+
+  test("a text asked about already asks nothing; a standing proposal is still named in the comment", async () => {
+    for (const asked of ["standing", "spent"] as const) {
+      const s = await setup(DOR, item);
+      const c = coder(JSON.stringify({ body: "x" }));
+      const out = await gate(s.item, s.ctx(reply(fails(2, "No screen is named")), { split: c.deps, rewrites: store(asked).rewrites }));
+      assert.equal(c.asked.length, 0);
+      assert.equal(out.proposed ?? false, asked === "standing");
+    }
+  });
+
+  test("a text the check judged before asks nothing, as after a policy change", async () => {
+    const s = await setup(DOR, item);
+    const c = coder(JSON.stringify({ body: "x" }));
+    const out = await gate(s.item, s.ctx(reply(fails(2, "No screen is named")), { split: c.deps, rewrites: { ...store().rewrites, fresh: false } }));
+    assert.equal(c.asked.length, 0);
+    assert.equal(out.proposed, undefined);
+  });
+
+  test("a reply with no body keeps the attempt and proposes nothing", async () => {
+    const s = await setup(DOR, item);
+    const st = store();
+    const out = await gate(s.item, s.ctx(reply(fails(2, "No screen is named")), { split: coder("I can't.").deps, rewrites: st.rewrites }));
+    assert.equal(out.proposed, undefined);
+    assert.deepEqual(st.kept, [null]);
+    assert.doesNotMatch((await s.fake.comments(s.id))[0], /proposed a rewrite/);
+  });
+
+  test("a flag, an engine rule or a split's child gets no proposal", async () => {
+    const cases: [Partial<FactoryItem>, string, Partial<GateContext>][] = [
+      [item, reply(fails(2, "No screen is named"), ["asks for a new credential"]), {}],
+      [item, reply(fails(2, "No screen is named")), { missingPermissions: ["issues: write"] }],
+      [{ ...item, body: `${item.body}\n<!-- factory-split-0123456789abcdef-1 -->` }, reply(fails(2, "No screen is named")), {}],
+    ];
+    for (const [it, judge, extra] of cases) {
+      const s = await setup(DOR, it);
+      const c = coder(JSON.stringify({ body: "x" }));
+      const out = await gate(s.item, { ...s.ctx(judge, { split: c.deps, rewrites: store().rewrites }), ...extra,
+        judge: async (i: FactoryItem, d: Policy) => (i.body.includes("factory-split-") && !it.body!.includes("factory-split-") ? passAll(d.criteria.length) : judge) });
+      assert.equal(c.asked.length, 0, judge);
+      assert.equal(out.proposed, undefined);
+    }
   });
 });

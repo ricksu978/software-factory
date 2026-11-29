@@ -22,6 +22,7 @@ import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdr
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
+import { acceptanceUnfinished, keepRewrite, rewriteAsked, withdrawRewrites } from "../store/rewrites.ts";
 
 export const POLL_INTERVAL_MS = 300_000;
 
@@ -262,11 +263,22 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // The same field Task 7's adapter lists by, so the two can't disagree about which items are in.
   const label = src.label ?? "factory";
   const eligible = (fi: FactoryItem | null): boolean => fi !== null && !fi.closed && fi.labels.includes(label);
+  // The board is read once, before any step, and every step looks its items up in that read (PBI 470). A change made
+  // on the board while the poll runs is newer than the cursor this read saves, so the next poll lists it.
+  w.step("listing new and changed items");
+  const listed = await adapter.listEligible(src.cursor);
+  // An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
+  let onBoard: Map<string, FactoryItem> | undefined;
+  if (listed.board) {
+    onBoard = new Map();
+    for (const fi of listed.board) if (!onBoard.has(fi.externalId)) onBoard.set(fi.externalId, fi);
+  }
   const fetched = new Map<string, FactoryItem | null>();
   // Each item read back stores its issue's repo, so an item held from before repos were stored gets one (PBI 137).
+  // A backlog that handed back its board answers from it, where an item missing from it is no longer on the board.
   const itemOf = async (ext: string) => {
     if (!fetched.has(ext)) {
-      const fi = await adapter.getItem(ext);
+      const fi = onBoard ? (onBoard.get(ext) ?? null) : await adapter.getItem(ext);
       fetched.set(ext, fi);
       if (fi) {
         await pool.query(
@@ -296,10 +308,13 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   });
 
   w.step("listing new and changed items");
-  // 1. New and changed items. If any of them fails to go in, the cursor stays put so the next poll lists it again.
-  const listed = await adapter.listEligible(src.cursor);
+  // 1. New and changed items, as the board read above listed them. If any of them fails to go in, the cursor stays put
+  //    so the next poll lists it again.
   //    An item withdrawn before it was Queued that's listed again, its label back, returns to Eligible (PBI 168).
-  const unlisted = await each(listed.items, (fi) => `listing item ${fi.externalId}`, async (fi) => {
+  //    An issue number listed twice, from two repos, goes in as its first copy, as the board map above keeps it.
+  const firsts = new Map<string, FactoryItem>();
+  for (const fi of listed.items) if (!firsts.has(fi.externalId)) firsts.set(fi.externalId, onBoard?.get(fi.externalId) ?? fi);
+  const unlisted = await each([...firsts.values()], (fi) => `listing item ${fi.externalId}`, async (fi) => {
     fetched.set(fi.externalId, fi);
     const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
     await pool.query(
@@ -395,7 +410,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     }
     // Every active item's dependencies are read, an InReview or InProgress one's included, since a final-stage item
     // lends its group and priority to the items it depends on (PBI 320).
-    await pool.query("update item set blocked_by = $2 where id = $1", [row.id, await adapter.openDependencies(fi.externalId)]);
+    await pool.query("update item set blocked_by = $2 where id = $1", [row.id, await adapter.openDependencies(fi.externalId, fi.repo)]);
   });
 
   w.step("re-queuing items stopped by a red base");
@@ -428,11 +443,15 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     return factoryFiles.get(path)!;
   });
   // An item in an unknown repo fails the gate on that alone, and its host may have no dependencies to read.
-  const depsOf = async (fi: FactoryItem) => ((await readinessOf(fi)).repoKnown ? adapter.openDependencies(fi.externalId) : []);
+  const depsOf = async (fi: FactoryItem) => ((await readinessOf(fi)).repoKnown ? adapter.openDependencies(fi.externalId, fi.repo) : []);
   await each(await items(pool, sourceId, ["NotReady"]), (row) => `re-gating item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     if (!fi || !eligible(fi)) return;
-    if (readinessItemHash(fi) !== row.readiness_item_hash) await move(pool, row.id, "item_edited");
+    // An issue that reads a standing proposal's body holds the factory's own edit for an acceptance that didn't
+    // commit. The item stays NotReady, so the owner's retry completes the acceptance (PBI 439).
+    if (await acceptanceUnfinished(pool, row.id, fi.body)) return;
+    // A person's edit withdraws any rewrite proposed for the text before it (PBI 439).
+    if (readinessItemHash(fi) !== row.readiness_item_hash) await move(pool, row.id, "item_edited", (c) => withdrawRewrites(c, row.id, itemTextHash(fi), undefined, fi.body));
     else if ((await readinessOf(fi)).sha !== row.readiness_policy_sha) await move(pool, row.id, "policy_changed");
   });
   // Most often a failure here is the judge, or the coding model asked for a split, on a usage limit. The item stays
@@ -449,6 +468,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),
       // The split being filed, kept in the database so a restart finishes the filing it started (PBI 144).
       splits: { get: (i) => keptSplit(pool, row.id, itemTextHash(i)), keep: (i, children) => keepSplit(pool, row.id, itemTextHash(i), children) },
+      // The rewrite proposed for the item's text, one per version of it, asked for when the check first judges it (PBI 439).
+      rewrites: {
+        fresh: readinessItemHash(fi) !== row.readiness_item_hash,
+        asked: (i) => rewriteAsked(pool, row.id, itemTextHash(i), i.body),
+        keep: (i, body) => keepRewrite(pool, { itemId: row.id, textHash: itemTextHash(i), body, current: i.body }),
+      },
     });
     // An oversized item whose split the coding model didn't answer (a usage limit, a timeout) still owes a proposal.
     // It stays Eligible, like a failed judge run, so the next poll gates it and asks again.

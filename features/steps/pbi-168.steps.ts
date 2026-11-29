@@ -3,8 +3,8 @@
 // the item in state" steps, and PBI 142's "the poller runs twice" and "the item still carries its label", read the same
 // context. Items are put in their starting state with plain SQL, since no move the factory makes today reaches them:
 // a withdrawal from NotReady or Eligible is what this item adds, so a Given can't ask the poller for one. The
-// dashboard's "Not ready" list is read from the orchestrator API's GET /v1/floor, which the SPA's Floor renders, as a
-// viewer, through features/support/split-services.ts.
+// dashboard's Not ready items, under "Waiting on you" (PBI 430), are read from the orchestrator API's GET /v1/floor,
+// which the SPA's Floor renders, as a viewer, through features/support/split-services.ts.
 import { Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { FloorData } from "../../web/src/api.ts";
@@ -45,10 +45,14 @@ async function hold(world: object, state: string, ext?: string): Promise<PollCtx
   const c = pollCtx(world);
   assert.ok(await setup(c), "the poller's fakes or database aren't available");
   c.metered = scriptedJudge({ costUsd: 0.001 });
-  const id = await c.fake!.seed({ ...(ext ? { externalId: ext } : {}), labels: [LABEL], repo: REPO });
-  await c.fake!.seed({ externalId: id, title: title(id), labels: [LABEL], repo: REPO });
+  const repo = c.holdRepo?.() ?? REPO;
+  const id = await c.fake!.seed({ ...(ext ? { externalId: ext } : {}), labels: [LABEL], repo });
+  await c.fake!.seed({ externalId: id, title: title(id), labels: [LABEL], repo });
   c.extIds = [id];
-  await pool().query("insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, $4, $5)", [c.sourceId, id, title(id), state, REPO]);
+  const itemId = (await pool().query<{ id: string }>(
+    "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, $4, $5) returning id", [c.sourceId, id, title(id), state, repo],
+  )).rows[0].id;
+  await c.onHold?.(id, itemId);
   return c;
 }
 
@@ -58,7 +62,7 @@ async function unlabel(c: PollCtx): Promise<void> {
   await c.fake!.seed({ ...item, labels: item.labels.filter((l) => l !== LABEL) });
 }
 
-/** The titles on Floor's "Not ready" list as the API reports it now. */
+/** The titles of the Not ready rows of Floor's "Waiting on you" (PBI 430), as the API reports them now. */
 async function notReadyList(): Promise<string[]> {
   await pool().query(
     `insert into "user" (issuer, subject, github_login, role) values ($1, $2, $2, 'viewer') on conflict on constraint user_issuer_subject do nothing`,
@@ -70,7 +74,7 @@ async function notReadyList(): Promise<string[]> {
   try {
     const r = await callApi(api.app, pool(), VIEWER, "GET", "/v1/floor");
     assert.equal(r.status, 200, `Floor answered ${r.status}: ${r.text.slice(0, 300)}`);
-    return (r.json as FloorData).notReady.map((i) => i.title);
+    return (r.json as FloorData).waitingOnYou.filter((i) => i.why === "not-ready").map((i) => i.title);
   } finally {
     await api.close();
   }
@@ -109,6 +113,9 @@ Given("the factory holds an item in state {string}", long, async function (state
 // One step for both: Cucumber ignores the keyword. Before the scenario holds the item it's the setup, and after, the
 // outcome, which needs a poll to have run.
 Given("the factory holds item {int} in state {string}", long, async function (n: number, state: string) {
+  // PBI 337's scenarios read the state of an item their own steps set up, through `holdsItemIn`.
+  const own = (this as { holdsItemIn?: (n: number, state: string) => Promise<void> }).holdsItemIn;
+  if (own) return own(n, state);
   const c = pollCtx(this);
   if (!c.extIds.includes(String(n))) {
     await hold(this, state, String(n));
@@ -143,9 +150,9 @@ Given(
   },
 );
 
-Given("the dashboard's \"Not ready\" list shows the item", long, async function () {
+Given("the dashboard's \"Waiting on you\" list shows the item as Not ready", long, async function () {
   const c = pollCtx(this);
-  assert.ok(await shows(c, c.extIds[0]), `the "Not ready" list doesn't show item ${c.extIds[0]}`);
+  assert.ok(await shows(c, c.extIds[0]), `"Waiting on you" doesn't show item ${c.extIds[0]}`);
 });
 
 Given("the readiness judge passes every line", function () {
@@ -172,16 +179,16 @@ When("a person adds the {string} label back to the item on the board", async fun
 // ---- outcomes ----
 
 
-Then("the dashboard's \"Not ready\" list doesn't show the item", long, async function () {
+Then("the dashboard's \"Waiting on you\" list doesn't show the item as Not ready", long, async function () {
   const c = pollCtx(this);
   polled(c);
-  assert.ok(!(await shows(c, c.extIds[0])), `the "Not ready" list still shows item ${c.extIds[0]}`);
+  assert.ok(!(await shows(c, c.extIds[0])), `"Waiting on you" still shows item ${c.extIds[0]}`);
 });
 
-Then("the dashboard's \"Not ready\" list doesn't show item {int}", long, async function (n: number) {
+Then("the dashboard's \"Waiting on you\" list doesn't show item {int} as Not ready", long, async function (n: number) {
   const c = pollCtx(this);
   polled(c);
-  assert.ok(!(await shows(c, String(n))), `the "Not ready" list still shows item ${n}`);
+  assert.ok(!(await shows(c, String(n))), `"Waiting on you" still shows item ${n}`);
 });
 
 Then("the readiness judge was not asked about the item", function () {

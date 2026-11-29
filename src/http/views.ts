@@ -6,10 +6,14 @@ import type { ClaimKey } from "../store/items.ts";
 import type { StoredReadinessCheck } from "../store/readiness-checks.ts";
 import { withEffort } from "../store/effort.ts";
 import { placeKey, placeName, ruleChangesHash, wordDiff, type DiffWord, type RuleChangeRead } from "../gate/rule-changes.ts";
+import { bodyDiff, type BodyLine } from "../gate/propose.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff, WAITS_ON_OWNER, type DiffLine, type FeatureChangeFile } from "../core/feature-change.ts";
 import { pauseActive } from "./configuration.ts";
 import { issueUrl } from "../core/links.ts";
-import { cost, localTime, timeSpent, tokens } from "./format.ts";
+import { queuedState, waitingForCell } from "../core/waiting-for-cell.ts";
+import { cost, failedLine, featuresMissingLine, localTime, timeSpent, tokens } from "./format.ts";
+import { clip, readConversation, type Entry, type Part, type ToolResult } from "../core/transcript.ts";
+import type { FailedRow, PartOf, ProductionLineRow, WaitingOnYouRow } from "./floor-lists.ts";
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? "")
@@ -60,17 +64,8 @@ export type Issue = { external_id: string; repo: string | null };
 /** The PR an item's open run holds (PBI 145). A row with no open run, or a run with no PR yet, leaves these null. */
 export type OpenPr = { pr_number?: number | null; pr_url?: string | null };
 
-export type ActiveRow = Issue & OpenPr & { id: string; title: string; state: string; stage: string | null; since: Date | null; cost: string; badges: string[]; message: string | null;
-  /** PBI 292: the CI failure the item's Green attempt is fixing, or null when it fixes none. */
-  ci_failure?: CiFailure | null };
 /** PBI 292: a CI failure on a commit one of the run's stages pushed, as the cell reported it for Green to fix. */
 export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
-export type WaitingRow = Issue & OpenPr & { id: string; title: string; state: string; since: Date | null;
-  /** PBI 366: true for an item in FeatureChangeRequest, which waits on the Product Owner's decision on its request. */
-  feature_change?: boolean };
-export type NotReadyRow = Issue & { id: string; title: string; failed: string[] };
-/** A Queued item held back by its open dependencies, as the issue numbers GitHub lists as blocking it (PBI 237). */
-export type BlockedRow = Issue & { id: string; title: string; blocked_by: string[] };
 /** An item waiting on a question that blames the base (PBI 215): the base commit and the tests that fail on it. */
 export type BaseFailRow = Issue & { id: string; title: string; sha: string; tests: string[] };
 /**
@@ -236,9 +231,6 @@ function cellImageStatus(c: CellImage): string {
   return built + restart;
 }
 
-/** A Split parent on Floor (PBI 227): the item, and the children its split filed, in order. */
-export type SplitRow = Issue & { id: string; title: string; children: SplitChildView[] };
-
 /**
  * A Split parent's children (PBI 227), in the order of the split: each child's "#N" linking to its issue, its title, and
  * the state the factory holds it in, or "Not in the factory" while it holds none: no poll has listed the child yet,
@@ -303,26 +295,48 @@ function mainRedNotice(rows: MainBreakRow[]): string {
  */
 const costCell = (usd: string | number | null) => `<td title="${escapeHtml(`$${usd ?? 0}`)}">${escapeHtml(cost(usd))}`;
 
-/** PBI 369: an item that failed its Definition of Done on main, on Floor, and when it was last re-checked, or null. */
-export type FailedRow = Issue & { id: string; title: string; rechecked: Date | null };
-
-/** When the factory last re-checked a Failed item (PBI 369), or that it hasn't yet. */
+/** When the factory last re-checked a Failed item (PBI 369), or that it hasn't yet: Floor's short form (PBI 430), or Run detail's sentence. */
 function recheckLine(at: Date | null, zone: string, sentence: boolean): string {
   const said = at ? `last re-checked at ${local(at, zone)}` : "not yet re-checked";
-  if (!sentence) return `Failed, ${said}`;
+  if (!sentence) return `Failed on main, ${said}`;
   return at
     ? `Last re-checked at ${local(at, zone)}. The factory re-checks it every few hours and moves it back to Accepted once its merge no longer counts as breaking main.`
     : "It hasn't been re-checked yet. The factory re-checks it every few hours and moves it back to Accepted once its merge no longer counts as breaking main.";
 }
 
+/** A split child's "part of #N" (PBI 430), linking to its parent's Run detail. */
+const partOf = (p: PartOf) => (p ? ` <span class="muted">part of <a href="/items/${escapeHtml(p.id)}">#${escapeHtml(p.external_id)}</a></span>` : "");
+
+/** What a row of "Waiting on you" waits on (PBI 430), in words. */
+function waitsOnYou(w: WaitingOnYouRow, zone: string): string {
+  switch (w.why) {
+    case "sign-off": return "Waits on your sign-off.";
+    case "question": return `Waits on your answer to the question “${escapeHtml(w.question ?? "")}”`;
+    case "review": return `Waits on your review of ${prLink(w) || "its PR"}.`;
+    case "feature-change": return waitsOnOwner(`/items/${escapeHtml(w.id)}`);
+    case "not-ready": return `Not ready. The readiness gate turned it down, failing:<ul>${(w.failed ?? []).map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`;
+    case "failed-on-main": return `${recheckLine(w.rechecked ?? null, zone, false)}.`;
+  }
+}
+
+/** "1 more item is queued." or "N more items are queued.", under Production Line. */
+const moreQueued = (n: number) => `${n} more ${n === 1 ? "item is" : "items are"} queued.`;
+
+/**
+ * Floor: the factory's banners, its two lists (PBI 430), and an operator's Controls. "Waiting on you" holds what needs
+ * the owner, oldest first. "Production Line" is a table of the factory's own work, In flight's columns filled for an
+ * InProgress row, with a line under it for the queued items that didn't fit. "Failed" (PBI 337) names every Failed item,
+ * with when and why it failed, until an operator re-queues it.
+ */
 export function floorPage(f: {
-  active: ActiveRow[];
-  waiting: WaitingRow[];
+  waitingOnYou: WaitingOnYouRow[];
+  productionLine: ProductionLineRow[];
+  /** How many queued items didn't fit in productionLine. */
+  productionMore: number;
+  /** PBI 337: every Failed item, oldest failure first. */
+  failed?: FailedRow[];
   waitingCount: number;
   capacity: number;
-  next: (Issue & { id: string; title: string })[];
-  notReady: NotReadyRow[];
-  blocked?: BlockedRow[];
   factory: { kind: string; reason: string }[];
   canOperate: boolean;
   restart?: Restart | null;
@@ -331,18 +345,13 @@ export function floorPage(f: {
   cellImage?: CellImage | null;
   baseFails?: BaseFailRow[];
   mainBreaks?: MainBreakRow[];
-  split?: SplitRow[];
   /** PBI 320: every item's claim key by id. */
   keys?: Map<string, ClaimKey>;
-  /** PBI 320: every final-stage item, in claim order. */
-  finalStage?: (Issue & { id: string; title: string; state: string })[];
-  /** PBI 369: each item that went to Failed with dod_failed, and when it was last re-checked since, or null. */
-  failed?: FailedRow[];
   /** The viewer's IANA time zone, from their browser's `tz` cookie. Defaults to UTC. */
   zone?: string;
 }, banner: string | null): string {
+  const zone = f.zone ?? "UTC";
   const st = (id: string) => standing(f.keys?.get(id));
-  const list = (rows: string[], empty: string) => (rows.length ? `<ol>${rows.join("")}</ol>` : `<p class="muted">${empty}</p>`);
   const status = (f.mainBreaks?.length ? mainRedNotice(f.mainBreaks) : "")
     + f.factory.filter((o) => factoryState[o.kind]).map((o) => o.kind === "drain"
       ? drainStatus(o.reason, f.running)
@@ -352,26 +361,23 @@ export function floorPage(f: {
   const controls = f.canOperate
     ? `<h2>Controls</h2>${overrideForm([["pause", "Pause"], ["drain", "Drain"], ["resume", "Resume"], ["kill", "Kill switch"], ["restart", "Prepare restart"]], null)}`
     : "";
+  const waiting = f.waitingOnYou.map((w) => `<li>${named(w)}${partOf(w.partOf)} <span class="muted">${escapeHtml(w.state)}${w.since ? `, waiting ${escapeHtml(age(w.since))}` : ""}</span>${st(w.id)} ${waitsOnYou(w, zone)}</li>`);
+  const failed = (f.failed ?? []).map((r) => `<li>${named(r)}${partOf(r.partOf)} <span class="muted">${escapeHtml(failedLine(r.event, r.failed_at, zone))}</span></li>`);
+  const badges = (r: ProductionLineRow) => r.badges.map((b) => ` <span class="badge">${escapeHtml(b)}</span>`).join("");
+  const line = f.productionLine.map((r) => r.state === "InProgress"
+    ? `<tr><td>${named(r)}${partOf(r.partOf)}${badges(r)}${st(r.id)}</td><td>${escapeHtml(r.state)}</td><td>${r.ci_failure ? fixingCiStage(r.ci_failure) : escapeHtml(r.stage ?? "")}</td><td>${escapeHtml(age(r.since))}</td>${costCell(r.cost)}</td><td class="muted">${escapeHtml(r.message ?? "")}</td></tr>`
+    : `<tr><td>${named(r)}${partOf(r.partOf)}${badges(r)}${st(r.id)}${r.waitsOn.length ? ` <span class="muted">${escapeHtml(blockedReason(r.waitsOn))}</span>` : ""}</td><td>${escapeHtml(queuedState(r))}</td><td></td><td></td><td></td><td></td></tr>`);
   return page("Floor", `<h1>Floor</h1>${status}
 <p>${f.waitingCount} of ${f.capacity} waiting. <a href="/activity">Activity</a> <a href="/phase0">Phase 0 report</a> <a href="/configuration">Configuration</a></p>
 <h2>Waiting on you</h2>
-${list(f.waiting.map((w) => `<li>${named(w)}${withPr(w)} <span class="muted">${escapeHtml(w.state)}, waiting ${escapeHtml(age(w.since))}</span>${w.feature_change ? ` ${waitsOnOwner(`/items/${escapeHtml(w.id)}`)}` : ""}${st(w.id)}</li>`), "Nothing waits on you.")}
-<h2>Next up</h2>
-${list(f.next.map((n) => `<li>${named(n)}${st(n.id)}</li>`), "Nothing is ready to start.")}
-<h2>Final stage</h2>
-${list((f.finalStage ?? []).map((n) => `<li>${named(n)} <span class="muted">${escapeHtml(n.state)}</span>${st(n.id)}</li>`), "No item is in the review loop, and none is depended on by one that is.")}
-<h2>Not ready</h2>
-${list(f.notReady.map((n) => `<li>${named(n)}${st(n.id)}<ul>${n.failed.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul></li>`), "Every item that entered is ready.")}
-<h2>Blocked</h2>
-${list((f.blocked ?? []).map((b) => `<li>${named(b)} <span class="muted">${escapeHtml(blockedReason(b.blocked_by))}</span>${st(b.id)}</li>`), "No ready item waits on another.")}
-<h2>Split</h2>
-${list((f.split ?? []).map((p) => `<li>${named(p)} <span class="muted">Split into</span>${splitInto(p.children)}</li>`), "No item is split into children that are still open.")}
-<h2>Failed on main</h2>
-${list((f.failed ?? []).map((n) => `<li>${named(n)} <span class="muted">${recheckLine(n.rechecked, f.zone ?? "UTC", false)}</span></li>`), "No item failed its Definition of Done on main.")}
-<h2>In flight</h2>
-${f.active.length ? `<table><thead><tr><th scope="col">Item</th><th scope="col">State</th><th scope="col">Stage</th><th scope="col">In stage</th><th scope="col">Cost</th><th scope="col">Last agent message</th></tr></thead><tbody>
-${f.active.map((a) => `<tr><td>${named(a)}${withPr(a)} ${a.badges.map((b) => `<span class="badge">${escapeHtml(b)}</span>`).join(" ")}${st(a.id)}</td><td>${escapeHtml(a.state)}</td><td>${a.ci_failure ? fixingCiStage(a.ci_failure) : escapeHtml(a.stage ?? "")}</td><td>${escapeHtml(age(a.since))}</td>${costCell(a.cost)}</td><td class="muted">${escapeHtml(a.message ?? "")}</td></tr>`).join("\n")}
-</tbody></table>` : `<p class="muted">No item is in flight.</p>`}
+${waiting.length ? `<ol>${waiting.join("")}</ol>` : `<p class="muted">Nothing waits on you.</p>`}
+<h2>Production Line</h2>
+${line.length ? `<table><thead><tr><th scope="col">Item</th><th scope="col">State</th><th scope="col">Stage</th><th scope="col">In stage</th><th scope="col">Cost</th><th scope="col">Last agent message</th></tr></thead><tbody>
+${line.join("\n")}
+</tbody></table>` : `<p class="muted">Nothing is in production.</p>`}
+${f.productionMore > 0 ? `<p class="muted">${moreQueued(f.productionMore)}</p>` : ""}
+<h2>Failed</h2>
+${failed.length ? `<ol>${failed.join("")}</ol>` : `<p class="muted">No item has failed.</p>`}
 ${controls}
 <script>
 // Floor updates live from the event log: reload a second after the last event, so a burst reloads once. While an
@@ -416,6 +422,10 @@ export type RunDetail = {
   linkBlobs: boolean;
   /** PBI 292: the CI failure the item is fixing at Green, or null when it fixes none. */
   fixingCi?: CiFailure | null;
+  /** PBI 329: true for a SignOff or NeedsInput item whose question was answered, which waits for a cell. */
+  answered?: boolean;
+  /** PBI 329: the decision on an answered item's last question, approve, changes or answer, or null. */
+  decision?: string | null;
   /** An operator's override buttons for this item, or null for anyone else. */
   controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean } | null;
   /** The item's active Start now override (PBI 265), with its reason and who set it, or null when it has none. */
@@ -434,11 +444,18 @@ export type RunDetail = {
   splitInto?: SplitChildView[];
   /** PBI 369: for an item that failed its Definition of Done on main, when it was last re-checked, or null. */
   recheck?: { last: Date | null } | null;
+  /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */
+  featuresMissing?: { branch: string; files: string[] } | null;
   /**
    * PBI 395: the rule changes the item's last readiness check read, whether it waits for the owner's approval of them,
    * whether this viewer may give it, and the owner's approval of them as they read now. Null when it read none.
    */
   ruleChanges?: { changes: RuleChangeRead[]; waiting: boolean; canApprove: boolean; approval: { by: string; at: Date } | null } | null;
+  /**
+   * PBI 439: the rewrite the factory proposes for the item's body, beside the body it rewrites, and whether this viewer,
+   * the owner, may accept it. Null when none stands.
+   */
+  rewrite?: { id: string; current: string; body: string; canAccept: boolean } | null;
   /** PBI 364: the feature change request the item waits on in FeatureChangeRequest. Without one, no such section shows. */
   featureChange?: FeatureChangeFile[] | null;
   /** PBI 365: true when the viewer is a product owner, who alone gets Approve the change and Ask for changes. */
@@ -481,6 +498,22 @@ function featureChangeForm(id: string): string {
 /** PBI 365: who approved or turned down the item's last feature change request, and when. */
 function featureChangeDecisionLine(d: NonNullable<RunDetail["featureChangeDecision"]>, zone: string): string {
   return `<p id="feature-change-decision">${escapeHtml(d.by)} ${d.kind === "approve" ? "approved" : "turned down"} the feature change request at ${local(d.at, zone)}.</p>`;
+}
+
+/**
+ * The item page's Proposed rewrite section (PBI 439): the current body beside the proposed one, the words that change
+ * marked, and for the owner alone the Accept rewrite button, its form naming the proposal.
+ */
+function rewriteSection(id: string, r: NonNullable<RunDetail["rewrite"]>): string {
+  const diff = bodyDiff(r.current, r.body);
+  const side = (which: "current" | "proposed", label: string, lines: BodyLine[]) =>
+    `<div><h4>${label}</h4><pre class="scope" data-side="${which}">${lines.map(marked).join("\n")}</pre></div>`;
+  const form = r.canAccept
+    ? `<form method="post" action="/items/${escapeHtml(id)}/rewrite-acceptance"><input type="hidden" name="rewrite" value="${escapeHtml(r.id)}"><p><button>Accept rewrite</button></p></form>`
+    : "";
+  return `<h2>Proposed rewrite</h2><p>The item fails only lines of the team's dor.md, so the factory proposes this rewrite of its body. Only the owner can accept it, and any edit to the item withdraws it.</p>
+<div class="sides">${side("current", "Current body", diff.current)}${side("proposed", "Proposed body", diff.proposed)}</div>
+${form}`;
 }
 
 /** The item page's Rule changes section (PBI 395): each rule's Before beside its After, the words that change marked. */
@@ -567,7 +600,7 @@ export function runDetailPage(d: RunDetail, banner: string | null): string {
     : `<p class="muted">No policy results yet.</p>`;
   const stages = d.stages.length
     ? `<table><thead><tr><th scope="col">Stage</th><th scope="col">Attempt</th><th scope="col">Status</th><th scope="col">Model</th><th scope="col">Started</th><th scope="col">Time spent</th><th scope="col">Tokens</th><th scope="col">Cost</th><th scope="col">Transcript</th><th scope="col">Notes</th></tr></thead><tbody>${d.stages
-        .map((s) => `<tr><td>${escapeHtml(s.stage_id)}</td><td>${escapeHtml(s.attempt)}</td><td>${escapeHtml(status(s))}</td><td>${escapeHtml(s.model ? withEffort(s.model, s.effort) : "model not recorded")}</td><td>${started(s)}</td><td>${escapeHtml(took(s))}</td>${exactTokens(s.tokens_in, s.tokens_out)}${escapeHtml(tokens(s.tokens_in ?? 0))} in, ${escapeHtml(tokens(s.tokens_out ?? 0))} out</td>${costCell(s.cost_usd)}</td><td>${!s.transcript_ref ? "" : d.linkBlobs ? `<a href="/blobs/${escapeHtml(s.transcript_ref)}">transcript</a>` : escapeHtml(s.transcript_ref)}</td><td>${notes(s)}</td></tr>`)
+        .map((s) => `<tr><td>${escapeHtml(s.stage_id)}</td><td>${escapeHtml(s.attempt)}</td><td>${escapeHtml(status(s))}</td><td>${escapeHtml(s.model ? withEffort(s.model, s.effort) : "model not recorded")}</td><td>${started(s)}</td><td>${escapeHtml(took(s))}</td>${exactTokens(s.tokens_in, s.tokens_out)}${escapeHtml(tokens(s.tokens_in ?? 0))} in, ${escapeHtml(tokens(s.tokens_out ?? 0))} out</td>${costCell(s.cost_usd)}</td><td>${!s.transcript_ref ? "" : d.linkBlobs ? `<a href="${escapeHtml(transcriptPath(s.transcript_ref))}">transcript</a>` : escapeHtml(s.transcript_ref)}</td><td>${notes(s)}</td></tr>`)
         .join("")}</tbody></table>`
     : `<p class="muted">No stage has run yet.</p>`;
   const readiness = d.readiness.length
@@ -580,6 +613,8 @@ export function runDetailPage(d: RunDetail, banner: string | null): string {
         .map((c) => `<li>${escapeHtml(c.criterion)}${c.scenarios.length ? `<ul>${c.scenarios.map((s) => `<li>${escapeHtml(s.name)}${s.regression ? ` <strong>expected to pass at Red</strong>` : ""}</li>`).join("")}</ul>` : ` <strong>no scenario</strong>`}</li>`)
         .join("")}</ol>`
     : "";
+  // PBI 329: an approved or answered item reads as waiting for a cell, and the stage it resumes at follows as for any.
+  const stateWord = waitingForCell({ state: d.item.state, answered: d.answered === true, decision: d.decision ?? null, resumesAt: null }) ?? d.item.state;
   const files = (fs: { path: string; text: string }[]) => fs.map((f) => `<h3>${escapeHtml(f.path)}</h3><pre>${escapeHtml(f.text)}</pre>`).join("");
   // The owner reads what the item is for, the criteria and the scenarios in full before reaching the buttons.
   const scope = d.scope ? `<h2>Scope</h2><pre class="scope">${escapeHtml(d.scope)}</pre>` : "";
@@ -606,14 +641,83 @@ export function runDetailPage(d: RunDetail, banner: string | null): string {
       ] as [string, string][], d.item.id)}`
     : "";
   return page(d.item.title, `<h1>${issueRef(d.item.external_id, d.item.repo)} ${escapeHtml(d.item.title)}</h1>
-<p>${escapeHtml(d.item.state)}${r?.open ? withPr({ ...r, state: d.item.state }) : ""}${r?.next_stage ? `, resumes at ${escapeHtml(r.next_stage)}` : ""}${d.item.state === "FeatureChangeRequest" && d.featureChange?.length ? `. ${waitsOnOwner("")}` : ""}</p>
-${d.recheck ? `<p id="recheck">${recheckLine(d.recheck.last, zone, true)}</p>\n` : ""}${d.splitInto?.length ? `<h2>Split into</h2>${splitInto(d.splitInto)}` : ""}
+<p>${escapeHtml(stateWord)}${r?.open ? withPr({ ...r, state: d.item.state }) : ""}${r?.next_stage ? `, resumes at ${escapeHtml(r.next_stage)}` : ""}${d.item.state === "FeatureChangeRequest" && d.featureChange?.length ? `. ${waitsOnOwner("")}` : ""}</p>
+${d.recheck ? `<p id="recheck">${recheckLine(d.recheck.last, zone, true)}</p>\n` : ""}${d.featuresMissing ? `<p id="features-missing">${escapeHtml(featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files))}</p>\n` : ""}${d.splitInto?.length ? `<h2>Split into</h2>${splitInto(d.splitInto)}` : ""}
 ${d.claim ? `${claimLines(d.claim)}\n` : ""}${d.startNow ? `<p>Marked Start now: ${escapeHtml(d.startNow.reason)}${d.startNow.by ? `, by ${escapeHtml(d.startNow.by)}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>\n` : ""}${d.moveEnded ? `<p>${d.moveEnded.control} ended by a change to the board's order, at ${local(d.moveEnded.at, zone)}: the board now puts the item and the item it passed the other way round from when it was moved, so it follows the board again.</p>\n` : ""}${d.fixingCi ? fixingCiSection(d.fixingCi) : ""}<dl><dt>SOP version</dt><dd>${escapeHtml(r?.sop_version ?? "not pinned yet")}</dd><dt>Config</dt><dd>${escapeHtml(r?.config_sha ?? "not pinned yet")}</dd>
 <dt>Scenarios locked at</dt><dd>${escapeHtml(r?.features_lock_sha ?? "not signed off")}</dd>
 <dt>Shadow risk tier</dt><dd>${escapeHtml(r?.risk_tier ?? "not classified")}${r?.tier_reasons?.length ? `<ul>${r.tier_reasons.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : ""}</dd></dl>
-${d.ruleChanges ? ruleChangesSection(d.item.id, d.ruleChanges, zone) : ""}${d.featureChange?.length ? featureChangeSection(d.featureChange, d.item.id, d.canDecideFeatureChange === true) : d.featureChangeDecision ? featureChangeDecisionLine(d.featureChangeDecision, zone) : ""}${scope}${criteria}${pending}${form}${controls}${verdicts}${d.durations ? timeSection(d.durations) : ""}<h2>Policy results</h2>${policies}<h2>Stages</h2><p class="muted">Times show in ${escapeHtml(zone)}.</p>${stages}<h2>Readiness checks</h2>${readiness}${
+${d.rewrite ? rewriteSection(d.item.id, d.rewrite) : ""}${d.ruleChanges ? ruleChangesSection(d.item.id, d.ruleChanges, zone) : ""}${d.featureChange?.length ? featureChangeSection(d.featureChange, d.item.id, d.canDecideFeatureChange === true) : d.featureChangeDecision ? featureChangeDecisionLine(d.featureChangeDecision, zone) : ""}${scope}${criteria}${pending}${form}${controls}${verdicts}${d.durations ? timeSection(d.durations) : ""}<h2>Policy results</h2>${policies}<h2>Stages</h2><p class="muted">Times show in ${escapeHtml(zone)}.</p>${stages}<h2>Readiness checks</h2>${readiness}${
     d.features.length ? `<h2>Signed-off scenarios</h2>${files(d.features)}` : ""
   }${zoneScript(zone)}`, banner);
+}
+
+/**
+ * PBI 326: the address of an attempt's transcript page on this dashboard, from its blob path
+ * transcripts/<run>/<stage>-<attempt>.jsonl: /transcripts/<run>/<stage>-<attempt>. The raw file stays at /blobs/<path>.
+ */
+export const transcriptPath = (ref: string) => `/${ref.replace(/\.jsonl$/, "")}`;
+
+export type TranscriptView = {
+  item: Issue & { id: string; title: string };
+  stage: { stage_id: string; attempt: number };
+  /** The attempt is still running (PBI 209), or it stopped before it finished, its cell gone (PBI 239). */
+  running: boolean;
+  stopped: boolean;
+  /** The raw JSON Lines file's address, null when the factory serves none. */
+  rawHref: string | null;
+  /** The transcript as stored, null when it isn't. */
+  jsonl: string | null;
+};
+
+/** A text from the transcript, escaped: its first lines, and a <details> that opens to the rest when there's more. */
+function longText(text: string, cls = ""): string {
+  const c = clip(text);
+  const pre = (t: string) => `<pre class="scope${cls ? ` ${cls}` : ""}">${escapeHtml(t)}</pre>`;
+  return `${pre(c.head)}${c.rest ? `<details><summary class="muted">Show the rest: ${escapeHtml(c.more)}</summary>${pre(c.rest)}</details>` : ""}`;
+}
+
+const label = (t: string) => `<div class="muted"><strong>${escapeHtml(t)}</strong></div>`;
+const card = (kind: Entry["kind"], body: string) => `<section data-entry="${kind}" class="entry">${body}</section>`;
+
+function toolResult(r: ToolResult): string {
+  return `<div data-part="tool-result"${r.error ? " data-error" : ""} class="result">${label(r.error ? "Result: error" : "Result")}${longText(r.text)}</div>`;
+}
+
+function turnPart(p: Part): string {
+  if (p.kind === "thinking") {
+    return `<div data-part="thinking"><em>${label("Thinking")}${p.text === null ? "<p>The model's thinking was withheld: its content is redacted.</p>" : longText(p.text)}</em></div>`;
+  }
+  if (p.kind === "text") return `<div data-part="text">${longText(p.text)}</div>`;
+  return `<div data-part="tool-call"><div><span class="badge" data-slot="tool-name">${escapeHtml(p.name)}</span> <code>${escapeHtml(p.short)}</code></div>${p.fields
+    .map((f) => `<div><span class="muted">${escapeHtml(f.key)}:</span>${longText(f.value)}</div>`).join("")}${p.result ? "" : `<p class="muted">No result yet.</p>`}</div>${p.result ? toolResult(p.result) : ""}`;
+}
+
+function entryHtml(e: Entry): string {
+  switch (e.kind) {
+    case "brief": return card("brief", `${label("The brief the agent got")}${longText(e.text)}`);
+    case "turn": return card("turn", `${label(e.subagent ? "Subagent's assistant" : "Assistant")}${e.parts.map(turnPart).join("")}`);
+    case "subagent-start": return card("subagent-start", `${label("Subagent started")}<p><strong>${escapeHtml(e.name)}</strong></p>${e.description ? longText(e.description) : ""}`);
+    case "subagent-finish": return card("subagent-finish", `${label("Subagent finished")}<p><strong>${escapeHtml(e.name)}</strong> ${escapeHtml(e.status || "finished")}</p>${e.summary ? longText(e.summary) : ""}`);
+    case "result": return card("result", `${label("Final result")}<p>The agent call ${escapeHtml(e.ended)}. Cost ${escapeHtml(cost(e.costUsd))}, tokens ${escapeHtml(tokens(e.tokensIn))} in, ${escapeHtml(tokens(e.tokensOut))} out.</p>${e.message ? longText(e.message) : ""}`);
+    case "unreadable": return card("unreadable", `${label("A line the page can't read")}${longText(e.line)}`);
+  }
+}
+
+/**
+ * PBI 326: an attempt's transcript as a conversation, as the SPA's transcript page draws it (web/src/pages/Transcript.tsx),
+ * for the dashboard that serves Run detail on 7400 until step 9. Everything from the transcript goes through escapeHtml.
+ */
+export function transcriptPage(d: TranscriptView, banner: string | null): string {
+  const s = d.stage;
+  const entries = d.jsonl === null ? [] : readConversation(d.jsonl, { running: d.running });
+  const body = d.jsonl === null
+    ? `<p class="muted">${d.rawHref ? "The transcript can't be found: it's no longer stored." : "The transcript can't be found: this attempt has none the factory can serve."}</p>`
+    : entries.length ? entries.map(entryHtml).join("\n") : `<p class="muted">The transcript holds no messages yet.</p>`;
+  return page(`Transcript of ${s.stage_id} attempt ${s.attempt}`, `<style>.entry { border: 1px solid var(--line); border-radius: .4rem; margin: .75rem 0; padding: .5rem .75rem; } .result { border-left: 2px solid var(--line); margin-left: 1rem; padding-left: .75rem; }</style>
+<p><a href="/items/${escapeHtml(d.item.id)}">${d.item.external_id !== null ? `#${escapeHtml(d.item.external_id)} ` : ""}${escapeHtml(d.item.title)}</a></p>
+<h1>Transcript of ${escapeHtml(s.stage_id)} attempt ${escapeHtml(s.attempt)}</h1>
+${d.running ? `<p class="banner" role="status">The attempt is still running. This is what the cell has uploaded so far: open the page again for newer turns.</p>` : ""}${d.stopped ? `<p class="banner" role="status">The attempt stopped before it finished.</p>` : ""}${d.rawHref && d.jsonl !== null ? `<p><a href="${escapeHtml(d.rawHref)}">Raw JSON Lines file</a></p>` : ""}
+${body}`, banner);
 }
 
 export type Phase0Row = Issue & { item_id: string; title: string; pr_url: string | null; merged_at: Date | null; cost: number; risk_tier: string | null; tier_reasons: string[] | null };

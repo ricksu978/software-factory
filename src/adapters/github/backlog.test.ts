@@ -245,3 +245,91 @@ describe("parseGitHubWebhook", () => {
     assert.deepEqual(parseGitHubWebhook({}, undefined), { kind: "ignored" });
   });
 });
+
+describe("githubBacklog: one board read per poll (PBI 470)", () => {
+  type Node = { id: string; number: number; repo: string; labels?: string[] };
+  /** An org board of `nodes`, 100 a page, counting each page asked for, each REST call, and answering `noProject` on that page. */
+  function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }) {
+    const pages: number[] = [];
+    const rest: { route: string; params: Record<string, any> }[] = [];
+    const sets: string[] = [];
+    const client = {
+      async request(route: string, params: Record<string, any> = {}) {
+        rest.push({ route, params });
+        if (route.endsWith("/dependencies/blocked_by")) return { data: [{ number: 90, state: "closed" }, { number: 91, state: "open" }] };
+        return { data: [] };
+      },
+      async graphql(query: string, vars: Record<string, any> = {}) {
+        if (query.includes("projectV2(number")) {
+          return { organization: { projectV2: { id: "P1", fields: { nodes: [{ id: "F1", name: "Status", options: [{ id: "O1", name: "Todo" }] }] } } } };
+        }
+        if (query.includes("updateProjectV2ItemFieldValue")) {
+          sets.push(vars.item);
+          if (!nodes.some((x) => x.id === vars.item)) throw new Error(`Could not resolve to a node with the global id of '${vars.item}'`);
+          return {};
+        }
+        const n = vars.after ? Number(vars.after) + 1 : 1;
+        pages.push(n);
+        if (noProject?.page === n) return noProject.answer;
+        const more = n * 100 < nodes.length;
+        return { node: { items: { pageInfo: { hasNextPage: more, endCursor: more ? String(n) : null }, nodes: nodes.slice((n - 1) * 100, n * 100).map((x) => ({
+          id: x.id, updatedAt: "2026-11-06T00:00:00Z", fieldValues: { nodes: [] },
+          content: { number: x.number, title: "t", body: "", state: "OPEN", updatedAt: "2026-11-06T00:00:00Z", repository: { nameWithOwner: x.repo }, labels: { nodes: (x.labels ?? ["factory"]).map((name) => ({ name })) } },
+        })) } } };
+      },
+    };
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
+    return { adapter, pages, rest, sets };
+  }
+  const many = (count: number): Node[] => Array.from({ length: count }, (_, k) => ({ id: `I${k + 1}`, number: k + 1, repo: k % 2 ? "o/b" : "o/a" }));
+
+  test("listEligible hands back every item its one read found, the unlabelled ones too", async () => {
+    const { adapter, pages } = pagedBoard([...many(150), { id: "X", number: 500, repo: "o/a", labels: [] }]);
+    const listed = await adapter.listEligible(null);
+    assert.deepEqual(pages, [1, 2]);
+    assert.equal(listed.items.length, 150);
+    assert.equal(listed.board?.length, 151);
+    assert.ok(listed.board?.some((i) => i.externalId === "500"));
+  });
+
+  test("openDependencies given the item's repo asks only about that issue, and counts only open blockers", async () => {
+    const { adapter, pages, rest } = pagedBoard(many(150));
+    assert.deepEqual(await adapter.openDependencies("131", "acme/gadgets"), ["91"]);
+    assert.deepEqual(pages, []);
+    assert.deepEqual(rest.map((r) => [r.params.owner, r.params.repo, r.params.issue_number]), [["acme", "gadgets", 131]]);
+  });
+
+  test("after a board read, writes to an item take its repo and project item from that read, with no second one", async () => {
+    const { adapter, pages, rest } = pagedBoard(many(150));
+    await adapter.listEligible(null);
+    await adapter.openDependencies("132");
+    await adapter.claim("131");
+    await adapter.setStatus("131", "Todo");
+    assert.deepEqual(pages, [1, 2]);
+    assert.deepEqual(rest.map((r) => `${r.params.owner}/${r.params.repo}#${r.params.issue_number}`), ["o/b#132", "o/a#131"]);
+  });
+
+  test("a status write refused for a project item the last read saw, since replaced on the board, reads the board again and writes the new one", async () => {
+    const nodes = many(150);
+    const { adapter, pages, sets } = pagedBoard(nodes);
+    await adapter.listEligible(null);
+    nodes[130] = { ...nodes[130], id: "J131" };
+    await adapter.setStatus("131", "Todo");
+    assert.deepEqual(sets, ["I131", "J131"]);
+    assert.deepEqual(pages, [1, 2, 1, 2]);
+  });
+
+  for (const [how, answer] of [["names the project as null", { node: null }], ["leaves the project out", {}]] as const) {
+    for (const page of [1, 2]) {
+      test(`a board page ${page} whose answer ${how} fails the read naming the board, not with a TypeError`, async () => {
+        const { adapter } = pagedBoard(many(150), { page, answer });
+        await assert.rejects(adapter.listEligible(null), (e: Error) => {
+          assert.ok(!(e instanceof TypeError), String(e));
+          assert.match(e.message, /acme project 7/);
+          assert.match(e.message, /GitHub's answer had no project/);
+          return true;
+        });
+      });
+    }
+  }
+});
