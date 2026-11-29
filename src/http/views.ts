@@ -418,6 +418,8 @@ export type RunDetail = {
   fixingCi?: CiFailure | null;
   /** PBI 329: true for a SignOff or NeedsInput item whose question was answered, which waits for a cell. */
   answered?: boolean;
+  /** PBI 329: the decision on an answered item's last question, approve, changes or answer, or null. */
+  decision?: string | null;
   /** An operator's override buttons for this item, or null for anyone else. */
   controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean } | null;
   /** The item's active Start now override (PBI 265), with its reason and who set it, or null when it has none. */
@@ -606,7 +608,7 @@ export function runDetailPage(d: RunDetail, banner: string | null): string {
         .join("")}</ol>`
     : "";
   // PBI 329: an approved or answered item reads as waiting for a cell, and the stage it resumes at follows as for any.
-  const stateWord = waitingForCell({ state: d.item.state, answered: d.answered === true, resumesAt: null }) ?? d.item.state;
+  const stateWord = waitingForCell({ state: d.item.state, answered: d.answered === true, decision: d.decision ?? null, resumesAt: null }) ?? d.item.state;
   const files = (fs: { path: string; text: string }[]) => fs.map((f) => `<h3>${escapeHtml(f.path)}</h3><pre>${escapeHtml(f.text)}</pre>`).join("");
   // The owner reads what the item is for, the criteria and the scenarios in full before reaching the buttons.
   const scope = d.scope ? `<h2>Scope</h2><pre class="scope">${escapeHtml(d.scope)}</pre>` : "";

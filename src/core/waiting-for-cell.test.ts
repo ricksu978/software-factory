@@ -26,3 +26,15 @@ test("a queued row reads as waiting for a cell when it's SignOff or NeedsInput, 
   assert.equal(queuedState({ state: "Queued", resumes_at: "understand" }), "Queued");
   assert.equal(queuedState({ state: "Queued" }), "Queued");
 });
+
+test("a SignOff item whose scenarios were sent back for changes reads as sent back, not as approved", () => {
+  const label = waitingForCell({ state: "SignOff", answered: true, decision: "changes", resumesAt: "specify" });
+  assert.equal(label, "Sent back for changes, waiting for a cell, resumes at specify");
+  assert.equal(queuedState({ state: "SignOff", resumes_at: "specify", decision: "changes" }), "Sent back for changes, waiting for a cell, resumes at specify");
+});
+
+test("the decision words the label: approve as approved, answer as answered", () => {
+  assert.equal(waitingForCell({ state: "SignOff", answered: true, decision: "approve", resumesAt: "red" }), "Approved, waiting for a cell, resumes at red");
+  assert.equal(waitingForCell({ state: "NeedsInput", answered: true, decision: "answer", resumesAt: "green" }), "Answered, waiting for a cell, resumes at green");
+  assert.equal(waitingForCell({ state: "SignOff", answered: false, decision: "changes", resumesAt: "specify" }), null);
+});

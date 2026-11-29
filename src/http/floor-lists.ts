@@ -51,6 +51,8 @@ export type ProductionLineRow = Issue & OpenPr & {
    * an answered one, so Floor reads it as waiting for a cell, resuming here.
    */
   resumes_at?: string | null;
+  /** PBI 329: an answered row's last decision, approve, changes or answer, which words its label. Null for a Queued row. */
+  decision?: string | null;
 };
 
 export type TwoLists = { waitingOnYou: WaitingOnYouRow[]; productionLine: ProductionLineRow[]; productionMore: number };

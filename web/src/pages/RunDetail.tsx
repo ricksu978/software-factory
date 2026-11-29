@@ -217,7 +217,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
     <div>
       <h1 className="mb-2 text-2xl font-semibold"><IssueRef external_id={d.item.external_id} repo={d.item.repo} /> {d.item.title}</h1>
       <Message text={message} />
-      <p>{waitingForCell({ state: d.item.state, answered: d.answered === true, resumesAt: null }) ?? d.item.state}{r?.open && <PrLink r={{ ...r, state: d.item.state }} />}{r?.next_stage ? `, resumes at ${r.next_stage}` : ""}{d.item.state === "FeatureChangeRequest" && d.featureChange?.length ? <>.<WaitsOnOwner path="" /></> : null}</p>
+      <p>{waitingForCell({ state: d.item.state, answered: d.answered === true, decision: d.decision ?? null, resumesAt: null }) ?? d.item.state}{r?.open && <PrLink r={{ ...r, state: d.item.state }} />}{r?.next_stage ? `, resumes at ${r.next_stage}` : ""}{d.item.state === "FeatureChangeRequest" && d.featureChange?.length ? <>.<WaitsOnOwner path="" /></> : null}</p>
       {d.featureChange?.length ? <FeatureChange files={d.featureChange} /> : null}
       {d.rewrite ? <ProposedRewrite r={d.rewrite} /> : null}
       {d.recheck && <p>{recheckLine(d.recheck.last, zone, true)}</p>}

@@ -63,12 +63,24 @@ const ITEM_KINDS: OverrideKind[] = ["hold", "unhold", "stop_run", "requeue", "st
  * not on a person (Run contract 3, PBI 329).
  */
 export async function answered(pool: pg.Pool, id: string, state: string): Promise<boolean> {
-  if (state !== "SignOff" && state !== "NeedsInput") return false;
-  return (await pool.query(
-    `select from item i where i.id = $1
+  return (await answerDecision(pool, id, state)) !== null;
+}
+
+/**
+ * The decision on the last answered question of an answered item, as `answered` reads it: approve, changes or answer.
+ * Null for an item that isn't answered. Floor and the item page word the label by it, so scenarios sent back for
+ * changes don't read as approved.
+ */
+export async function answerDecision(pool: pg.Pool, id: string, state: string): Promise<string | null> {
+  if (state !== "SignOff" && state !== "NeedsInput") return null;
+  const r = (await pool.query<{ decision: string | null }>(
+    `select (select q.decision from question q where q.item_id = i.id and q.answer is not null
+               order by q.answered_at desc nulls last, q.asked_at desc limit 1) as decision
+     from item i where i.id = $1
        and exists (select from question q where q.item_id = i.id and q.answer is not null)
        and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
-  )).rowCount === 1;
+  )).rows[0];
+  return r ? (r.decision ?? "answer") : null;
 }
 
 /**
@@ -215,7 +227,7 @@ export async function floor(pool: pg.Pool) {
   ];
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
-    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at,
+    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({
@@ -421,6 +433,7 @@ async function runDetail(deps: DashboardDeps, id: string, canOperate: boolean, i
     verdicts: await verdicts(deps, item.external_id, stages), linkBlobs: Boolean(deps.readBlob),
     fixingCi: fixingCi(item.state, run, stages),
     answered: await answered(pool, id, item.state),
+    decision: await answerDecision(pool, id, item.state),
     durations: await itemTime(pool, id, item.state, (deps.now ?? (() => new Date()))()),
     ruleChanges: await ruleChangesOf(pool, id, isOwner),
     rewrite: item.state === "NotReady" ? await rewriteOf(pool, id, isOwner && !!deps.rewrites) : null,

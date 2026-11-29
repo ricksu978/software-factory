@@ -4,21 +4,27 @@
 // Today's dashboard (src/http/views.ts) and the SPA's pages (web/src/pages) both read it from here.
 
 /**
- * "Approved, waiting for a cell, resumes at red" for an approved SignOff item, "Answered, waiting for a cell, resumes at
- * green" for an answered NeedsInput item, without the stage when the item has no resume point, and null for an item
- * still waiting on a person or in any other state.
+ * "Approved, waiting for a cell, resumes at red" for a SignOff item whose scenarios were approved, "Sent back for
+ * changes, waiting for a cell, resumes at specify" for one whose scenarios were sent back, "Answered, waiting for a
+ * cell, resumes at green" for an answered NeedsInput item, without the stage when the item has no resume point, and
+ * null for an item still waiting on a person or in any other state. `decision` is the last answered question's:
+ * approve, changes or answer. Without one, the state words it, as an approval for SignOff.
  */
-export function waitingForCell(i: { state: string; answered: boolean; resumesAt: string | null }): string | null {
+export function waitingForCell(i: { state: string; answered: boolean; decision?: string | null; resumesAt: string | null }): string | null {
   if (!i.answered) return null;
-  const done = i.state === "SignOff" ? "Approved" : i.state === "NeedsInput" ? "Answered" : null;
-  if (!done) return null;
+  if (i.state !== "SignOff" && i.state !== "NeedsInput") return null;
+  const done = i.decision === "changes" ? "Sent back for changes"
+    : i.decision === "approve" ? "Approved"
+    : i.decision === "answer" ? "Answered"
+    : i.state === "SignOff" ? "Approved" : "Answered";
   return `${done}, waiting for a cell${i.resumesAt ? `, resumes at ${i.resumesAt}` : ""}`;
 }
 
 /**
  * The State cell of a queued row of Floor's "Production Line". A queued SignOff or NeedsInput row is an answered one,
- * since an item still waiting on a person is in "Waiting on you" instead, so it reads as waiting for a cell.
+ * since an item still waiting on a person is in "Waiting on you" instead, so it reads as waiting for a cell, worded by
+ * its decision.
  */
-export function queuedState(r: { state: string; resumes_at?: string | null }): string {
-  return waitingForCell({ state: r.state, answered: true, resumesAt: r.resumes_at ?? null }) ?? r.state;
+export function queuedState(r: { state: string; resumes_at?: string | null; decision?: string | null }): string {
+  return waitingForCell({ state: r.state, answered: true, decision: r.decision ?? null, resumesAt: r.resumes_at ?? null }) ?? r.state;
 }
