@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { queuedState, waitingForCell } from "./waiting-for-cell.ts";
+
+test("an approved SignOff item reads as approved and waiting for a cell, with the stage it resumes at", () => {
+  assert.equal(waitingForCell({ state: "SignOff", answered: true, resumesAt: "red" }), "Approved, waiting for a cell, resumes at red");
+});
+
+test("an answered NeedsInput item reads as answered and waiting for a cell, with the stage it resumes at", () => {
+  assert.equal(waitingForCell({ state: "NeedsInput", answered: true, resumesAt: "open-pr" }), "Answered, waiting for a cell, resumes at open-pr");
+});
+
+test("an answered item whose resume point isn't known still reads as waiting for a cell", () => {
+  assert.equal(waitingForCell({ state: "NeedsInput", answered: true, resumesAt: null }), "Answered, waiting for a cell");
+});
+
+test("an item still waiting on a person, or in another state, gets no label", () => {
+  assert.equal(waitingForCell({ state: "SignOff", answered: false, resumesAt: "red" }), null);
+  assert.equal(waitingForCell({ state: "NeedsInput", answered: false, resumesAt: "green" }), null);
+  assert.equal(waitingForCell({ state: "Queued", answered: true, resumesAt: "green" }), null);
+});
+
+test("a queued row reads as waiting for a cell when it's SignOff or NeedsInput, and by its state otherwise", () => {
+  assert.equal(queuedState({ state: "SignOff", resumes_at: "red" }), "Approved, waiting for a cell, resumes at red");
+  assert.equal(queuedState({ state: "NeedsInput", resumes_at: "green" }), "Answered, waiting for a cell, resumes at green");
+  assert.equal(queuedState({ state: "Queued", resumes_at: "understand" }), "Queued");
+  assert.equal(queuedState({ state: "Queued" }), "Queued");
+});

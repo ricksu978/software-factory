@@ -46,6 +46,11 @@ export type ProductionLineRow = Issue & OpenPr & {
   /** The external id of each open dependency it waits on. Empty for an item that waits on none. */
   waitsOn: string[];
   partOf: PartOf;
+  /**
+   * The stage a queued row's open run resumes at, or null without one (PBI 329). A queued SignOff or NeedsInput row is
+   * an answered one, so Floor reads it as waiting for a cell, resuming here.
+   */
+  resumes_at?: string | null;
 };
 
 export type TwoLists = { waitingOnYou: WaitingOnYouRow[]; productionLine: ProductionLineRow[]; productionMore: number };

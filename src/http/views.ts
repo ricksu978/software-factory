@@ -10,6 +10,7 @@ import { bodyDiff, type BodyLine } from "../gate/propose.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff, WAITS_ON_OWNER, type DiffLine, type FeatureChangeFile } from "../core/feature-change.ts";
 import { pauseActive } from "./configuration.ts";
 import { issueUrl } from "../core/links.ts";
+import { queuedState, waitingForCell } from "../core/waiting-for-cell.ts";
 import { cost, featuresMissingLine, localTime, timeSpent, tokens } from "./format.ts";
 import { clip, readConversation, type Entry, type Part, type ToolResult } from "../core/transcript.ts";
 import type { PartOf, ProductionLineRow, WaitingOnYouRow } from "./floor-lists.ts";
@@ -361,7 +362,7 @@ export function floorPage(f: {
   const badges = (r: ProductionLineRow) => r.badges.map((b) => ` <span class="badge">${escapeHtml(b)}</span>`).join("");
   const line = f.productionLine.map((r) => r.state === "InProgress"
     ? `<tr><td>${named(r)}${partOf(r.partOf)}${badges(r)}${st(r.id)}</td><td>${escapeHtml(r.state)}</td><td>${r.ci_failure ? fixingCiStage(r.ci_failure) : escapeHtml(r.stage ?? "")}</td><td>${escapeHtml(age(r.since))}</td>${costCell(r.cost)}</td><td class="muted">${escapeHtml(r.message ?? "")}</td></tr>`
-    : `<tr><td>${named(r)}${partOf(r.partOf)}${badges(r)}${st(r.id)}${r.waitsOn.length ? ` <span class="muted">${escapeHtml(blockedReason(r.waitsOn))}</span>` : ""}</td><td>${escapeHtml(r.state)}</td><td></td><td></td><td></td><td></td></tr>`);
+    : `<tr><td>${named(r)}${partOf(r.partOf)}${badges(r)}${st(r.id)}${r.waitsOn.length ? ` <span class="muted">${escapeHtml(blockedReason(r.waitsOn))}</span>` : ""}</td><td>${escapeHtml(queuedState(r))}</td><td></td><td></td><td></td><td></td></tr>`);
   return page("Floor", `<h1>Floor</h1>${status}
 <p>${f.waitingCount} of ${f.capacity} waiting. <a href="/activity">Activity</a> <a href="/phase0">Phase 0 report</a> <a href="/configuration">Configuration</a></p>
 <h2>Waiting on you</h2>
@@ -415,6 +416,8 @@ export type RunDetail = {
   linkBlobs: boolean;
   /** PBI 292: the CI failure the item is fixing at Green, or null when it fixes none. */
   fixingCi?: CiFailure | null;
+  /** PBI 329: true for a SignOff or NeedsInput item whose question was answered, which waits for a cell. */
+  answered?: boolean;
   /** An operator's override buttons for this item, or null for anyone else. */
   controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean } | null;
   /** The item's active Start now override (PBI 265), with its reason and who set it, or null when it has none. */
@@ -602,6 +605,8 @@ export function runDetailPage(d: RunDetail, banner: string | null): string {
         .map((c) => `<li>${escapeHtml(c.criterion)}${c.scenarios.length ? `<ul>${c.scenarios.map((s) => `<li>${escapeHtml(s.name)}${s.regression ? ` <strong>expected to pass at Red</strong>` : ""}</li>`).join("")}</ul>` : ` <strong>no scenario</strong>`}</li>`)
         .join("")}</ol>`
     : "";
+  // PBI 329: an approved or answered item reads as waiting for a cell, and the stage it resumes at follows as for any.
+  const stateWord = waitingForCell({ state: d.item.state, answered: d.answered === true, resumesAt: null }) ?? d.item.state;
   const files = (fs: { path: string; text: string }[]) => fs.map((f) => `<h3>${escapeHtml(f.path)}</h3><pre>${escapeHtml(f.text)}</pre>`).join("");
   // The owner reads what the item is for, the criteria and the scenarios in full before reaching the buttons.
   const scope = d.scope ? `<h2>Scope</h2><pre class="scope">${escapeHtml(d.scope)}</pre>` : "";
@@ -628,7 +633,7 @@ export function runDetailPage(d: RunDetail, banner: string | null): string {
       ] as [string, string][], d.item.id)}`
     : "";
   return page(d.item.title, `<h1>${issueRef(d.item.external_id, d.item.repo)} ${escapeHtml(d.item.title)}</h1>
-<p>${escapeHtml(d.item.state)}${r?.open ? withPr({ ...r, state: d.item.state }) : ""}${r?.next_stage ? `, resumes at ${escapeHtml(r.next_stage)}` : ""}${d.item.state === "FeatureChangeRequest" && d.featureChange?.length ? `. ${waitsOnOwner("")}` : ""}</p>
+<p>${escapeHtml(stateWord)}${r?.open ? withPr({ ...r, state: d.item.state }) : ""}${r?.next_stage ? `, resumes at ${escapeHtml(r.next_stage)}` : ""}${d.item.state === "FeatureChangeRequest" && d.featureChange?.length ? `. ${waitsOnOwner("")}` : ""}</p>
 ${d.recheck ? `<p id="recheck">${recheckLine(d.recheck.last, zone, true)}</p>\n` : ""}${d.featuresMissing ? `<p id="features-missing">${escapeHtml(featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files))}</p>\n` : ""}${d.splitInto?.length ? `<h2>Split into</h2>${splitInto(d.splitInto)}` : ""}
 ${d.claim ? `${claimLines(d.claim)}\n` : ""}${d.startNow ? `<p>Marked Start now: ${escapeHtml(d.startNow.reason)}${d.startNow.by ? `, by ${escapeHtml(d.startNow.by)}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>\n` : ""}${d.moveEnded ? `<p>${d.moveEnded.control} ended by a change to the board's order, at ${local(d.moveEnded.at, zone)}: the board now puts the item and the item it passed the other way round from when it was moved, so it follows the board again.</p>\n` : ""}${d.fixingCi ? fixingCiSection(d.fixingCi) : ""}<dl><dt>SOP version</dt><dd>${escapeHtml(r?.sop_version ?? "not pinned yet")}</dd><dt>Config</dt><dd>${escapeHtml(r?.config_sha ?? "not pinned yet")}</dd>
 <dt>Scenarios locked at</dt><dd>${escapeHtml(r?.features_lock_sha ?? "not signed off")}</dd>

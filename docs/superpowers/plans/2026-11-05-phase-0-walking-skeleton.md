@@ -7623,7 +7623,16 @@ from spec §6 rows 1 to 7:
       as plain `#N` since a blocker may be in another repo.
       It holds up to 10 rows,
       the InProgress ones included,
-      and a line under it says how many more items are queued;
+      and a line under it says how many more items are queued.
+      A queued SignOff or NeedsInput row is an answered one,
+      so its State cell reads "Approved, waiting for a cell, resumes at red" or "Answered, waiting for a cell, resumes at green",
+      from `factoryQueue`'s `resumes_at`,
+      the open run's `next_stage` (PBI 329).
+      Run detail's state line reads the same for such an item,
+      from the `answered` flag `GET /v1/items/{id}` and today's Run detail both carry.
+      `waitingForCell` in `src/core/waiting-for-cell.ts` makes the label for today's dashboard and the SPA alike.
+      The item's state stays SignOff or NeedsInput everywhere else,
+      `GET /v1/floor`'s `state` included;
     - beside each item in both lists,
       its claim priority as `priority N`,
       or `priority N, from #E` when it comes from item `#E` that depends on it,

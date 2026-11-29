@@ -416,11 +416,13 @@ export async function nextUp(
 /**
  * PBI 430: the factory queue in the claim's order, every Queued or answered item, held ones and ones with an open
  * dependency included, as Move up and Move down read it. Floor's "Production Line" lists the claimable items from
- * nextUp first, then the rest of these.
+ * nextUp first, then the rest of these. `resumes_at` is the stage the item's open run resumes at, or null without one.
  */
-export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[] }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[] }>(
-    `${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state, i.held, i.blocked_by from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
+export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; resumes_at: string | null }[]> {
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; resumes_at: string | null }>(
+    `${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state, i.held, i.blocked_by,
+       (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) as resumes_at
+     from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
   )).rows;
 }
 

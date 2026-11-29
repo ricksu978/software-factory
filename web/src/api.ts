@@ -104,6 +104,8 @@ export type ProductionLineRow = Named & OpenPr & {
   /** The external id of each open dependency it waits on, with no "#". Empty for an item that waits on none. */
   waitsOn: string[];
   partOf: PartOf;
+  /** PBI 329: the stage a queued row's open run resumes at, or null without one. A queued SignOff or NeedsInput row is an answered one. */
+  resumes_at?: string | null;
 };
 
 export type Stage = {
@@ -154,6 +156,8 @@ export type ItemData = {
   /** True when the stored transcripts can be served, each from /bff/v1/blobs/{transcript_ref}. */
   linkBlobs: boolean;
   fixingCi?: CiFailure | null;
+  /** PBI 329: true for a SignOff or NeedsInput item whose question was answered, which waits for a cell. */
+  answered?: boolean;
   /** An operator's override buttons for this item, or null for anyone else. */
   controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean } | null;
   startNow?: { reason: string; by: string | null } | null;

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CiFailure, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
+import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { PATHS, runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
@@ -54,7 +55,7 @@ function LineRow({ r, now, standing }: { r: ProductionLineRow; now: Date; standi
         {standing}
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
       </TableCell>
-      <TableCell>{r.state}</TableCell>
+      <TableCell>{busy ? r.state : queuedState(r)}</TableCell>
       <TableCell>{busy ? (r.ci_failure ? <FixingCiStage f={r.ci_failure} /> : r.stage ?? "") : ""}</TableCell>
       <TableCell>{busy ? age(r.since, now) : ""}</TableCell>
       {busy ? <CostCell usd={r.cost} /> : <TableCell />}

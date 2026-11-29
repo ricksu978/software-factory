@@ -4927,6 +4927,32 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       A line under the list says how many more items are queued than fit.
 
+      A SignOff item whose scenarios the owner approved,
+
+      or a NeedsInput item whose question was answered with no newer one open,
+
+      waits for a cell to claim it,
+
+      not on a person.
+
+      Its row reads as approved or answered and waiting for a cell,
+
+      with the stage it resumes at,
+
+      such as "Approved, waiting for a cell, resumes at red",
+
+      and its Run detail gives its state the same way (PBI 329).
+
+      That's only how the two pages read it:
+
+      its state stays SignOff or NeedsInput in the event log,
+
+      on the board,
+
+      in <code>GET /v1/floor</code>
+
+      and wherever the factory picks items by state.
+
       No item shows in both lists,
 
       or twice in one.
