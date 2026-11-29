@@ -103,6 +103,27 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(asked.sort(), [[queued.ext, REPO], [review.ext, REPO], [fresh, REPO]].sort());
   });
 
+  test("a board holding one issue number from two repos resolves it to its first copy, as the adapter's writes do (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const clash = { ...first, repo: "other/repo", labels: [...first.labels, "bug"] };
+    // The issue is unchanged, so only the board read finds it, and both copies are on it.
+    fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [], board: [first, clash] });
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    const r = (await db.pool.query<{ repo: string | null; bug_label: boolean }>(
+      "select repo, bug_label from item where external_id = $1", [queued.ext],
+    )).rows[0];
+    assert.equal(r.repo, first.repo);
+    assert.equal(r.bug_label, first.labels.includes("bug"));
+    assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
   test("an item that passes the gate is Queued, with its results and readiness sha stored", async () => {
     const ext = await seed();
     await poll();

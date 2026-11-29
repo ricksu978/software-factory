@@ -175,7 +175,9 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   // Each read pages through the whole board, 100 items a page. A poll reads it once (PBI 470): listEligible hands the
   // poller every item it found, and the writes after it find an item's repo and project item in what the last read
   // saw, so none of them reads the board again. An item that read didn't see is looked for in a fresh read.
-  // externalId is the issue number, so a board mixing repos with clashing numbers resolves to the first one.
+  // externalId is the issue number, so a board mixing repos with clashing numbers resolves to the first one, and the
+  // poller resolves its board the same way. What a read saw is kept until the next read, a write made between polls
+  // included, so setStatus retries a refused project item with a fresh read.
   let seen = new Map<string, Located>();
   const boardName = `the board ${cfg.owner.login} project ${cfg.projectNumber}`;
   const scan = async (): Promise<Located[]> => {
@@ -361,6 +363,16 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
 
     async setStatus(externalId, status) {
+      // The last read's project item goes stale when the issue is taken off the board and put back, which gives it a
+      // new one, so a write refused for a remembered one tries again with a fresh read.
+      const remembered = seen.get(externalId);
+      if (remembered) {
+        try {
+          return await setItemStatus(remembered.itemId, status);
+        } catch {
+          seen.delete(externalId);
+        }
+      }
       const { itemId } = await locate(externalId);
       await setItemStatus(itemId, status);
     },

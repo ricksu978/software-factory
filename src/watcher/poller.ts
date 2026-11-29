@@ -267,7 +267,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // on the board while the poll runs is newer than the cursor this read saves, so the next poll lists it.
   w.step("listing new and changed items");
   const listed = await adapter.listEligible(src.cursor);
-  const onBoard = listed.board && new Map(listed.board.map((fi) => [fi.externalId, fi] as const));
+  // An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
+  let onBoard: Map<string, FactoryItem> | undefined;
+  if (listed.board) {
+    onBoard = new Map();
+    for (const fi of listed.board) if (!onBoard.has(fi.externalId)) onBoard.set(fi.externalId, fi);
+  }
   const fetched = new Map<string, FactoryItem | null>();
   // Each item read back stores its issue's repo, so an item held from before repos were stored gets one (PBI 137).
   // A backlog that handed back its board answers from it, where an item missing from it is no longer on the board.

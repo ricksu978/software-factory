@@ -252,6 +252,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
   function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }) {
     const pages: number[] = [];
     const rest: { route: string; params: Record<string, any> }[] = [];
+    const sets: string[] = [];
     const client = {
       async request(route: string, params: Record<string, any> = {}) {
         rest.push({ route, params });
@@ -262,7 +263,11 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
         if (query.includes("projectV2(number")) {
           return { organization: { projectV2: { id: "P1", fields: { nodes: [{ id: "F1", name: "Status", options: [{ id: "O1", name: "Todo" }] }] } } } };
         }
-        if (query.includes("updateProjectV2ItemFieldValue")) return {};
+        if (query.includes("updateProjectV2ItemFieldValue")) {
+          sets.push(vars.item);
+          if (!nodes.some((x) => x.id === vars.item)) throw new Error(`Could not resolve to a node with the global id of '${vars.item}'`);
+          return {};
+        }
         const n = vars.after ? Number(vars.after) + 1 : 1;
         pages.push(n);
         if (noProject?.page === n) return noProject.answer;
@@ -274,7 +279,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       },
     };
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
-    return { adapter, pages, rest };
+    return { adapter, pages, rest, sets };
   }
   const many = (count: number): Node[] => Array.from({ length: count }, (_, k) => ({ id: `I${k + 1}`, number: k + 1, repo: k % 2 ? "o/b" : "o/a" }));
 
@@ -302,6 +307,16 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     await adapter.setStatus("131", "Todo");
     assert.deepEqual(pages, [1, 2]);
     assert.deepEqual(rest.map((r) => `${r.params.owner}/${r.params.repo}#${r.params.issue_number}`), ["o/b#132", "o/a#131"]);
+  });
+
+  test("a status write refused for a project item the last read saw, since replaced on the board, reads the board again and writes the new one", async () => {
+    const nodes = many(150);
+    const { adapter, pages, sets } = pagedBoard(nodes);
+    await adapter.listEligible(null);
+    nodes[130] = { ...nodes[130], id: "J131" };
+    await adapter.setStatus("131", "Todo");
+    assert.deepEqual(sets, ["I131", "J131"]);
+    assert.deepEqual(pages, [1, 2, 1, 2]);
   });
 
   for (const [how, answer] of [["names the project as null", { node: null }], ["leaves the project out", {}]] as const) {
