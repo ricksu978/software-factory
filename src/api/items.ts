@@ -11,6 +11,7 @@ import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
+import { itemPolicies } from "../store/policy-results.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
 
 type File = { path: string; sha: string; text: string };
@@ -35,10 +36,7 @@ export async function itemDetail(pool: pg.Pool, id: string, canOperate: boolean,
      from stage_run where run_id = $1 order by started_at`, [run.id],
   )).rows : [];
   const files = run ? (await pool.query<File>("select path, sha, text from run_file where run_id = $1 order by path", [run.id])).rows : [];
-  const policies = (await pool.query(
-    `select distinct on (file, criterion_index) file, source, criterion, status, reason from policy_result
-     where item_id = $1 order by file, criterion_index, at desc`, [id],
-  )).rows;
+  const policies = await itemPolicies(pool, id);
   // A question shows only where a decision can still apply: an item still waiting, or one that timed out waiting.
   const open = (await pool.query("select kind, body, asked_at from question where item_id = $1 and answer is null and closed_at is null order by asked_at desc limit 1", [id])).rows[0] ?? null;
   const waiting = item.state === "SignOff" || item.state === "NeedsInput" || (item.state === "Abandoned" && (await revivable(pool, id)));

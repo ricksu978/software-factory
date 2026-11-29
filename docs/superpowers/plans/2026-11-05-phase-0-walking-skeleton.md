@@ -7521,7 +7521,13 @@ from spec §6 rows 1 to 7:
     - the SOP version and config sha;
     - each policy file used,
       marked repo or default,
-      with every criterion's result and reason from `policy_result`;
+      with every criterion's result and reason from `policy_result`.
+      Each policy line shows its newest result.
+      The index-0 rows,
+      a readiness flag or an engine rule,
+      show only from the file's newest check,
+      so a newer check that raises no flag clears every earlier flag,
+      and each flag the newest check raises shows as its own row (`itemPolicies` in `src/store/policy-results.ts`, PBI 339);
     - the signed-off feature files at `features_lock_sha`;
     - each scenario's red and green verdicts,
       read by running `classify` on the reports at `stage_run.report_ref`;
