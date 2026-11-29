@@ -78,7 +78,7 @@ type Ctx = {
   tokenDays?: number;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi430?: Ctx };
   w.pbi430 ??= { start: Date.now() };
   return w.pbi430;
@@ -97,7 +97,8 @@ const shown = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
 /** The worker's own CLAUDE_TOKEN_CREATED_AT, put back after each scenario. */
 const savedToken = new WeakMap<object, string | undefined>();
 
-Before({ tags: "@pbi-430", ...long }, async function ({ pickle }) {
+// PBI 329's scenarios read the same Floor with the same items, so they run on this set-up too.
+Before({ tags: "@pbi-430 or @pbi-329", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -129,7 +130,7 @@ Before({ tags: "@pbi-430", ...long }, async function ({ pickle }) {
   w.tokenExpiresIn = (days: number) => assert.equal(ctx(this).tokenDays, days, "the control plane was started with another token age");
 });
 
-After({ tags: "@pbi-430", ...long }, async function () {
+After({ tags: "@pbi-430 or @pbi-329", ...long }, async function () {
   const token = savedToken.get(this);
   if (token === undefined) delete process.env.CLAUDE_TOKEN_CREATED_AT;
   else process.env.CLAUDE_TOKEN_CREATED_AT = token;
@@ -143,10 +144,10 @@ After({ tags: "@pbi-430", ...long }, async function () {
 
 // ---- items ----
 
-const idOf = (world: object, n: string | number) => itemOf(world, String(n)).id;
+export const idOf = (world: object, n: string | number) => itemOf(world, String(n)).id;
 
 /** Gives an item its title, on the board and in the factory. */
-async function titled(world: object, n: string, title: string | undefined): Promise<void> {
+export async function titled(world: object, n: string, title: string | undefined): Promise<void> {
   if (!title) return;
   const it = itemOf(world, n);
   const fi = await p89(world).fake!.adapter.getItem(it.ext);
@@ -164,7 +165,7 @@ async function numbered(world: object, n: number | string, state: string): Promi
   return newItem(world, name, state as ItemState);
 }
 
-async function openRunId(id: string): Promise<string> {
+export async function openRunId(id: string): Promise<string> {
   const r = (await pool().query<{ id: string }>("select id from run where item_id = $1 and ended_at is null order by started_at desc limit 1", [id])).rows[0];
   assert.ok(r, "the item has no open run");
   return r.id;
@@ -179,7 +180,7 @@ async function moved(id: string, from: string, to: string, event: string, when: 
 }
 
 /** An item waiting on an open question of `kind`, asked at each of `asked`. */
-async function asking(world: object, n: string, kind: "sign_off" | "needs_input", asked: Date[], body = "Which way?", extra: { baseFailure?: unknown } = {}): Promise<string> {
+export async function asking(world: object, n: string, kind: "sign_off" | "needs_input", asked: Date[], body = "Which way?", extra: { baseFailure?: unknown } = {}): Promise<string> {
   const id = await newItem(world, n, kind === "sign_off" ? "SignOff" : "NeedsInput");
   await openRun(id, kind === "sign_off" ? "sign-off" : "green");
   for (const a of asked) {
@@ -266,7 +267,7 @@ async function carriesBug(world: object, n: string): Promise<void> {
 }
 
 /** An hour before the feature's now, for a step that names no time. */
-const anHourAgo = (world: object) => new Date(ctx(world).start - 3_600_000);
+export const anHourAgo = (world: object) => new Date(ctx(world).start - 3_600_000);
 
 Given(re(`item ([0-9]+)${TITLE} is in SignOff, waiting on the owner's sign-off(?: of its scenarios)?`), async function (n: string, title?: string) {
   await asking(this, n, "sign_off", [anHourAgo(this)], "Sign off the scenarios");
@@ -484,7 +485,7 @@ Given(re(`the factory is paused with the reason "([^"]*)"`), async function (rea
 
 // ---- opening Floor and reading the API ----
 
-async function readAnswer(world: object): Promise<FloorData & Record<string, unknown>> {
+export async function readAnswer(world: object): Promise<FloorData & Record<string, unknown>> {
   const login = p89(world).login!;
   await pool().query(`update "user" set issuer = $2 where github_login = $1`, [login, ISSUER]);
   const subject = (await pool().query<{ subject: string }>(`select subject from "user" where github_login = $1`, [login])).rows[0].subject;
@@ -522,7 +523,7 @@ When(re(`the operator opens the SPA's Floor`), long, async function () {
 });
 
 /** The Floor the operator last opened: the SPA's when they opened it, otherwise today's. */
-function floorOf(world: object): Floor {
+export function floorOf(world: object): Floor {
   const spa = ctx(world).spa;
   if (spa) return { kind: "spa", root: spa };
   const c = p89(world);
@@ -541,7 +542,7 @@ function named(world: object, which: string): Floor {
 const level = (e: El) => (/^h([1-6])$/.exec(e.tag) ? Number(e.tag[1]) : 0);
 const headings = (root: El) => all(root).filter((e) => level(e) > 0).map(text);
 
-type Row = { el: El; id: string | null; text: string };
+export type Row = { el: El; id: string | null; text: string };
 
 const RUN_LINK = /^\/(?:items|runs)\/([0-9a-f-]{36})$/;
 const runLinks = (e: El) => all(e).filter((x) => x.tag === "a" && RUN_LINK.test(x.attrs.href ?? ""));
@@ -572,7 +573,7 @@ function nameOf(world: object, id: string | null): string {
 
 const listed = (world: object, list: string) => rows(world, list).map((r) => nameOf(world, r.id));
 
-function rowFor(world: object, list: string, name: string): Row {
+export function rowFor(world: object, list: string, name: string): Row {
   const id = idOf(world, name);
   const all = rows(world, list).filter((r) => r.id === id);
   assert.ok(all.length > 0, `"${list}" doesn't list item ${name}: it lists ${listed(world, list).join(", ") || "nothing"}`);

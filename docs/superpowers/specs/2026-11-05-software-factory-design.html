@@ -2798,6 +2798,10 @@ Feature: Export invoices to CSV
 
     and the scenario's later steps call that port.
 
+    A step that starts a server in its own process does the same when the listen fails because the port is taken,
+
+    and the server's start rejects then instead of ending the process.
+
     A check over the step definitions names any step that breaks this rule, by file and line.
 
     Every worker writes into the one Cucumber Messages report,
@@ -4934,6 +4938,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       so the Production Line is where the owner sees why a ready item doesn't start (PBI 237).
 
       A line under the list says how many more items are queued than fit.
+
+      A SignOff item whose scenarios the owner approved,
+
+      or a NeedsInput item whose question was answered with no newer one open,
+
+      waits for a cell to claim it,
+
+      not on a person.
+
+      Its row reads as waiting for a cell,
+
+      with the stage it resumes at,
+
+      worded by the decision on its last answered question:
+
+      approved scenarios read "Approved, waiting for a cell, resumes at red",
+
+      scenarios sent back for changes read "Sent back for changes, waiting for a cell, resumes at specify",
+
+      never as approved,
+
+      and an answered question reads "Answered, waiting for a cell, resumes at green".
+
+      Its Run detail gives its state the same way (PBI 329).
+
+      That's only how the two pages read it:
+
+      its state stays SignOff or NeedsInput in the event log,
+
+      on the board,
+
+      in <code>GET /v1/floor</code>
+
+      and wherever the factory picks items by state.
 
       No item shows in both lists,
 

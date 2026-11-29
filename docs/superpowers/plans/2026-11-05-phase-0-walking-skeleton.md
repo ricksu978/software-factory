@@ -1309,6 +1309,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so another worker's server that took the port in the gap after the pick can't answer in its place.
   When the process exits on EADDRINUSE, it starts it again on another free port, up to 5 ports,
   and when it exits for any other reason, it fails with the process's output.
+  A step that starts a server in its own process, as `serveControl` and `serveCellApi` in PBI 222's steps and PBI 223's recorders do, starts it through `ScenarioPorts.listen`.
+  When the listen fails with EADDRINUSE, the named port moves to another free port and the start runs again there, up to 5 ports,
+  and any other failure fails at once.
+  `startServer` in `src/http/server.ts` rejects when its port can't be listened on, so the failure reaches the step and the process doesn't crash on an unhandled "error" event.
   `startBff` in `features/steps/pbi-288.steps.ts` starts the BFF through it for PBI 288's, PBI 289's, PBI 278's and PBI 418's steps,
   and leaves the port the BFF is up on in the scenario's context, its `PORT` and its `BFF_ORIGIN`, which later steps call and restart it with.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
@@ -7643,7 +7647,23 @@ from spec §6 rows 1 to 7:
       as plain `#N` since a blocker may be in another repo.
       It holds up to 10 rows,
       the InProgress ones included,
-      and a line under it says how many more items are queued;
+      and a line under it says how many more items are queued.
+      A queued SignOff or NeedsInput row is an answered one,
+      so its State cell reads as waiting for a cell,
+      worded by `factoryQueue`'s `decision`,
+      the decision on the item's last answered question:
+      `approve` reads "Approved, waiting for a cell, resumes at red",
+      `changes` reads "Sent back for changes, waiting for a cell, resumes at specify",
+      so scenarios sent back don't read as approved,
+      and `answer` reads "Answered, waiting for a cell, resumes at green".
+      The stage is `factoryQueue`'s `resumes_at`,
+      the open run's `next_stage` (PBI 329).
+      Run detail's state line reads the same for such an item,
+      from the `answered` flag and the `decision` `GET /v1/items/{id}` and today's Run detail both carry,
+      which `answerDecision` in `src/http/routes.ts` reads.
+      `waitingForCell` in `src/core/waiting-for-cell.ts` makes the label for today's dashboard and the SPA alike.
+      The item's state stays SignOff or NeedsInput everywhere else,
+      `GET /v1/floor`'s `state` included;
     - beside each item in both lists,
       its claim priority as `priority N`,
       or `priority N, from #E` when it comes from item `#E` that depends on it,
