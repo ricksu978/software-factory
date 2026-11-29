@@ -435,6 +435,9 @@ async function requeue(world: object, n: number, reason: string): Promise<void> 
 }
 
 When("an operator re-queues item {int} with the reason {string}", long, async function (n: number, reason: string) {
+  // PBI 337's scenarios re-queue from the control plane's Controls, through `requeueItem`.
+  const own = (this as { requeueItem?: (n: number, reason: string) => Promise<void> }).requeueItem;
+  if (own) return own(n, reason);
   await requeue(this, n, reason);
 });
 

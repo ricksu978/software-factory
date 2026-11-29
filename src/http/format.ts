@@ -69,3 +69,20 @@ export function featuresMissingLine(branch: string, files: string[]): string {
   const named = files.length > 1 ? `${files.slice(0, -1).join(", ")} and ${files.at(-1)}` : files.join("");
   return `Its feature files are no longer on ${branch}: ${named}. The item stays Accepted until CI passes on a ${branch} commit that has them again.`;
 }
+
+/** PBI 337: what each way an item fails says on Floor's "Failed" list. */
+const FAILED_WHY: Record<string, string> = {
+  retries_exhausted: "a stage ran out of retries",
+  dod_failed: "CI failed on its merge to main",
+};
+
+/**
+ * A row of Floor's "Failed" list (PBI 337): when the item last went to Failed, in the viewer's zone, and why, with the
+ * event's own name beside the words. An event without words is named as it is.
+ */
+export function failedLine(event: string | null, at: Date | null, zone: string): string {
+  const when = at ? ` at ${localTime(at, zone)}` : "";
+  if (event === null) return `Failed${when}.`;
+  const why = FAILED_WHY[event];
+  return why ? `Failed${when}: ${why} (${event}).` : `Failed${when} after the event ${event}.`;
+}

@@ -12,7 +12,7 @@ import { issueRepos } from "../store/issues.ts";
 import { repoName } from "../store/runs.ts";
 import { withTx } from "../store/db.ts";
 import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, moveInQueue, nextUp } from "../store/items.ts";
-import { PRODUCTION_LINE_ROWS, twoLists, type ProductionLineRow, type WaitingOnYouRow } from "./floor-lists.ts";
+import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "./floor-lists.ts";
 import { readinessChecks, readinessSpend } from "../store/readiness-checks.ts";
 import { activeOverrides, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { readCellImage } from "../store/cell-image.ts";
@@ -23,7 +23,7 @@ import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { requireRole, type Auth, type Role } from "./auth.ts";
 import { zoneFrom } from "./format.ts";
-import { failedOnMain } from "../store/rechecks.ts";
+import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { BadRequest, readJson, type Handler } from "./server.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "./configuration.ts";
 import { activityPage, configurationPage, floorPage, noAccessPage, phase0Page, runDetailPage, signInPage, transcriptPage, type ActivityRow, type MainBreakRow, type Phase0Row, type Restart, type RunDetail, type Scenario } from "./views.ts";
@@ -210,12 +210,14 @@ export async function floor(pool: pg.Pool) {
   // PBI 369: each item that failed its Definition of Done on main, since its move to Failed, and when the factory
   // last re-checked it.
   const failed = await failedOnMain(pool);
+  // PBI 337: every Failed item, whichever way it failed, for Floor's "Failed" list.
+  const allFailed = await failedItems(pool);
   // PBI 430: each split child the factory holds, with the parent it's part of.
   const parents = new Map((await pool.query<{ child: string; id: string; external_id: string }>(
     `select c.id as child, p.id, p.external_id from split_child sc join item p on p.id = sc.parent_id
      join item c on c.source_id = p.source_id and c.external_id = sc.external_id`,
   )).rows.map((r) => [r.child, { id: r.id, external_id: r.external_id }]));
-  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed].map((r) => r.id));
+  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed, ...allFailed].map((r) => r.id));
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
   const part = (id: string) => parents.get(id) ?? null;
   const waiting: Omit<WaitingOnYouRow, "repo">[] = [
@@ -236,8 +238,9 @@ export async function floor(pool: pg.Pool) {
     claimable: withRepo(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
     queue: withRepo(queue.map(queued)),
   });
+  const failedList: FailedRow[] = withRepo(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
   return {
-    ...lists, waitingCount, capacity, factory, keys,
+    ...lists, failed: failedList, waitingCount, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
     restart, running, cellImage: await readCellImage(pool),
   };

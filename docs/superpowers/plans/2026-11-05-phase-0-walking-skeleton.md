@@ -7680,6 +7680,27 @@ from spec §6 rows 1 to 7:
     and `GET /v1/floor` carries the lists as `waitingOnYou`,
     `productionLine` and `productionMore`,
     which the SPA's Floor shows the same way.
+  - **Floor's Failed list (PBI 337).**
+    Below "Production Line" and above the Controls,
+    Floor shows a list headed "Failed",
+    every item `failedItems` in `src/store/rechecks.ts` returns:
+    each item in state Failed,
+    with its last move to Failed by a transition or an override and that move's event,
+    oldest failure first.
+    A row names the item as `#N` with its title linked to its Run detail,
+    then `failedLine` in `src/http/format.ts` says when it failed,
+    in the viewer's time zone,
+    and why:
+    "CI failed on its merge to main" for `dod_failed`,
+    "a stage ran out of retries" for `retries_exhausted`,
+    each with the event's name,
+    or the event's name alone for any other.
+    An item that leaves Failed leaves the list on the next load,
+    and an empty list says "No item has failed."
+    The list doesn't change "Waiting on you",
+    which still shows an item that failed on main.
+    `GET /v1/floor` carries it as `failed`,
+    which the SPA's Floor shows the same way.
   - **Sign-off view.**
     For a SignOff item,
     Run detail lists each acceptance criterion with the scenarios tagged `@ac-N` under it,
