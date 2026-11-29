@@ -2713,7 +2713,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
-      and read the board again only for an item that read didn't see.
+      and read the board again for an item that read didn't see.
+      `setStatus` also reads the board again when GitHub refuses the project item the last read saw,
+      as it does once an issue is taken off the board and put back with a new project item,
+      and writes the one the fresh read finds.
+      The issue number is the item's `externalId`,
+      so a board holding one number from two repos resolves it to its first copy,
+      in the adapter's writes and in the poller's lookups alike.
       A page whose answer holds no project node fails the read with an error that names the board,
       such as `the board acme project 7`,
       and says GitHub's answer had no project,
@@ -2979,6 +2985,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     each later step looks its items up there,
     not through `getItem`,
     and passes `openDependencies` the item's repo from it.
+    An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
     An item missing from that read is off the board.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
