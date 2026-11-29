@@ -162,6 +162,8 @@ export type ItemData = {
   durations?: ItemDurations;
   splitInto?: SplitChild[];
   recheck?: { last: string | null } | null;
+  /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */
+  featuresMissing?: { branch: string; files: string[] } | null;
   /** PBI 366: the feature change request the item waits on in FeatureChangeRequest, or null. */
   featureChange?: { path: string; reason: string; before: string; after: string }[] | null;
   /**

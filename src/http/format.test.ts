@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { cost, localTime, timeSpent, tokens, zoneFrom } from "./format.ts";
+import { cost, featuresMissingLine, localTime, timeSpent, tokens, zoneFrom } from "./format.ts";
 
 describe("tokens (PBI 189)", () => {
   test("a count under 1,000 shows as is", () => {
@@ -68,4 +68,11 @@ describe("zoneFrom (PBI 189)", () => {
   test("no cookie, or a zone that isn't one, is UTC", () => {
     for (const h of [undefined, "", "tz=", "tz=Not%2FAZone", "tz=%E0%A4%A", "other=Europe/Berlin"]) assert.equal(zoneFrom(h), "UTC", String(h));
   });
+});
+
+test("the line for a re-queued merged item whose feature files are gone from main names them and says it stays Accepted (PBI 440)", () => {
+  const line = featuresMissingLine("main", ["features/pbi-482-orders.feature"]);
+  assert.match(line, /^Its feature files are no longer on main: features\/pbi-482-orders\.feature\. /);
+  assert.match(line, /stays Accepted until CI passes on a main commit that has them again\.$/);
+  assert.match(featuresMissingLine("main", ["a.feature", "b.feature"]), /on main: a\.feature and b\.feature\./);
 });

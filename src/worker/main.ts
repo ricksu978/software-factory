@@ -19,7 +19,7 @@ import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { githubSources, missing, sop, type Source } from "../main.ts";
 import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
-import { tick, TICK_MS, type CiMemo, type RecheckHoursMemo } from "../scheduler/scheduler.ts";
+import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo } from "../scheduler/scheduler.ts";
 import { createPool } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
@@ -288,6 +288,7 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
+  const filesMemo: FilesMemo = new Map();
   const recheckHours: RecheckHoursMemo = new Map();
   const slow = { clock };
   const loops = [every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
@@ -295,7 +296,7 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     try {
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
-        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, recheckHours,
+        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours,
         slow,
       });
     } finally {

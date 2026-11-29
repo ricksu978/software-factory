@@ -536,7 +536,10 @@ A task that touches one of them follows this section and does not restate it.
    A run's branch is `factory/pbi-<externalId>-r<runNumber>`.
    These start a new run on a new branch from the base:
    - `criteria_changed`;
-   - a re-queue of an item whose PR already merged.
+   - a re-queue of an Abandoned item whose PR already merged.
+
+   A re-queue of a Failed item whose PR already merged starts no new run:
+   the item goes to Accepted on the same run and waits on main (PBI 440).
 
    The previous PR,
    if still open,
@@ -1830,11 +1833,14 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
     `rechecked` moves a Failed item back to Accepted when its re-check no longer charges its merge with breaking main (PBI 369).
+    `requeued_merged` moves a Failed item to Accepted when a person re-queues it after its PR merged (PBI 440).
+    Only the re-queue fires it,
+    never the factory's own re-check.
     `rule_change_approved` moves a NotReady item to Eligible once the owner approves its rule changes,
     and `rules_edited` moves a Queued, InProgress, SignOff, NeedsInput, InReview or FeatureChangeRequest item to Eligible when its rules section no longer reads as approved (PBI 395).
     `feature_change_requested` moves an InProgress item to FeatureChangeRequest when a stage after sign-off asks to change a locked feature file (PBI 364).
@@ -1877,7 +1883,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
     [s, "withdrawn", "Abandoned"], [s, "criteria_changed", "Queued"]] as [ItemState, ItemEvent, ItemState][]),
   ["Eligible", "withdrawn", "Abandoned"], ["NotReady", "withdrawn", "Abandoned"], ["Abandoned", "returned", "Eligible"],
   ["NotReady", "split_filed", "Split"], ["Split", "children_done", "Done"], ["Abandoned", "split_filed", "Split"],
-  ["Failed", "rechecked", "Accepted"],
+  ["Failed", "rechecked", "Accepted"], ["Failed", "requeued_merged", "Accepted"],
   ["InProgress", "feature_change_requested", "FeatureChangeRequest"], ["FeatureChangeRequest", "merged", "Accepted"],
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
   ["NotReady", "rule_change_approved", "Eligible"],
@@ -2255,7 +2261,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     the bug item's `bug_external_id` once filed and `bug_item_id` once the poller holds it,
     and `cleared_at` and `cleared_sha` once CI passes on a later commit.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
+    or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.
+  - `run.features_missing text[]`,
+    added by `db/migrations/024_run_features_missing.sql` (PBI 440).
+    It holds the feature files a re-queued merged item's run added or changed that are gone from the branch it waits on,
+    at the newest commit there that contains its merge and on which CI passed.
+    It's null when none is known to be missing,
+    and Run detail says the item's feature files are no longer on main while it's set.
   - `question.closed_note text`,
     added by `db/migrations/013_question_closed_note.sql` (PBI 262),
     why a question closed unanswered,
@@ -5529,6 +5542,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `commitsAfter`,
     newest first and at most 50,
     and moves every waiting item to Done the same way.
+    An item whose last move to Accepted was `requeued_merged` is Done only while every path in its run's `locked_files` is still on the branch at that green commit,
+    read with `readFile`.
+    Otherwise it stays Accepted,
+    and the missing paths go in `run.features_missing` (PBI 440).
     A tick reads each branch's first-parent line once,
     from the oldest standing break,
     and finds its newest green commit once,
@@ -5679,7 +5696,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       the next variant but one applies instead and the open question closes:
       reopening it would send the item back to NeedsInput holding the closed PR,
       and the next poll would withdraw it again (PBI 194).
-    - A Failed item whose PR already merged starts a new run,
+    - A Failed item whose PR already merged goes to Accepted through `requeued_merged` on the same run,
+      with `run.waits_on_branch = 'main'`,
+      and starts no new run (PBI 440).
+      A merge the factory hasn't recorded is read from `prState`,
+      and its `mergeSha` goes in `run.merge_sha`.
+      An Abandoned item whose PR already merged starts a new run,
       numbered one above the item's last run,
       on a new branch,
       per Run contract 7.
@@ -5718,7 +5740,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   Implement.**
   A run can be created by a claim,
   by `criteria_changed` in Task 8,
-  or by a re-queue after a merge.
+  or by a re-queue of an Abandoned item after a merge.
   So the scheduler pins on the first claim of any run whose `config_sha` is still null,
   and records:
   - `run.repo_id`,

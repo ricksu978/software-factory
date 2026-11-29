@@ -466,7 +466,22 @@ export async function itemStanding(pool: pg.Pool, id: string, state: string, can
     claim,
     splitInto: (await splitChildren(pool, [id])).get(id) ?? [],
     recheck: await recheckOf(pool, id, state),
+    featuresMissing: await featuresMissingOf(pool, id, state),
   };
+}
+
+/**
+ * PBI 440: the feature files an Accepted item's open run added or changed that the factory found gone from the branch
+ * it waits on, at a commit where CI passed, with that branch. Null when none is missing or the item isn't Accepted.
+ */
+async function featuresMissingOf(pool: pg.Pool, id: string, state: string): Promise<RunDetail["featuresMissing"]> {
+  if (state !== "Accepted") return null;
+  const row = (await pool.query<{ branch: string; files: string[] }>(
+    `select waits_on_branch as branch, features_missing as files from run
+     where item_id = $1 and ended_at is null and waits_on_branch is not null and cardinality(features_missing) > 0
+     order by run_number desc limit 1`, [id],
+  )).rows[0];
+  return row ? { branch: row.branch, files: row.files } : null;
 }
 
 /** PBI 369: when a Failed item that failed its Definition of Done on main was last re-checked. Null for any other item. */

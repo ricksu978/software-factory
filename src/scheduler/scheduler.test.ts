@@ -6,7 +6,7 @@ import { runToken } from "../control/cell-api.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
-import { FAILED_RECHECK_MS, tick, type CiMemo } from "./scheduler.ts";
+import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
 
 // The scenarios in features/pbi-17-scheduler.feature cover WIP, the brake, the kill switch, stop and re-queue. These
 // cover the rest of plan Task 13's list.
@@ -554,18 +554,81 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await state(id), { state: "Eligible", held: false });
   });
 
-  test("re-queueing a Failed item whose PR merged starts a new run, numbered one higher, on a new branch", async () => {
+  test("re-queueing a Failed item whose PR merged sends it to Accepted on the same run, waiting on main, with no new run (PBI 440)", async () => {
     const id = await item("1", "Failed");
+    await openRun(id, `merge_sha = 'abc1234', run_number = 1, branch = 'factory/pbi-1-r1', repo_id = '${repoId}', config_sha = 'x'`);
+    await override("requeue", id);
+    await run();
+    const runs = (await db.pool.query("select run_number, ended_at is not null as ended, branch, waits_on_branch from run where item_id = $1 order by run_number", [id])).rows;
+    assert.deepEqual(runs, [{ run_number: 1, ended: false, branch: "factory/pbi-1-r1", waits_on_branch: "main" }]);
+    assert.deepEqual(await state(id), { state: "Accepted", held: false });
+    const moves = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition'", [id])).rows;
+    assert.deepEqual(moves.map((m) => [m.payload.from, m.payload.to, m.payload.event]), [["Failed", "Accepted", "requeued_merged"]]);
+    assert.deepEqual(started, []);
+  });
+
+  test("re-queueing a Failed item whose PR a person merged unrecorded records the merge and sends it to Accepted (PBI 440)", async () => {
+    const id = await item("1", "Failed");
+    await openRun(id, `next_stage = 'address', pr_number = 9, run_number = 1, repo_id = '${repoId}', config_sha = 'x'`);
+    repoHost.prs.push({
+      number: 9, repo: REPO, branch: "factory/pbi-1-r1", base: "main", title: "t", body: "", headSha: null, open: false, merged: true,
+      mergeSha: "m3rg001", mergeable: null, reviewers: [], comments: [], reviews: [],
+    });
+    await override("requeue", id);
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    const r = (await db.pool.query("select merge_sha, waits_on_branch, ended_at from run where item_id = $1", [id])).rows;
+    assert.deepEqual(r, [{ merge_sha: "m3rg001", waits_on_branch: "main", ended_at: null }]);
+  });
+
+  test("an Abandoned item whose PR merged still gets a new run when re-queued", async () => {
+    const id = await item("1", "Abandoned");
     await openRun(id, `merge_sha = 'abc1234', run_number = 1, branch = 'factory/pbi-1-r1', repo_id = '${repoId}', config_sha = 'x'`);
     await db.pool.query("update wip_policy set current_wip = 0");
     await override("requeue", id);
     await run();
-    const runs = (await db.pool.query("select run_number, ended_at is not null as ended, next_stage, branch from run where item_id = $1 order by run_number", [id])).rows;
-    assert.deepEqual(runs, [
-      { run_number: 1, ended: true, next_stage: null, branch: "factory/pbi-1-r1" },
-      { run_number: 2, ended: false, next_stage: "understand", branch: null },
-    ]);
+    const runs = (await db.pool.query("select run_number, ended_at is not null as ended, next_stage from run where item_id = $1 order by run_number", [id])).rows;
+    assert.deepEqual(runs, [{ run_number: 1, ended: true, next_stage: null }, { run_number: 2, ended: false, next_stage: "understand" }]);
     assert.equal((await state(id)).state, "Queued");
+  });
+
+  test("a re-queued merged item is Done only once CI passes on a main commit that still has its feature files (PBI 440)", async () => {
+    const id = await item("1", "Failed");
+    const files = ["features/pbi-1-a.feature", "features/pbi-2-b.feature"];
+    await openRun(id, `merge_sha = 'm1', run_number = 1, repo_id = '${repoId}', config_sha = 'x', locked_files = '{${files.join(",")}}'`);
+    repoHost.branches.set(`${REPO}@main`, ["m1", "r1", "s1"]);
+    // r1 reverted one of the files and is green; s1 brought it back and isn't green yet.
+    repoHost.files.set(`${REPO}@r1:${files[1]}`, "b");
+    repoHost.checks.set(`${REPO}@r1`, "success");
+    for (const f of files) repoHost.files.set(`${REPO}@s1:${f}`, "x");
+    await override("requeue", id);
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    assert.deepEqual((await db.pool.query("select features_missing from run where item_id = $1", [id])).rows[0].features_missing, [files[0]]);
+    await run(later(60_000));
+    assert.equal((await state(id)).state, "Accepted");
+    repoHost.checks.set(`${REPO}@s1`, "success");
+    await run(later(120_000));
+    assert.equal((await state(id)).state, "Done");
+    assert.equal((await db.pool.query("select features_missing from run where item_id = $1", [id])).rows[0].features_missing, null);
+  });
+
+  test("a re-queued merged item held back by missing feature files reads its green commit's files once, not every tick (PBI 440)", async () => {
+    const id = await item("1", "Failed");
+    const files = ["features/pbi-1-a.feature", "features/pbi-1-b.feature", "features/pbi-1-c.feature"];
+    await openRun(id, `merge_sha = 'm1', run_number = 1, repo_id = '${repoId}', config_sha = 'x', locked_files = '{${files.join(",")}}'`);
+    repoHost.branches.set(`${REPO}@main`, ["m1", "r1"]);
+    repoHost.checks.set(`${REPO}@r1`, "success");
+    let reads = 0;
+    const readFile = repoHost.readFile.bind(repoHost);
+    repoHost.readFile = async (...a) => { if (a[1] === "r1") reads++; return readFile(...a); };
+    await override("requeue", id);
+    const filesMemo: FilesMemo = new Map();
+    for (let i = 0; i < 10; i++) {
+      await tick({ pool: db.pool, launcher, now: later(i * 15_000), killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", filesMemo });
+    }
+    assert.equal((await state(id)).state, "Accepted");
+    assert.equal(reads, files.length);
   });
 
   test("re-queueing an Abandoned item whose PR a person closed resumes its run at open-pr", async () => {
