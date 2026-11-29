@@ -4869,9 +4869,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <tr><td>Floor</td>
 
-      <td>Two lists,
+      <td>Three lists,
 
-      under the banners and above the Controls (PBI 430).
+      under the banners and above the Controls (PBI 430, PBI 337).
 
       "Waiting on you" holds every item that needs the owner,
 
@@ -4973,9 +4973,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and wherever the factory picks items by state.
 
-      No item shows in both lists,
+      No item shows in both "Waiting on you" and "Production Line",
 
-      or twice in one.
+      or twice in one list.
 
       A split child shows "part of #N",
 
@@ -5029,11 +5029,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Below "Production Line",
 
-      a list headed "Failed" names every Failed item,
+      a third list headed "Failed" names every Failed item,
 
       whichever way it failed,
 
       with its issue number and its title linked to its Run detail.
+
+      An item that failed on <code>main</code> shows there as well as under "Waiting on you".
 
       Each row says when the item last went to Failed,
 
