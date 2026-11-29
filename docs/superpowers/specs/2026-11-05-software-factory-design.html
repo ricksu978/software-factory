@@ -2798,6 +2798,10 @@ Feature: Export invoices to CSV
 
     and the scenario's later steps call that port.
 
+    A step that starts a server in its own process does the same when the listen fails because the port is taken,
+
+    and the server's start rejects then instead of ending the process.
+
     A check over the step definitions names any step that breaks this rule, by file and line.
 
     Every worker writes into the one Cucumber Messages report,

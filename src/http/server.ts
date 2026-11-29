@@ -55,5 +55,13 @@ export function startServer(handlers: Handler[], opts: { port: number; host?: st
       else res.destroy();
     }
   });
-  return new Promise((resolve) => server.listen(opts.port, opts.host ?? "127.0.0.1", () => resolve(server)));
+  // A port that can't be listened on, such as one already taken, rejects, so the caller can try another port instead
+  // of the server's unhandled "error" event ending the process.
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.port, opts.host ?? "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve(server);
+    });
+  });
 }

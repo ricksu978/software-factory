@@ -1299,6 +1299,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so another worker's server that took the port in the gap after the pick can't answer in its place.
   When the process exits on EADDRINUSE, it starts it again on another free port, up to 5 ports,
   and when it exits for any other reason, it fails with the process's output.
+  A step that starts a server in its own process, as `serveControl` and `serveCellApi` in PBI 222's steps and PBI 223's recorders do, starts it through `ScenarioPorts.listen`.
+  When the listen fails with EADDRINUSE, the named port moves to another free port and the start runs again there, up to 5 ports,
+  and any other failure fails at once.
+  `startServer` in `src/http/server.ts` rejects when its port can't be listened on, so the failure reaches the step and the process doesn't crash on an unhandled "error" event.
   `startBff` in `features/steps/pbi-288.steps.ts` starts the BFF through it for PBI 288's, PBI 289's, PBI 278's and PBI 418's steps,
   and leaves the port the BFF is up on in the scenario's context, its `PORT` and its `BFF_ORIGIN`, which later steps call and restart it with.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
