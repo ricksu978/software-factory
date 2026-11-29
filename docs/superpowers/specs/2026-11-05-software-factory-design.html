@@ -809,14 +809,14 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main
+  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
   InProgress --> Failed: retry budget spent
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, a usage limit, or a later push cancelled the CI run a stage waits on
   Accepted --> Failed: DoD fails after merge, bug PBI filed
-  Failed --> Queued: human re-queues
-  Failed --> Accepted: re-check finds the merge no longer broke main
+  Failed --> Queued: human re-queues an item whose PR didn't merge
+  Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
   Abandoned --> Queued: re-queued, or a late answer
   Abandoned --> SignOff: re-queued, sign-off still open
   Abandoned --> NeedsInput: re-queued, question still open, PR not closed
@@ -1075,9 +1075,31 @@ stateDiagram-v2
 
     It resumes at its last checkpoint,
 
-    except when its PR has already merged;
+    except when its PR has already merged.
 
-    then it starts a new run on a new branch.
+    A Failed item whose PR merged has its work on <code>main</code> already,
+
+    so a person's re-queue moves it to Accepted on the same run and starts no new run,
+
+    whether the factory recorded the merge or only learns of it from GitHub at the re-queue (PBI 440).
+
+    It waits on <code>main</code>,
+
+    and it's Done once CI passes on a <code>main</code> commit that contains its merge,
+
+    as long as every feature file its run added or changed is still on <code>main</code> at that commit.
+
+    A later item's edit to one of those files doesn't hold it back.
+
+    When the files are gone, as when the change was reverted, it stays Accepted,
+
+    and its item page says its feature files are no longer on <code>main</code>.
+
+    Only a person's re-queue does this.
+
+    The factory's own re-check of a Failed item stays as Red main in §10 describes.
+
+    An Abandoned item whose PR merged starts a new run on a new branch.
 
     When a person closed its PR without merging,
 
@@ -1938,9 +1960,17 @@ stateDiagram-v2
 
       whichever claim opened it.
 
-      Only the factory's own replies make up that conversation:
+      That conversation holds the factory's own replies and every reply a trusted person left inside the thread,
 
-      a reply someone else left inside the thread never reaches the reviewer or the addresser.
+      in order, each marked with who wrote it (PBI 328).
+
+      The reviewer weighs a trusted person's "Not fixed" in its verdict on the thread,
+
+      and holds the thread unless the new head fixes what the reply names.
+
+      The addresser gets the same conversation, so its fix or reply answers the person too.
+
+      A reply from someone not on the allowlist never reaches the reviewer or the addresser.
 
       So a thread an earlier claim left open is checked again at the new head,
 
@@ -6265,6 +6295,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the failing tests where the check's log names them.
 
+    It says it implements this rule, §10's "Red main",
+
+    so the Definition of Ready passes it (PBI 354).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
@@ -8297,6 +8331,46 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and Run detail shows that attempt as stopped,
 
   with the transcript as far as it got (PBI 209).</p>
+
+  <p><b>A transcript reads as a conversation (PBI 326).</b>
+
+  Run detail links each stored transcript to the attempt's transcript page,
+
+  in the SPA and on the 7400 dashboard alike,
+
+  which shows the attempt as a conversation in the order it happened.
+
+  Each call's transcript starts with the brief the agent got,
+
+  then come its turns.
+
+  Each assistant turn shows its thinking,
+
+  labelled as thinking,
+
+  then its text,
+
+  then each tool call with the tool's name and a short form of its input,
+
+  each followed by its result.
+
+  A long input or result shows its first lines and opens to the rest,
+
+  so a large transcript reads as a page of short turns.
+
+  Subagent tasks show where they start and finish with the subagent's name,
+
+  and each call's final result shows its cost,
+
+  its tokens and how it ended.
+
+  Everything from the transcript shows as text,
+
+  never as HTML.
+
+  A running attempt's page shows what the cell has uploaded so far and says the attempt is still running,
+
+  and the raw JSON Lines file stays one click away.</p>
 
   <p><b>Every AI call records its cost.</b>
 

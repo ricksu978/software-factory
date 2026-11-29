@@ -60,3 +60,12 @@ export function zoneFrom(cookieHeader: string | undefined): string {
   }
   return "UTC";
 }
+
+/**
+ * PBI 440: what an item page says of an item a person re-queued after its PR merged, once CI passed on a `branch` commit
+ * that contains its merge but lacks some of the feature files its run added or changed, as when the change was reverted.
+ */
+export function featuresMissingLine(branch: string, files: string[]): string {
+  const named = files.length > 1 ? `${files.slice(0, -1).join(", ")} and ${files.at(-1)}` : files.join("");
+  return `Its feature files are no longer on ${branch}: ${named}. The item stays Accepted until CI passes on a ${branch} commit that has them again.`;
+}
