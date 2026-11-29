@@ -1,8 +1,8 @@
 // Step definitions for features/pbi-439-proposed-rewrite-owner-accepts.feature.
 //
 // Everything runs on PBI 395's harness: PBI 131's item "512", Eligible, on a board that maps to "acme/widgets", on PBI 4's
-// shared test database; PBI 348's dor.md; PBI 12's fake board, fake repo host and real pollOnce; and the dashboard's
-// own item page, opened in UTC by a signed-in user. So PBI 395's "the readiness check checks item ...", "the factory
+// shared test database; PBI 348's dor.md; PBI 12's fake board, fake repo host and real pollOnce; and the API's item,
+// drawn as the SPA's Run detail in UTC for a signed-in user. So PBI 395's "the readiness check checks item ...", "the factory
 // holds item ... in state ...", "... opens item ...'s item page" and its rule-change approval Thens, PBI 12's "the
 // poller runs once", PBI 260's "the poller has run once", PBI 149's "the board item has a new readiness comment saying
 // ..." and PBI 105's "..., a viewer, is signed in" all read the same item. On top of it:
@@ -24,12 +24,12 @@
 // - The item page has a "Proposed rewrite" section (the content after its <h2> up to the next <h2>). It holds the
 //   current body in an element with data-side="current" and, after it, the proposed body in an element with
 //   data-side="proposed", each word that changes inside a <mark>. The owner alone sees a <button> reading "Accept
-//   rewrite" in a form that posts to /items/<id>/rewrite-acceptance, its hidden fields naming the proposal. A user
-//   accepts by posting that form: the owner's post answers 303, anyone else's 403, and one for a proposal that a
-//   person's edit withdrew 409 with a reason that says it was withdrawn.
-// - Accepting writes the proposed body over the issue with DashboardDeps.rewrites.editBody, queues its comment as a
-//   rewrite_accepted outbox row, and runs the readiness check at once with DashboardDeps.rewrites.recheck, before it
-//   answers. The steps then run that row's effect as the worker does, with the board's fake adapter.
+//   rewrite" in the form labelled "Rewrite acceptance", its hidden fields naming the proposal. A user accepts by
+//   sending that form's fields, as the SPA does, to the API's POST /v1/items/<id>/rewrite-acceptance: the owner's post
+//   answers 200, anyone else's 403, and one for a proposal that a person's edit withdrew 409 with a reason that says
+//   it was withdrawn.
+// - Accepting writes the proposed body over the issue with the API's rewrites.editBody, queues its comment as a
+//   rewrite_accepted outbox row, and runs the readiness check at once with rewrites.recheck, before it answers. The steps then run that row's effect as the worker does, with the board's fake adapter.
 //   Here, editBody seeds the board item with that body and the criteria it lists, and recheck runs the worker's
 //   recheckAccepted with one poll. In production the acceptance's event wakes the worker, which runs the same call.
 // - A person's edit withdrawing a proposal is an event of kind "rewrite_withdrawn" whose payload's cause is
@@ -48,8 +48,9 @@ import { ctx as pollCtx, poll, polled } from "./pbi-12.steps.ts";
 import { ctx as commentCtx } from "./pbi-149.steps.ts";
 import { text } from "./pbi-189.steps.ts";
 import {
-  body as bodyOf, board, check, ctx as ctx395, dashboard, html, item, markComments, openPage, rulesAt, user, type Role,
+  api, body as bodyOf, board, check, ctx as ctx395, html, item, markComments, openPage, rulesAt, user, type Role,
 } from "./pbi-395.steps.ts";
+import { callApi } from "../support/split-services.ts";
 import { ctx as itemCtx, inGitHubRepo } from "./pbi-131.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
@@ -162,19 +163,19 @@ function install(world: object, k: Ctx): void {
       return { ok: true, text, costUsd: 0, tokensIn: 0, tokensOut: 0, model: a.model, limit: null, usage: null, transcript: "" };
     },
   };
-  ctx395(world).dashboardDeps = {
-    rewrites: {
-      async editBody(externalId, body) {
-        k.written.add(body);
-        await reseed(world, externalId, body);
-      },
-      // The worker's own recheck, src/worker/rechecks.ts, with this board's poll: it finds the rewrite owed a
-      // check, polls, and marks it rechecked, as the worker does when the acceptance's event wakes it.
-      async recheck(itemId) {
-        const source = (await pool().query<{ source_id: string }>("select source_id from item where id = $1", [itemId])).rows[0].source_id;
-        await recheckAccepted(pool(), new Map([[source, () => poll(pollCtx(world))]]));
-        assert.equal((await rechecksOwed(pool())).has(source), false, "the accepted rewrite is still owed its recheck");
-      },
+  const c = ctx395(world);
+  assert.equal(c.api, undefined, "the API was built before the scenario gave it a board to accept rewrites on");
+  c.rewrites = {
+    async editBody(externalId, body) {
+      k.written.add(body);
+      await reseed(world, externalId, body);
+    },
+    // The worker's own recheck, src/worker/rechecks.ts, with this board's poll: it finds the rewrite owed a
+    // check, polls, and marks it rechecked, as the worker does when the acceptance's event wakes it.
+    async recheck(itemId) {
+      const source = (await pool().query<{ source_id: string }>("select source_id from item where id = $1", [itemId])).rows[0].source_id;
+      await recheckAccepted(pool(), new Map([[source, () => poll(pollCtx(world))]]));
+      assert.equal((await rechecksOwed(pool())).has(source), false, "the accepted rewrite is still owed its recheck");
     },
   };
 }
@@ -225,14 +226,6 @@ Before({ tags: "@pbi-439", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
-});
-
-After({ tags: "@pbi-439", ...long }, async function () {
-  const c = (this as { pbi395?: { server?: import("node:http").Server; close?: () => Promise<void> } }).pbi395;
-  if (!c?.server) return;
-  await c.close?.();
-  c.server.closeAllConnections();
-  await new Promise<void>((resolve) => c.server!.close(() => resolve()));
 });
 
 BeforeStep({ tags: "@pbi-439" }, function ({ pickleStep }) {
@@ -495,22 +488,15 @@ function roleOf(world: object, login: string): Role {
   return ctx395(world).roles.get(login) ?? (login === OWNER ? "owner" : "viewer");
 }
 
+/** Sends the form's fields to the API's acceptance as `login`, as the SPA's Rewrite acceptance form does through the BFF. */
 async function postAcceptance(world: object, login: string, fields: Record<string, string>): Promise<void> {
-  const c = await dashboard(world);
   await user(login, roleOf(world, login));
   const k = ctx(world);
   await markComments(world);
   k.accepting = true;
   try {
-    const r = await fetch(`${c.origin}/items/${item(world).id}/rewrite-acceptance`, {
-      method: "POST", redirect: "manual",
-      headers: {
-        "x-ms-client-principal-idp": "aad", "x-ms-client-principal-id": login, "x-ms-client-principal-name": login,
-        origin: c.origin!, "content-type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams(fields).toString(),
-    });
-    k.acceptance = { status: r.status, text: await r.text() };
+    const r = await callApi(api(world).app, pool(), login, "POST", `/v1/items/${item(world).id}/rewrite-acceptance`, fields);
+    k.acceptance = { status: r.status, text: r.text };
     await postAcceptedComments(world);
   } finally {
     k.accepting = false;
@@ -532,7 +518,7 @@ async function postAcceptedComments(world: object): Promise<void> {
 /** The hidden fields of the page's "Accept rewrite" form, or null when the page shows none. */
 function acceptForm(world: object): Record<string, string> | null {
   const form = [...html(world).matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)]
-    .find((m) => /rewrite-acceptance/.test(m[1]) && [...m[2].matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/gi)].some((b) => text(b[1]) === ACCEPT));
+    .find((m) => /aria-label="Rewrite acceptance"/.test(m[1]) && [...m[2].matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/gi)].some((b) => text(b[1]) === ACCEPT));
   if (!form) return null;
   const fields: Record<string, string> = {};
   for (const m of form[2].matchAll(/<input\b[^>]*>/gi)) {
@@ -682,7 +668,7 @@ function hasAccept(world: object): boolean {
 
 Then("the item page shows the {string} button", function (name: string) {
   assert.equal(name, ACCEPT);
-  assert.ok(hasAccept(this), `the item page shows no "${name}" button posting to /items/${item(this).id}/rewrite-acceptance: ${text(html(this)).slice(0, 600)}`);
+  assert.ok(hasAccept(this), `the item page shows no "${name}" button in a "Rewrite acceptance" form: ${text(html(this)).slice(0, 600)}`);
 });
 
 Then("the item page doesn't show the {string} button", function (name: string) {
