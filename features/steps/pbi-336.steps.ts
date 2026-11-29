@@ -159,13 +159,39 @@ Then("the narrative still says a child the factory holds shows its factory state
 
 // ---- comparing PBI 227's feature file with its version before this item ----
 
-const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" });
+const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-When("a reader compares {string} with its last version before this item", function (path: string) {
+function gitError(e: unknown): string {
+  const stderr = (e as { stderr?: string | Buffer }).stderr;
+  return String(stderr ?? (e as Error).message ?? e).trim();
+}
+
+// CI's checkout is a depth-1 clone: its one commit looks as if it added every file, and it has no
+// parent. Fetch the full history before looking for the commit that added this item's feature file.
+function ensureFullHistory(): void {
+  if (git("rev-parse", "--is-shallow-repository").trim() !== "true") return;
+  try {
+    git("fetch", "--unshallow", "--quiet");
+  } catch (e) {
+    assert.fail(`this clone is shallow and git couldn't fetch the history this comparison needs: ${gitError(e)}`);
+  }
+}
+
+function commitBeforeThisItem(): string {
+  ensureFullHistory();
   const added = git("log", "--diff-filter=A", "--format=%H", "--", THIS_FEATURE).trim().split("\n").filter(Boolean).at(-1);
   assert.ok(added, `git has no commit that added ${THIS_FEATURE}`);
+  try {
+    return git("rev-parse", "--verify", "--quiet", `${added}^`).trim();
+  } catch {
+    assert.fail(`git has no parent of ${added}, the commit that added ${THIS_FEATURE}, so there's no version before this item to compare with`);
+  }
+}
+
+When("a reader compares {string} with its last version before this item", function (path: string) {
+  const parent = commitBeforeThisItem();
   const k = ctx(this);
-  k.before = git("show", `${added}^:${path}`);
+  k.before = git("show", `${parent}:${path}`);
   k.now = readFileSync(path, "utf8");
 });
 
