@@ -47,7 +47,7 @@ import { ctx as pollCtx, poll, polled, setup, type Ctx as PollCtx } from "./pbi-
 import { escapeRe, text } from "./pbi-175.steps.ts";
 import { ctx as ctx255 } from "./pbi-255.steps.ts";
 import { ctx as ctx369, type Held } from "./pbi-369.steps.ts";
-import { CELL_SECRET, ctx as p89, headers, startControlPlane } from "./pbi-89.steps.ts";
+import { CELL_SECRET, ctx as p89, open, startControlPlane } from "./pbi-89.steps.ts";
 
 const MAIN = "main";
 const LABEL = "factory";
@@ -594,8 +594,9 @@ When("the operator opens item {int}'s page", long, async function (n: number) {
   const c = p89(this);
   assert.ok(c.login, "no operator is signed in");
   if (!c.server) await startControlPlane(this);
-  const r = await fetch(`${c.origin}/items/${itemId(this, n)}`, { headers: headers(c.login) });
-  ctx(this).page = { status: r.status, html: await r.text() };
+  // The SPA's Run detail, drawn from what the API answers the operator (PBI 89's open).
+  await open(c, `/items/${itemId(this, n)}`);
+  ctx(this).page = { status: c.status!, html: c.html! };
 });
 
 Then("the page says item {int}'s feature files are no longer on {string}", function (n: number, branch: string) {

@@ -4,16 +4,16 @@
 // database, with a fake board and a fake repo host, signed in as PBI 265's operator. PBI 430's Before and After take
 // these scenarios too, so an item the feature names by number is that issue on the board, item 41 is issue #41, and
 // PBI 430's items, its "Waiting on you" and "Production Line" readers and its GET /v1/floor reader are reused. "The
-// operator opens Floor" is PBI 140's, which opens today's Floor on the control plane.
+// operator opens Floor" is PBI 140's, which opens the SPA's Floor drawn from the orchestrator API (PBI 283).
 //
 // Nothing ticks the scheduler and no cell runs, so an approved or answered item stays where it is while a scenario
 // reads it. Only "a cell is free and claims work" claims, through the store's own claimNext.
 //
 // The contract these steps set up, which the code reads:
-// - The owner approves through the item page's sign-off form, POST /items/{id}/signoff with `decision=approve`, and a
-//   person answers through its answer form, POST /items/{id}/answer with `answer`. Both go through the real decision.
+// - The owner approves through the item page's sign-off form and a person answers through its answer form. Both send
+//   the API's POST /v1/items/{id}/decisions, `kind` approve or answer with its `text`, and go through the real decision.
 // - A question "asked at stage X" is the item's open run with `next_stage` X, as the stage that asks leaves it.
-// - The item page is today's Run detail, /items/{id}. Its state line is the first paragraph after its heading. It
+// - The item page is the SPA's Run detail, drawn from the API's GET /v1/items/{id}. Its state line is the first paragraph after its heading. It
 //   "gives its state as X" when that line is X, or starts with X followed by a comma, a full stop or a space.
 // - A row in a Floor list "reads X" when its text holds X.
 // - A board status "the field map names" for a state is the backlog source's `field_map.statusFor` entry for it.
@@ -23,7 +23,7 @@ import { withTx } from "../../src/store/db.ts";
 import { claimNext } from "../../src/store/items.ts";
 import { workOutbox } from "../../src/worker/outbox.ts";
 import { ctx as p89, headers } from "./pbi-89.steps.ts";
-import { inState, itemOf } from "./pbi-265.steps.ts";
+import { fetchPage, inState, itemOf } from "./pbi-265.steps.ts";
 import { all, parse, text, type El } from "./pbi-279.steps.ts";
 import { anHourAgo, asking, idOf, openRunId, readAnswer, rowFor, titled } from "./pbi-430.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
@@ -114,14 +114,13 @@ async function decide(world: object, login: string, n: string, kind: "approve" |
   const c = p89(world);
   const id = idOf(world, n);
   const before = (await pool().query<{ seq: string }>("select seq::text from outbox where item_id = $1", [id])).rows.map((r) => r.seq);
-  const path = kind === "approve" ? `/items/${id}/signoff` : `/items/${id}/answer`;
-  const form: Record<string, string> = kind === "approve" ? { decision: "approve", note: answer } : { answer };
-  const r = await fetch(`${c.origin}${path}`, {
-    method: "POST", redirect: "manual", body: new URLSearchParams(form).toString(),
-    headers: { ...headers(login), origin: c.origin!, "content-type": "application/x-www-form-urlencoded" },
+  // The item page's Sign off and Answer forms send the decision to the API's POST /v1/items/{id}/decisions (PBI 283).
+  const r = await fetch(`${c.origin}/v1/items/${id}/decisions`, {
+    method: "POST", body: JSON.stringify({ kind, text: answer }),
+    headers: { ...headers(login), "content-type": "application/json" },
   });
   const body = await r.text();
-  assert.equal(r.status, 303, `the ${kind === "approve" ? "approval" : "answer"} was turned down with ${r.status}: ${body.slice(0, 300)}`);
+  assert.equal(r.status, 200, `the ${kind === "approve" ? "approval" : "answer"} was turned down with ${r.status}: ${body.slice(0, 300)}`);
   const rows = (await pool().query<{ seq: string; consumer: string }>("select seq::text, consumer from outbox where item_id = $1", [id])).rows;
   ctx(world).queued.set(n, rows.filter((x) => !before.includes(x.seq)).map((x) => x.consumer));
 }
@@ -137,12 +136,9 @@ When(re(`"([^"]+)" answers item ([0-9]+)'s (?:newer )?question with "([^"]*)"`),
 
 // ---- the item page ----
 
+/** The item page as `login` opens it: since PBI 283 the SPA's Run detail, drawn from the API's answer. */
 async function itemPage(world: object, login: string, n: string): Promise<string> {
-  const c = p89(world);
-  const r = await fetch(`${c.origin}/items/${idOf(world, n)}`, { headers: headers(login) });
-  const html = await r.text();
-  assert.equal(r.status, 200, `item ${n}'s item page didn't open: ${r.status} ${html.slice(0, 300)}`);
-  return html;
+  return fetchPage(world, `/items/${idOf(world, n)}`, login);
 }
 
 When(re(`the operator opens item ([0-9]+)'s item page`), long, async function (n: string) {
@@ -153,7 +149,8 @@ When(re(`"([^"]+)" opens item ([0-9]+)'s item page`), long, async function (logi
   ctx(this).page = { name: n, html: await itemPage(this, login, n) };
 });
 
-function pageOf(world: object, n: string): El {
+/** Item `n`'s item page as "... opens item N's item page" last opened it. PBI 339's steps read it too. */
+export function pageOf(world: object, n: string): El {
   const p = ctx(world).page;
   assert.ok(p, "no item page was opened");
   assert.equal(p.name, n, `item ${p.name}'s item page is the one open`);

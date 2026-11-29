@@ -42,8 +42,9 @@ import { setOverride } from "../../src/store/overrides.ts";
 import type { ItemState } from "../../src/core/states.ts";
 import type { FloorData } from "../../web/src/api.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
-import { ctx as p89, headers } from "./pbi-89.steps.ts";
-import { ctx as p265, inState, itemOf, newItem, openRun, orderBoard, press, seedBoard } from "./pbi-265.steps.ts";
+import { ctx as p89 } from "./pbi-89.steps.ts";
+import { ctx as p265, fetchPage, inState, itemOf, newItem, openRun, orderBoard, press, seedBoard } from "./pbi-265.steps.ts";
+import { viaBff } from "./pbi-19.steps.ts";
 import { all, banners, floorModule, parse, section, text, type El } from "./pbi-279.steps.ts";
 import { finalStage, setPriority } from "./pbi-320.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
@@ -183,6 +184,14 @@ export async function moved(id: string, from: string, to: string, event: string,
 export async function asking(world: object, n: string, kind: "sign_off" | "needs_input", asked: Date[], body = "Which way?", extra: { baseFailure?: unknown } = {}): Promise<string> {
   const id = await newItem(world, n, kind === "sign_off" ? "SignOff" : "NeedsInput");
   await openRun(id, kind === "sign_off" ? "sign-off" : "green");
+  // The cell API stores the scenarios up for sign-off with the run at its scenarios sha, and the SPA's Run detail offers
+  // its Sign off form only for scenarios it can show (PBI 283).
+  if (kind === "sign_off") {
+    await pool().query(
+      "insert into run_file (run_id, path, sha, text) select id, $2, scenarios_sha, $3 from run where item_id = $1",
+      [id, `features/pbi-${n}.feature`, "Feature: Up for sign-off\n  Scenario: It works\n"],
+    );
+  }
   for (const a of asked) {
     await pool().query("insert into question (item_id, kind, body, asked_at, base_failure) values ($1, $2, $3, $4, $5)",
       [id, kind, body, a, extra.baseFailure ? JSON.stringify(extra.baseFailure) : null]);
@@ -456,7 +465,7 @@ Given(re(`the board orders the items ${NUMS}`), async function (list: string) {
 
 Given(re(`the operator has held item ([0-9]+) with the reason "([^"]*)"`), async function (n: string, reason: string) {
   await press(this, "hold", n, reason);
-  assert.equal(p89(this).status, 303, `the hold was turned down with ${p89(this).status}`);
+  assert.equal(p89(this).status, 201, `the hold was turned down with ${p89(this).status}`);
   // The scheduler's next tick takes up a hold, as PBI 265's "is on Hold" waits for. It's taken up here.
   await pool().query("update item set held = true where id = $1", [idOf(this, n)]);
 });
@@ -465,7 +474,7 @@ Given(re(`the operator has pressed "([^"]+)" on item "([^"]+)" with the reason "
   const kinds: Record<string, string> = { "Start now": "start_now", "Move up": "move_up", "Move down": "move_down" };
   assert.ok(kinds[control], `no control "${control}"`);
   await press(this, kinds[control], name, reason);
-  assert.equal(p89(this).status, 303, `"${control}" was turned down with ${p89(this).status}`);
+  assert.equal(p89(this).status, 201, `"${control}" was turned down with ${p89(this).status}`);
 });
 
 Given(re(`the factory holds no items`), async function () {
@@ -474,13 +483,12 @@ Given(re(`the factory holds no items`), async function () {
 });
 
 Given(re(`the factory is paused with the reason "([^"]*)"`), async function (reason: string) {
+  // Sent as the Floor's Controls send it, through the BFF to the API's POST /v1/overrides (PBI 283).
   const c = p89(this);
-  const r = await fetch(`${c.origin}/overrides`, {
-    method: "POST", redirect: "manual", body: new URLSearchParams({ kind: "pause", reason }).toString(),
-    headers: { ...headers(c.login!), origin: c.origin!, "content-type": "application/x-www-form-urlencoded" },
-  });
-  await r.text();
-  assert.equal(r.status, 303, `the pause was turned down with ${r.status}`);
+  const b = c.dash?.browsers.get(c.login!);
+  assert.ok(c.dash && b, "the operator isn't signed in through the BFF");
+  const r = await viaBff(c.dash, b, "POST", "/bff/v1/overrides", { kind: "pause", reason });
+  assert.equal(r.status, 201, `the pause was turned down with ${r.status}: ${r.body.slice(0, 300)}`);
 });
 
 // ---- opening Floor and reading the API ----
@@ -508,12 +516,13 @@ When(re(`a client reads the API's Floor answer`), long, async function () {
   ctx(this).answer = await readAnswer(this);
 });
 
+// Since PBI 283 the page the operator opens is the SPA's Floor, drawn from the API's answer read through the BFF, as
+// PBI 140's "the operator opens Floor" opens it.
 When(re(`the operator opens today's Floor`), long, async function () {
   const c = p89(this);
   ctx(this).spa = undefined;
-  const r = await fetch(`${c.origin}/`, { headers: headers(c.login!) });
-  c.status = r.status;
-  c.html = await r.text();
+  c.html = await fetchPage(this, "/", c.login!);
+  c.status = 200;
 });
 
 When(re(`the operator opens the SPA's Floor`), long, async function () {

@@ -4325,6 +4325,12 @@ Feature: Export invoices to CSV
 
     Run detail lists every criterion with its result and reason.
 
+    Each policy line shows its newest result.
+
+    The readiness flags and engine rules a check fails show only from the newest check,
+
+    so a newer check that raises none clears them, and each one it raises shows (PBI 339).
+
     Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed.
 
     The PR body carries the <code>dod.md</code> checklist with the cell's results,

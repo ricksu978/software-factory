@@ -265,7 +265,7 @@ Given("the log of the check {string} on commit {string} names the failing tests 
 Given("the log of the check {string} on commit {string} names no failing test", function (check: string, sha: string) {
   const host = pollCtx(this).host;
   assert.ok(host, "the fake repo host isn't set up");
-  host.logs.set(`${REPO}@${sha}:${check}`, ["> tsc --noEmit", "src/main.ts(3,1): error TS1005: ';' expected.", "npm error code 2"].join("\n"));
+  host.logs.set(`${REPO}@${sha}:${check}`, ["> tsc --noEmit", "src/cell/main.ts(3,1): error TS1005: ';' expected.", "npm error code 2"].join("\n"));
 });
 
 // ---- items already waiting, broken or queued ----
@@ -554,7 +554,8 @@ function floorPage(world: object): string {
 /** The text of each item Floor's "Production Line" lists to claim, in order: its rows past the InProgress ones (PBI 430). */
 function nextUp(world: object): string[] {
   const section = scope(floorPage(world), '"Production Line"');
-  return [...section.matchAll(/<tr><td>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]).filter((r) => !/<td>InProgress<\/td>/.test(r)).map(text);
+  // The SPA's table rows and cells carry their classes, and a body row starts with a <td>, the header row with <th>.
+  return [...section.matchAll(/<tr\b[^>]*>(<td\b[\s\S]*?)<\/tr>/gi)].map((m) => m[1]).filter((r) => !/<td\b[^>]*>InProgress<\/td>/.test(r)).map(text);
 }
 
 const names = (line: string, ext: string) => new RegExp(`#${escapeRe(ext)}\\b`).test(line);

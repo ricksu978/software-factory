@@ -6772,8 +6772,8 @@ from spec §6 rows 1 to 7:
   Without it,
   or when the API doesn't answer in 30 seconds,
   `/bff/v1/*` gives 502.
-  The AppHost doesn't set `API_URL` yet,
-  because the API's `/v1` routes come in a later step.
+  The AppHost sets `API_URL` since step 9c (PBI 283),
+  from the `api` resource's endpoint.
   The `@db` scenarios in `features/pbi-289-bff-guards-and-forwards.feature` forward to the stand-in API in `features/fixtures/pbi-289-api.ts`,
   and `src/bff/session.db.test.ts` checks `pgSessions` against Postgres.
 - Since step 7c (2026-11-07 design,
@@ -6968,6 +6968,81 @@ from spec §6 rows 1 to 7:
   `web/src/lines.test.ts`,
   `src/bff/app.test.ts` and `src/api/main.test.ts` cover it,
   and `features/pbi-280-live-floor-events-heartbeat-outbox.feature` drives Floor on a fake clock against a stubbed event stream.
+- Since step 9c (2026-11-07 design,
+  §11 and §12,
+  PBI 283),
+  no step definition imports,
+  loads or starts `src/http/routes.ts`,
+  `src/http/views.ts` or `src/main.ts`,
+  or reads the dev token.
+  `features/pbi-19-dashboard.feature` and `features/pbi-89-dashboard-wiring.feature` sign people in through OIDC.
+  `startDashboard` in `features/steps/pbi-19.steps.ts` runs the test sign-in provider from `features/fixtures/pbi-288-provider.ts`,
+  the API from `apiApp` checking that provider's JWTs,
+  the cell API beside it on one front server,
+  and the BFF from `createBff` in front,
+  all in the test's process.
+  A scenario's browser starts at the BFF's `/auth/login`,
+  signs in at the provider and comes back with the session cookie,
+  and the shell in `web/src/shell.ts` then reads `/bff/v1/floor` as the SPA does.
+  `features/support/sign-ins.ts` records each sign-in for PBI 283's scenarios.
+  The other step files that drove today's dashboard call `apiApp` in process with `testBearer` from `features/support/split-services.ts`,
+  which reads the bearer token as the person's name,
+  and render the SPA's own pages from what the API answers with `renderPage`.
+  PBI 6's steps wait for the `bff`,
+  `api`,
+  `cell-api` and `worker` resources and send the probes to `cell-api`.
+  The README's "Sign in" section sends the owner to the dashboard,
+  which sends them to Keycloak's `factory` realm as `owner`.
+  The run's snapshot holds the issue's body in `run.issue_body` (migration 023),
+  so `GET /v1/items/{id}` carries PBI 146's Scope while the item waits for sign-off,
+  and a locked file the snapshot lacks shows as "(missing at this commit)".
+  The API refuses to start with `CELL_CONTROL_URL` set and no `PORT`,
+  as today's control plane did,
+  so PBI 222's start without `PORT` runs the API.
+  The API and the SPA now serve PBI 365's feature-change decision and PBI 395's rule-change approval:
+  `GET /v1/items/{id}` carries `ruleChanges`,
+  `canDecideFeatureChange` and `featureChangeDecision`,
+  `POST /v1/items/{id}/rule-approval` and `POST /v1/items/{id}/feature-change` take the decisions,
+  and Run detail in `web/src/pages/RunDetail.tsx` shows the Rule changes section and both forms,
+  which `web/src/forms.ts` sends,
+  so those steps drive the API.
+  The API and the SPA now serve PBI 175's Configuration page too:
+  `GET /v1/configuration` lists the runtime and env-backed settings with `canOperate`,
+  `POST /v1/configuration` takes an operator's `{ setting, value, reason }` by `src/http/configuration.ts`'s rules and logs it as today's page does,
+  and `web/src/pages/Configuration.tsx` draws the page at `/configuration`,
+  which Floor links to,
+  so PBI 175's steps and those that share them drive the API.
+  The API and the SPA now take PBI 439's acceptance of a proposed rewrite too.
+  `GET /v1/items/{id}` gives the rewrite its `id` and `canAccept`,
+  true for the owner only when the API has `rewrites`.
+  `POST /v1/items/{id}/rewrite-acceptance` takes `{ rewrite }` and needs owner.
+  It answers 200,
+  400 with no proposal named,
+  404 for an unknown one,
+  409 for one withdrawn or accepted already,
+  and 503 without `rewrites`.
+  `acceptProposedRewrite` in `src/control/rewrite-acceptance.ts` does the work for the API and today's dashboard alike,
+  reading the issue's body through `rewrites.readBody`.
+  The API's `main()` builds `rewrites` from the first board's adapter and `splitBoard.editBody`,
+  with a `recheck` that does nothing,
+  since the `rewrite_accepted` event wakes the worker.
+  Run detail's Proposed rewrite section has the form labelled "Rewrite acceptance" with the Accept rewrite button,
+  which `submitRewriteAcceptance` in `web/src/forms.ts` sends,
+  so PBI 439's steps, on PBI 395's harness, and PBI 444's drive the API.
+  `aspire-apphost/apphost.mts` starts `src/api/main.ts` as the `api` resource on 7402,
+  floating under `FACTORY_FLOAT_PORTS=1`,
+  after migrate exits and,
+  under `aspire run`,
+  after Keycloak is up.
+  It hands the BFF that endpoint as `API_URL`,
+  and the BFF waits for the API.
+  The API reads `GITHUB_APP_ID` and `GITHUB_APP_KEY` or `GITHUB_APP_KEY_FILE`,
+  and builds the GitHub App's repo host as the cell API and the worker do,
+  so Run detail's Approve of a feature change request commits its files (PBI 365).
+  With no repo configured,
+  a call that needs the repo host fails naming that.
+  The `@local` scenarios of PBI 6 and PBI 89 run against these resources,
+  and the owner records their run on the PR.
 - Modify:
   `Dockerfile`,
   which also copies `src/` for `main.ts` and `migrate-cli.ts`,
@@ -7514,7 +7589,13 @@ from spec §6 rows 1 to 7:
     - the SOP version and config sha;
     - each policy file used,
       marked repo or default,
-      with every criterion's result and reason from `policy_result`;
+      with every criterion's result and reason from `policy_result`.
+      Each policy line shows its newest result.
+      The index-0 rows,
+      a readiness flag or an engine rule,
+      show only from the file's newest check,
+      so a newer check that raises no flag clears every earlier flag,
+      and each flag the newest check raises shows as its own row (`itemPolicies` in `src/store/policy-results.ts`, PBI 339);
     - the signed-off feature files at `features_lock_sha`;
     - each scenario's red and green verdicts,
       read by running `classify` on the reports at `stage_run.report_ref`;
