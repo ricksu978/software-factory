@@ -5,8 +5,9 @@ Feature: A Split parent shows as Split on the board and on Run detail, and its c
   gets the status the source's field map names for Split, and a field map that names no status for Split
   leaves the parent's board status as it was. The parent's Run detail shows the parent as "Split into",
   with a link to each child's issue and the child's state. A child the factory holds shows its factory
-  state. A child that hasn't entered the factory, because nobody has put the opt-in label on it yet, shows
-  "Not in the factory". Since PBI 430, Floor lists no Split parent: its work goes on in its children, and
+  state. A child the factory doesn't hold shows "Not in the factory", as spec §8 gives it: no poll has
+  listed the child yet, or the child is without the opt-in label because the owner took it off or because
+  a split of a factory-filed item filed it unlabelled. Since PBI 430, Floor lists no Split parent: its work goes on in its children, and
   each child the factory holds shows "part of" its parent there.
   Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run them.
   The board, the repo, the readiness judge and the coding model are fakes.
