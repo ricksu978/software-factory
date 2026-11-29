@@ -6675,9 +6675,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     has a 30-second limit,
 
-    and one that runs past it counts as GitHub failing,
-
-    so a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
+    and one that runs past it counts as GitHub failing.
+    The limit covers the whole answer,
+    so one whose headers arrive but whose body stalls or is cut off counts as GitHub failing too,
+    and never reads as an empty answer or a diff with no lines.
+    Either way a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
 
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 
