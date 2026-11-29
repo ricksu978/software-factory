@@ -19,7 +19,8 @@
 // - Today's Floor and the SPA's Floor each show a list headed "Failed", a heading and what follows it up to the next
 //   heading as high (PBI 279's sections), beside "Waiting on you" and "Production Line". Its rows are its outermost
 //   list items and table rows that hold cells. A row is for the item its first link to a Run detail opens:
-//   /items/{id} on today's Floor, /runs/{id} in the SPA, as in PBI 430's lists.
+//   /items/{id} on today's Floor, /runs/{id} in the SPA, as in PBI 430's lists. Since PBI 283 the Floor the operator
+//   opens is the SPA's too, drawn from the API's answer through the BFF.
 // - A row shows the item's "#N" and its title, and the title is a link to the item's Run detail.
 // - A row says when the item last went to Failed, as "YYYY-MM-DD HH:MM" in the viewer's time zone, and why: "ran out
 //   of retries" (or the event's name, `retries_exhausted`) for a stage that ran out of retries, and "CI failed on its
@@ -36,7 +37,7 @@ import { transitionItem } from "../../src/store/items.ts";
 import { ctx as itemCtx } from "./pbi-131.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { all, section, text } from "./pbi-279.steps.ts";
-import { inState, openRun, press } from "./pbi-265.steps.ts";
+import { fetchPage, inState, openRun, press } from "./pbi-265.steps.ts";
 import { at, ctx as p430, failed, floorOf, idOf, listed, moved, nameOf, rowFor, rows, RUN_LINK, runLinks, type Row } from "./pbi-430.steps.ts";
 import { CELL_SECRET, ctx as p89, headers } from "./pbi-89.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
@@ -75,7 +76,7 @@ Before({ tags: "@pbi-337", ...long }, async function () {
   w.openFloor = () => openFloor(this);
   w.requeueItem = async (n: number, reason: string) => {
     await press(this, "requeue", String(n), reason);
-    assert.equal(p89(this).status, 303, `the re-queue was turned down with ${p89(this).status}`);
+    assert.equal(p89(this).status, 201, `the re-queue was turned down with ${p89(this).status}`);
   };
   w.holdsItemIn = async (n: number, state: string) => {
     const got = (await pool().query<{ state: string }>("select state from item where id = $1", [idOf(this, n)])).rows[0]?.state;
@@ -136,13 +137,15 @@ When(re(`the factory re-checks item ([0-9]+) and finds its merge no longer count
 
 // ---- opening Floor ----
 
-/** Opens today's Floor as the signed-in operator, in the viewer's time zone. */
+/**
+ * Opens Floor as the signed-in operator, in the viewer's time zone: since PBI 283 the SPA's Floor, drawn from the API's
+ * answer read through the BFF.
+ */
 async function openFloor(world: object): Promise<void> {
   const c = p89(world);
   p430(world).spa = undefined;
-  const r = await fetch(`${c.origin}/`, { headers: { ...headers(c.login!), cookie: `tz=${encodeURIComponent(zoneOf(world))}` } });
-  c.status = r.status;
-  c.html = await r.text();
+  c.html = await fetchPage(world, "/", c.login!, zoneOf(world));
+  c.status = 200;
 }
 
 /** The scheduler's tick, with no WIP slot, so it applies the operators' overrides and starts no cell. */

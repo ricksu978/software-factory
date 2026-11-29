@@ -571,7 +571,7 @@ function floorRow(world: object, n: number): { row: string; stage: string } {
   const heads = rows.map(cells).find((r) => r.some((x) => text(x) === "Stage"));
   assert.ok(heads, `the Floor has no table with a Stage column: ${text(html).slice(0, 500)}`);
   const col = heads.findIndex((x) => text(x) === "Stage");
-  const row = rows.find((r) => r.includes(`href="/items/${id}"`));
+  const row = rows.find((r) => r.includes(`href="/runs/${id}"`));
   assert.ok(row, `the Floor has no row for item ${n}: ${text(html).slice(0, 500)}`);
   return { row, stage: text(cells(row)[col] ?? "") };
 }
@@ -588,10 +588,11 @@ Then("item {int}'s stage on the Floor doesn't say it is fixing CI", function (n:
   // row there mustn't say it either.
   const html = page(this);
   const id = itemId(this, n);
-  const from = html.indexOf("<h2>Waiting on you</h2>");
-  const to = html.indexOf("<h2>Production Line</h2>");
+  const from = html.search(/<h2\b[^>]*>Waiting on you<\/h2>/);
+  const to = html.search(/<h2\b[^>]*>Production Line<\/h2>/);
   const waiting = from < 0 ? "" : html.slice(from, to < 0 ? undefined : to);
-  const listed = [...waiting.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((m) => m[1]).find((r) => r.includes(`href="/items/${id}"`));
+  // The SPA's Floor links each item to its Run detail, /runs/<id>.
+  const listed = [...waiting.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((m) => m[1]).find((r) => r.includes(`href="/runs/${id}"`));
   const stage = listed === undefined ? floorRow(this, n).stage : text(listed);
   assert.doesNotMatch(stage, FIXING, `item ${n}'s stage on the Floor is "${stage}"`);
 });

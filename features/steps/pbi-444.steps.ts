@@ -11,7 +11,8 @@
 // - "A child the factory filed from the parent's split" is filed as the split would file it: its body is childBody's,
 //   with its split marker, it's a sub-issue of the parent, on the board, App-opened, and the parent has lost its label.
 //   Those scenarios poll with the real poller on the test database over PBI 144's board, so the child has an item row,
-//   a history and an item page; the item page and the owner's approval are PBI 395's, read the same way.
+//   a history and an item page; the item page and the owner's approval are PBI 395's, read the same way: the SPA's Run
+//   detail drawn from the API's item, and the owner's approval sent to the API, which answers 200.
 // - The judge prompt the factory shipped before this change is features/fixtures/pbi-444-judge-prompt-before.txt,
 //   readinessLogic().judgePrompt as it was at the lock commit. "The old logic" is the current logic with that prompt.
 // - A split proposal comment's part about child X is its "### N. X" section. The child's own body is quoted there as
@@ -19,8 +20,6 @@
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fakeRepoHost } from "../../src/adapters/fake.ts";
 import { acceptanceCriteria } from "../../src/adapters/github/backlog.ts";
@@ -29,9 +28,7 @@ import { judgePrompt, readinessLogic } from "../../src/agent/run.ts";
 import { childBody } from "../../src/gate/file-split.ts";
 import { gate } from "../../src/gate/readiness.ts";
 import { SPLIT_HEADING, type SplitDeps } from "../../src/gate/split.ts";
-import { createAuth } from "../../src/http/auth.ts";
-import { dashboardRoutes } from "../../src/http/routes.ts";
-import { startServer } from "../../src/http/server.ts";
+import { apiApp } from "../../src/api/main.ts";
 import { loadPolicy, type Policy, type ReadinessLogic, type ReadinessTexts } from "../../src/policy/policy.ts";
 import { ruleChangesChecked } from "../../src/store/rule-changes.ts";
 import { ruleChangesHash } from "../../src/gate/rule-changes.ts";
@@ -44,6 +41,7 @@ import { text } from "./pbi-189.steps.ts";
 import { ctx as ctx264 } from "./pbi-264.steps.ts";
 import { ctx as ruleCtx, factoryRepo, onMain, ruleEntry, rulesPart, side, WAITS } from "./pbi-395.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
 
 const HEADING = "Acceptance criteria";
 const RULES_HEADING = "## Changes the factory's rules";
@@ -70,9 +68,8 @@ type Ctx = {
   prompt?: string;
   subject?: Subject;
   real?: Real;
-  server?: Server;
-  close?: () => Promise<void>;
-  origin?: string;
+  /** The orchestrator API the item page reads and the owner's approval goes to. */
+  api?: ReturnType<typeof apiApp>;
   /** The status the owner's last approval post answered. */
   approval?: number;
   /** The comment a "has a new readiness comment" step found, for a following "that comment". */
@@ -93,11 +90,7 @@ Before({ tags: "@pbi-444", ...long }, async function () {
 });
 
 After({ tags: "@pbi-444", ...long }, async function () {
-  const k = (this as { pbi444?: Ctx }).pbi444;
-  if (!k?.server) return;
-  await k.close?.();
-  k.server.closeAllConnections();
-  await new Promise<void>((resolve) => k.server!.close(() => resolve()));
+  await (this as { pbi444?: Ctx }).pbi444?.api?.close();
 });
 
 // ---- what the judge's prompt says ----
@@ -457,7 +450,7 @@ export async function heldIn(world: object, title: string, state: string): Promi
 Then("child {string} is no longer in state {string}", long, async function (title: string, state: string) {
   polledReal(this);
   const k = ctx(this);
-  assert.equal(k.approval, 303, `the owner's approval answered ${k.approval ?? "nothing"}`);
+  assert.equal(k.approval, 200, `the owner's approval answered ${k.approval ?? "nothing"}`);
   assert.notEqual((await rowOf(this, title)).state, state);
 });
 
@@ -469,7 +462,7 @@ Then("child {string} has a new readiness comment saying it waits for the owner t
   const all = (await c.fake.comments(ext)).slice(realOf(this).before.get(ext) ?? 0);
   const found = all.find((b) => b.split("\n").some((l) => l.includes(place) && WAITS.test(l)));
   assert.ok(found, `no new readiness comment on child "${title}" says it waits for the owner to approve its change to ${place}:\n${all.join("\n---\n") || "(no new comment)"}`);
-  if (k.approval !== undefined) assert.equal(k.approval, 303, `the owner's earlier approval answered ${k.approval}`);
+  if (k.approval !== undefined) assert.equal(k.approval, 200, `the owner's earlier approval answered ${k.approval}`);
   k.comment = found;
 });
 
@@ -481,43 +474,32 @@ Then("that comment raises no flag", function () {
 
 // ---- the filed child's item page and the owner's approval ----
 
-const headers = (login: string) => ({ "x-ms-client-principal-idp": "aad", "x-ms-client-principal-id": login, "x-ms-client-principal-name": login });
-
-async function dashboard(world: object): Promise<Ctx> {
+async function api(world: object): Promise<NonNullable<Ctx["api"]>> {
   const k = ctx(world);
-  if (k.server) return k;
-  let handler: ReturnType<typeof dashboardRoutes> | undefined;
-  k.server = await startServer([(req, res) => handler!(req, res)], { port: 0 });
-  k.origin = `http://127.0.0.1:${(k.server.address() as AddressInfo).port}`;
-  handler = dashboardRoutes({ pool: pool(), auth: createAuth({ mode: "azure" }), origin: k.origin, adapter: ctx144(world).fake.adapter, sourceId: realOf(world).sourceId });
-  k.close = handler.close;
+  if (k.api) return k.api;
+  k.api = apiApp({ pool: pool(), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-444", readBlob: async () => null, env: {}, verify: testBearer });
   await pool().query(
     `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, 'owner') on conflict (provider, subject) do nothing`, [OWNER]);
-  return k;
+  return k.api;
 }
 
 async function openPage(world: object, title: string): Promise<void> {
   polledReal(world);
-  const k = await dashboard(world);
+  const { app } = await api(world);
   const { id } = await rowOf(world, title);
-  const r = await fetch(`${k.origin}/items/${id}`, { headers: { ...headers(OWNER), cookie: "tz=UTC" }, redirect: "manual" });
+  const r = await callApi(app, pool(), OWNER, "GET", `/v1/items/${id}`);
   // PBI 395's item page steps read the page from its context.
-  ruleCtx(world).page = { status: r.status, html: await r.text() };
+  ruleCtx(world).page = { status: r.status, html: r.status === 200 ? await renderPage("item", r.json) : r.text };
 }
 
 async function approve(world: object, title: string): Promise<void> {
   polledReal(world);
-  const k = await dashboard(world);
+  const { app } = await api(world);
   const { id } = await rowOf(world, title);
   const shown = ruleChangesHash((await ruleChangesChecked(pool(), id)) ?? []);
-  const r = await fetch(`${k.origin}/items/${id}/rule-approval`, {
-    method: "POST", redirect: "manual",
-    headers: { ...headers(OWNER), origin: k.origin!, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ ruleChangesHash: shown }).toString(),
-  });
-  await r.text();
-  // Whether the item page took the approval is read by the Thens, so a refusal fails there.
-  k.approval = r.status;
+  const r = await callApi(app, pool(), OWNER, "POST", `/v1/items/${id}/rule-approval`, { ruleChangesHash: shown });
+  // Whether the API took the approval is read by the Thens, so a refusal fails there.
+  ctx(world).approval = r.status;
 }
 
 When("the owner approves the rule change on child {string}'s item page", long, async function (title: string) {
