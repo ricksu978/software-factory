@@ -103,6 +103,7 @@ Given(/^the API's environment sets everything but (\S+)$/, function (missing: st
   const all: Record<string, string> = {
     FACTORY_DB_URI: "postgresql://nobody@127.0.0.1:9/none", FACTORY_BLOB: "http://127.0.0.1:9/blobs",
     OIDC_ISSUER: "http://127.0.0.1:9/realms/factory", API_AUDIENCE: "factory-api", GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k",
   };
   assert.ok(missing in all, `the API reads no ${missing}`);
   delete all[missing];
