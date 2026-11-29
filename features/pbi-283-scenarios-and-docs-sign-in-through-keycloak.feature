@@ -32,7 +32,7 @@ Feature: Scenarios and docs sign in through Keycloak and use the split services
         | 19  | A dashboard POST from another origin gets 403 and changes nothing                     |
         | 19  | A dashboard POST from the dashboard's own origin goes through                         |
         | 19  | Floor shows what waits on the owner, oldest first                                     |
-        | 19  | Floor shows the next ten items the factory would take                                 |
+        | 19  | Floor shows the next five items the factory would take                                |
         | 19  | Floor shows each not-ready item with the lines it failed                              |
         | 19  | A product owner's /approve comment signs off exactly as the dashboard button does     |
         | 89  | An operator's hold from the dashboard takes effect on the scheduler's next tick       |
