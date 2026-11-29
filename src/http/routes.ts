@@ -59,20 +59,37 @@ const FACTORY_KINDS: OverrideKind[] = ["pause", "resume", "drain", "kill", "rest
 const ITEM_KINDS: OverrideKind[] = ["hold", "unhold", "stop_run", "requeue", "start_now", "move_up", "move_down"];
 
 /**
+ * True for a SignOff or NeedsInput item whose question was answered, with no newer open question: it waits for a cell,
+ * not on a person (Run contract 3, PBI 329).
+ */
+export async function answered(pool: pg.Pool, id: string, state: string): Promise<boolean> {
+  return (await answerDecision(pool, id, state)) !== null;
+}
+
+/**
+ * The decision on the last answered question of an answered item, as `answered` reads it: approve, changes or answer.
+ * Null for an item that isn't answered. Floor and the item page word the label by it, so scenarios sent back for
+ * changes don't read as approved.
+ */
+export async function answerDecision(pool: pg.Pool, id: string, state: string): Promise<string | null> {
+  if (state !== "SignOff" && state !== "NeedsInput") return null;
+  const r = (await pool.query<{ decision: string | null }>(
+    `select (select q.decision from question q where q.item_id = i.id and q.answer is not null
+               order by q.answered_at desc nulls last, q.asked_at desc limit 1) as decision
+     from item i where i.id = $1
+       and exists (select from question q where q.item_id = i.id and q.answer is not null)
+       and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
+  )).rows[0];
+  return r ? (r.decision ?? "answer") : null;
+}
+
+/**
  * Which of PBI 265's selection overrides an item takes. Start now fits an item that can still be picked up: Eligible,
  * NotReady, Queued, or waiting on a question that's been answered. Move up and Move down fit an item in the factory
  * queue: Queued, or answered.
  */
 export async function selectable(pool: pg.Pool, id: string, state: string): Promise<{ startable: boolean; movable: boolean }> {
-  let answered = false;
-  if (state === "SignOff" || state === "NeedsInput") {
-    answered = (await pool.query(
-      `select from item i where i.id = $1
-         and exists (select from question q where q.item_id = i.id and q.answer is not null)
-         and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
-    )).rowCount === 1;
-  }
-  const movable = state === "Queued" || answered;
+  const movable = state === "Queued" || (await answered(pool, id, state));
   return { startable: movable || state === "Eligible" || state === "NotReady", movable };
 }
 // The paths the cell API hands out: transcripts/<run>/<stage>-<attempt>.jsonl and reports/<run>/<stage>-<attempt>.ndjson.
@@ -212,7 +229,7 @@ export async function floor(pool: pg.Pool) {
   ];
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
-    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id),
+    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({
@@ -418,6 +435,8 @@ async function runDetail(deps: DashboardDeps, id: string, canOperate: boolean, i
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null }, run, policies, stages, readiness: await readinessChecks(pool, id), question, criteria, scope, pending, features,
     verdicts: await verdicts(deps, item.external_id, stages), linkBlobs: Boolean(deps.readBlob),
     fixingCi: fixingCi(item.state, run, stages),
+    answered: await answered(pool, id, item.state),
+    decision: await answerDecision(pool, id, item.state),
     durations: await itemTime(pool, id, item.state, (deps.now ?? (() => new Date()))()),
     ruleChanges: await ruleChangesOf(pool, id, isOwner),
     rewrite: item.state === "NotReady" ? await rewriteOf(pool, id, isOwner && !!deps.rewrites) : null,

@@ -17,28 +17,38 @@ const freePort = () =>
     });
   });
 
-/** Starts the proxy script with `env` on a free port, and resolves once it listens. */
-async function startProxy(env: Record<string, string>): Promise<[ChildProcess, number]> {
-  const port = await freePort();
-  // Drop any inherited EGRESS_REFUSED_PORTS, so a test that leaves it unset sees the script's default.
-  const { EGRESS_REFUSED_PORTS: _inherited, ...inherited } = process.env;
-  const proxy = spawn(process.execPath, [script], { env: { ...inherited, EGRESS_PORT: String(port), ...env }, stdio: "ignore" });
-  // Wait until the proxy listens. A busy machine running the whole suite in parallel can take seconds to start a
-  // node process, so allow 30 seconds and fail here, not in every test, if it never comes up.
-  for (let i = 0; i < 300 && proxy.exitCode === null; i++) {
-    const up = await new Promise<boolean>((resolve) => {
-      const s = connect(port, "127.0.0.1");
-      s.on("connect", () => {
-        s.end();
-        resolve(true);
-      });
-      s.on("error", () => resolve(false));
+/** Answers whether the server on `port` is an egress proxy: only the proxy answers a bare `/` with 400, because that
+ * path is no absolute URL it could forward. */
+const isProxy = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const req = request({ host: "127.0.0.1", port, method: "GET", path: "/", timeout: 2000 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 400);
     });
-    if (up) return [proxy, port];
-    await new Promise((r) => setTimeout(r, 100));
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(false));
+    req.end();
+  });
+
+/** Starts the proxy script with `env` on a free port, and resolves once it listens. Under the whole suite another
+ * process can take the free port before the proxy binds it, so the proxy exits with EADDRINUSE while the other
+ * process answers in its place. So this checks that the proxy itself answers, and tries another port if it exited. */
+async function startProxy(env: Record<string, string>): Promise<[ChildProcess, number]> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const port = await freePort();
+    // Drop any inherited EGRESS_REFUSED_PORTS, so a test that leaves it unset sees the script's default.
+    const { EGRESS_REFUSED_PORTS: _inherited, ...inherited } = process.env;
+    const proxy = spawn(process.execPath, [script], { env: { ...inherited, EGRESS_PORT: String(port), ...env }, stdio: "ignore" });
+    // A busy machine running the whole suite in parallel can take seconds to start a node process, so allow 30
+    // seconds and fail here, not in every test, if it never comes up.
+    for (let i = 0; i < 300 && proxy.exitCode === null; i++) {
+      if ((await isProxy(port)) && proxy.exitCode === null) return [proxy, port];
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    proxy.kill();
+    if (proxy.exitCode === null) throw new Error(`the egress proxy never listened on ${port}`);
   }
-  proxy.kill();
-  throw new Error(`the egress proxy never listened on ${port} (exit code ${proxy.exitCode})`);
+  throw new Error("the egress proxy exited on every free port it was given");
 }
 
 describe("egress proxy", () => {
@@ -63,14 +73,19 @@ describe("egress proxy", () => {
 
   const viaProxy = (url: string, method = "PUT", headers: Record<string, string> = {}, port = proxyPort) =>
     new Promise<number>((resolve, reject) => {
-      request({ host: "127.0.0.1", port, method, path: url, headers }, (res) => {
+      const req = request({ host: "127.0.0.1", port, method, path: url, headers, timeout: 10_000 }, (res) => {
         res.resume();
         resolve(res.statusCode ?? 0);
-      }).on("error", reject).end();
+      });
+      // A test that waits on an answer that never comes fails, not hangs the suite.
+      req.on("timeout", () => req.destroy(new Error(`no answer from the proxy on ${port} for ${method} ${url}`)));
+      req.on("error", reject).end();
     });
   const tunnel = (target: string, port = proxyPort) =>
-    new Promise<string>((resolve) => {
+    new Promise<string>((resolve, reject) => {
       const s = connect(port, "127.0.0.1", () => s.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`));
+      s.setTimeout(10_000, () => s.destroy(new Error(`no answer from the proxy on ${port} to CONNECT ${target}`)));
+      s.on("error", reject);
       s.once("data", (b) => {
         resolve(b.toString().split("\r\n")[0]);
         s.destroy();
