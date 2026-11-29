@@ -34,21 +34,16 @@
 //   hash, from the API's answer, as `ruleChangesHash` to /bff/v1/items/<id>/rule-approval, which goes to the API's /v1
 //   path as the BFF forwards it. A user who sends an approval posts that body to the API's
 //   POST /v1/items/<id>/rule-approval: the owner's post answers 200, anyone else's 403.
-// - PBI 439's owner accepts a proposed rewrite on today's dashboard, which can edit the issue and the API can't. Its
-//   scenarios set `dashboardDeps`, and their item page is the dashboard's /items/<id> instead, made by `dashboard` with
-//   those deps and opened in UTC with the headers Container Apps adds.
+// - PBI 439's owner accepts a proposed rewrite through the same API. Its scenarios set `rewrites`, the board and the
+//   recheck the API's acceptance uses, before anything reads the item page.
 // - The approval is an event of kind "rule_change_approved" whose actor is human, its actor_id the approver's user id,
 //   at the time of the approval, and the item's move to Eligible is a transition whose event is "rule_change_approved".
 //   The rest of the readiness check runs on the next poll, so an approval here is the post, then one poll.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import { apiApp } from "../../src/api/main.ts";
-import { createAuth } from "../../src/http/auth.ts";
-import { dashboardRoutes, type DashboardDeps } from "../../src/http/routes.ts";
-import { startServer } from "../../src/http/server.ts";
+import type { RewriteDeps } from "../../src/control/rewrite-acceptance.ts";
 import type { Policy } from "../../src/policy/policy.ts";
 import { ruleChangesRead, type RuleChange } from "../../src/store/rule-changes.ts";
 import { readItem, type Call, type ItemData } from "../../web/src/api.ts";
@@ -88,14 +83,10 @@ export type Ctx = {
   lead: string;
   /** The item's acceptance criteria. Unset, CRITERIA (PBI 439 sets its own). */
   criteria?: string[];
-  /** More dependencies the dashboard is made with (PBI 439). */
-  dashboardDeps?: Partial<DashboardDeps>;
+  /** What the API's acceptance of a proposed rewrite edits the board and checks the item again with (PBI 439). */
+  rewrites?: Omit<RewriteDeps, "readBody">;
   fake?: ReturnType<typeof fakeBacklog>;
   host?: ReturnType<typeof fakeRepoHost>;
-  /** Today's dashboard, which PBI 439's item page is, and its address; `close` closes its routes. */
-  server?: Server;
-  origin?: string;
-  close?: () => Promise<void>;
   /** The orchestrator API the item page reads and approvals go to, and the time it takes as now. */
   api?: ReturnType<typeof apiApp>;
   clock?: Date;
@@ -118,7 +109,6 @@ export function ctx(world: object): Ctx {
 }
 
 const pool = () => need().pool;
-const headers = (login: string) => ({ "x-ms-client-principal-idp": "aad", "x-ms-client-principal-id": login, "x-ms-client-principal-name": login });
 
 // PBI 414's feature runs on these steps too, with its own item.
 Before({ tags: "@pbi-395 or @pbi-414", ...long }, async function () {
@@ -127,15 +117,10 @@ Before({ tags: "@pbi-395 or @pbi-414", ...long }, async function () {
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-// PBI 439's feature runs on these steps too, and its own After closes the dashboard `dashboard` opens for it.
-After({ tags: "@pbi-395 or @pbi-414 or @pbi-439", ...long }, async function ({ pickle }) {
+// PBI 439's feature runs on these steps too.
+After({ tags: "@pbi-395 or @pbi-414 or @pbi-439", ...long }, async function () {
   // PBI 131's After only closes its own scenarios' server, and this feature builds its own API.
-  const c = (this as { pbi395?: Ctx }).pbi395;
-  await c?.api?.close();
-  if (!c?.server || pickle.tags.some((t) => t.name === "@pbi-439")) return;
-  await c.close?.();
-  c.server.closeAllConnections();
-  await new Promise<void>((resolve) => c.server!.close(() => resolve()));
+  await (this as { pbi395?: Ctx }).pbi395?.api?.close();
 });
 
 export function item(world: object): Item {
@@ -379,28 +364,19 @@ Given("the readiness check has checked item {string}", long, async function (ext
 // "<login>, a viewer, is signed in" and "<login>, a operator, is signed in" are PBI 105's step, which makes the user
 // with that role. "an operator" and "the owner" are this feature's.
 
-function api(world: object): NonNullable<Ctx["api"]> {
+export function api(world: object): NonNullable<Ctx["api"]> {
   const c = ctx(world);
   c.api ??= apiApp({
     pool: pool(), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-395", readBlob: async () => null, env: {}, verify: testBearer,
     now: () => c.clock ?? new Date(),
+    // PBI 439: the issue's body is the board's, and the edit and the recheck are the scenario's.
+    rewrites: c.rewrites && {
+      readBody: async (externalId) => (await c.fake?.adapter.getItem(externalId))?.body ?? null,
+      editBody: (externalId, body) => c.rewrites!.editBody(externalId, body),
+      recheck: (itemId) => c.rewrites!.recheck(itemId),
+    },
   });
   return c.api;
-}
-
-/** Today's dashboard, made with PBI 439's `dashboardDeps`, which its owner accepts a proposed rewrite on. */
-export async function dashboard(world: object): Promise<Ctx> {
-  const c = ctx(world);
-  if (c.server) return c;
-  let handler: ReturnType<typeof dashboardRoutes> | undefined;
-  c.server = await startServer([(req, res) => handler!(req, res)], { port: 0 });
-  c.origin = `http://127.0.0.1:${(c.server.address() as AddressInfo).port}`;
-  handler = dashboardRoutes({
-    pool: pool(), auth: createAuth({ mode: "azure" }), origin: c.origin, adapter: (c.fake ?? fakeBacklog()).adapter, sourceId: item(world).sourceId,
-    now: () => c.clock ?? new Date(), ...c.dashboardDeps,
-  });
-  c.close = handler.close;
-  return c;
 }
 
 /**
@@ -420,19 +396,9 @@ function roleOf(c: Ctx, login: string): Role {
   return c.roles.get(login) ?? (login === OWNER ? "owner" : "viewer");
 }
 
-/**
- * The item page as `login` opens it: the SPA's Run detail, drawn in UTC from what the API answers them, or for PBI 439's
- * scenarios today's dashboard's item page.
- */
+/** The item page as `login` opens it: the SPA's Run detail, drawn in UTC from what the API answers them. */
 export async function openPage(world: object, login: string): Promise<void> {
   const c = ctx(world);
-  if (c.dashboardDeps) {
-    await dashboard(world);
-    await user(login, roleOf(c, login));
-    const r = await fetch(`${c.origin}/items/${item(world).id}`, { headers: { ...headers(login), cookie: "tz=UTC" }, redirect: "manual" });
-    c.page = { status: r.status, html: await r.text() };
-    return;
-  }
   await user(login, roleOf(c, login));
   const r = await callApi(api(world).app, pool(), login, "GET", `/v1/items/${item(world).id}`);
   c.page = { status: r.status, html: r.status === 200 ? await renderPage("item", r.json) : r.text };

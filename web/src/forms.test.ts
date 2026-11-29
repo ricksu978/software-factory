@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFloor, readItem, type Call, type ItemData } from "./api.ts";
-import { buttonsFor, submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitRuleApproval, submitSetting, submitSignOff } from "./forms.ts";
+import { buttonsFor, submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSetting, submitSignOff } from "./forms.ts";
 
 type Sent = { path: string; method: string; body: unknown };
 
@@ -115,6 +115,18 @@ test("a rule change approval sends the hash of the rule changes the page shows (
   assert.deepEqual(r, { outcome: "failed", message: "Only an owner can approve a change to the factory's rules." });
   assert.deepEqual(sent, [{ path: "/bff/v1/items/i-1/rule-approval", method: "POST", body: { ruleChangesHash: "h-1" } }]);
   await assert.rejects(submitRuleApproval(call, item, "Approve rule change", ""), /no rule changes/);
+});
+
+test("accepting a rewrite sends the proposal's id, then reads the item again, and an item with none sends nothing (PBI 439)", async () => {
+  const { call, sent } = stub({ post: [200, { outcome: "accepted" }], read: { item: "again" } });
+  const shown = { ...item, rewrite: { id: "rw-1", canAccept: true, current: [], proposed: [] } } as ItemData;
+  const r = await submitRewriteAcceptance(call, shown, "Accept rewrite", "");
+  assert.deepEqual(r, { outcome: "accepted", data: { item: "again" } });
+  assert.deepEqual(sent.map((s) => [s.method, s.path, s.body]), [
+    ["POST", "/bff/v1/items/i-1/rewrite-acceptance", { rewrite: "rw-1" }], ["GET", "/bff/v1/items/i-1", undefined],
+  ]);
+  await assert.rejects(submitRewriteAcceptance(call, item, "Accept rewrite", ""), /no proposed rewrite/);
+  await assert.rejects(submitRewriteAcceptance(call, shown, "Approve", ""), /no "Approve" button/);
 });
 
 test("a setting change sends its key, value and reason, then reads the settings again with the factory's notice (PBI 175)", async () => {

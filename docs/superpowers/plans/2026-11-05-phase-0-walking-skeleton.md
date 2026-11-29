@@ -6772,8 +6772,8 @@ from spec §6 rows 1 to 7:
   Without it,
   or when the API doesn't answer in 30 seconds,
   `/bff/v1/*` gives 502.
-  The AppHost doesn't set `API_URL` yet,
-  because the API's `/v1` routes come in a later step.
+  The AppHost sets `API_URL` since step 9c (PBI 283),
+  from the `api` resource's endpoint.
   The `@db` scenarios in `features/pbi-289-bff-guards-and-forwards.feature` forward to the stand-in API in `features/fixtures/pbi-289-api.ts`,
   and `src/bff/session.db.test.ts` checks `pgSessions` against Postgres.
 - Since step 7c (2026-11-07 design,
@@ -7012,8 +7012,37 @@ from spec §6 rows 1 to 7:
   and `web/src/pages/Configuration.tsx` draws the page at `/configuration`,
   which Floor links to,
   so PBI 175's steps and those that share them drive the API.
-  The AppHost has no `api` resource yet,
-  so the `@local` scenarios of PBI 6 and PBI 89 wait on the cut-over (#281).
+  The API and the SPA now take PBI 439's acceptance of a proposed rewrite too.
+  `GET /v1/items/{id}` gives the rewrite its `id` and `canAccept`,
+  true for the owner only when the API has `rewrites`.
+  `POST /v1/items/{id}/rewrite-acceptance` takes `{ rewrite }` and needs owner.
+  It answers 200,
+  400 with no proposal named,
+  404 for an unknown one,
+  409 for one withdrawn or accepted already,
+  and 503 without `rewrites`.
+  `acceptProposedRewrite` in `src/control/rewrite-acceptance.ts` does the work for the API and today's dashboard alike,
+  reading the issue's body through `rewrites.readBody`.
+  The API's `main()` builds `rewrites` from the first board's adapter and `splitBoard.editBody`,
+  with a `recheck` that does nothing,
+  since the `rewrite_accepted` event wakes the worker.
+  Run detail's Proposed rewrite section has the form labelled "Rewrite acceptance" with the Accept rewrite button,
+  which `submitRewriteAcceptance` in `web/src/forms.ts` sends,
+  so PBI 439's steps, on PBI 395's harness, and PBI 444's drive the API.
+  `aspire-apphost/apphost.mts` starts `src/api/main.ts` as the `api` resource on 7402,
+  floating under `FACTORY_FLOAT_PORTS=1`,
+  after migrate exits and,
+  under `aspire run`,
+  after Keycloak is up.
+  It hands the BFF that endpoint as `API_URL`,
+  and the BFF waits for the API.
+  The API reads `GITHUB_APP_ID` and `GITHUB_APP_KEY` or `GITHUB_APP_KEY_FILE`,
+  and builds the GitHub App's repo host as the cell API and the worker do,
+  so Run detail's Approve of a feature change request commits its files (PBI 365).
+  With no repo configured,
+  a call that needs the repo host fails naming that.
+  The `@local` scenarios of PBI 6 and PBI 89 run against these resources,
+  and the owner records their run on the PR.
 - Modify:
   `Dockerfile`,
   which also copies `src/` for `main.ts` and `migrate-cli.ts`,

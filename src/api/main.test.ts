@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { cleanPath, main, MAX_JSON, MAX_WEBHOOK, startApi, type Api } from "./main.ts";
+import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, startApi, type Api } from "./main.ts";
 
 describe("the API at startup", () => {
   test("names every setting it lacks, before it connects or listens", async () => {
@@ -177,10 +177,14 @@ describe("the API", dbTest, () => {
         "insert into item_rewrite (item_id, text_hash, body, current) values ($1, 'h1', $2, $3)", [itemId, "Search the shelf page.\n", "Search.\n"],
       );
       const proposing = await (await as("vera", `/v1/items/${itemId}`)).json();
+      const proposal = (await db.pool.query<{ id: string }>("select id from item_rewrite where item_id = $1", [itemId])).rows[0].id;
       assert.deepEqual(proposing.rewrite, {
+        id: proposal, canAccept: false,
         current: [[{ text: "Search.", changed: true }]],
         proposed: [[{ text: "Search", changed: true }, { text: "the", changed: true }, { text: "shelf", changed: true }, { text: "page.", changed: true }]],
       }, "a NotReady item carries its proposed rewrite beside its body, each changed word marked (PBI 439)");
+      const owner = await (await as("olga", `/v1/items/${itemId}`)).json();
+      assert.equal(owner.rewrite.canAccept, false, "an API that can't edit the board offers the owner no acceptance");
     } finally {
       await db.pool.query("update item set state = 'InProgress' where id = $1", [itemId]);
       await db.pool.query("delete from item_rewrite where item_id = $1", [itemId]);
@@ -310,6 +314,60 @@ describe("the API", dbTest, () => {
     assert.equal((await post("olga", itemId)).status, 409, "an item whose readiness check read no rule change doesn't wait for approval");
     const detail = await (await as("olga", `/v1/items/${itemId}`)).json();
     assert.equal(detail.ruleChanges, null);
+  });
+
+  test("only the owner accepts a proposed rewrite, naming it, and only where the API can edit the board (PBI 439)", async () => {
+    const post = (sub: string, b: unknown) => as(sub, `/v1/items/${itemId}/rewrite-acceptance`, { method: "POST", body: JSON.stringify(b) });
+    const rewrite = "00000000-0000-4000-8000-0000000000aa";
+    assert.equal((await post("vera", { rewrite })).status, 403);
+    assert.equal((await post("otto", { rewrite })).status, 403);
+    assert.equal((await post("olga", { rewrite: "nope" })).status, 400);
+    assert.equal((await post("olga", { rewrite })).status, 503, "this API was started with no board to edit");
+  });
+
+  test("an owner's acceptance edits the issue, checks the item again, and a withdrawn or unknown proposal is refused (PBI 439)", async () => {
+    const edits: [string, string][] = [];
+    const rechecks: string[] = [];
+    let issueBody = "Search.\n";
+    const { app, close } = apiApp({
+      pool: db.pool, issuer, audience: "factory-api", webhookSecret: "s", readBlob: async () => null, env: {},
+      verify: async (h) => (h ? { issuer, subject: h.replace(/^Bearer /, "") } : null),
+      rewrites: {
+        readBody: async () => issueBody,
+        editBody: async (externalId, text) => void edits.push([externalId, text]),
+        recheck: async (id) => void rechecks.push(id),
+      },
+    });
+    const post = (rewrite: string) => app.request(`/v1/items/${itemId}/rewrite-acceptance`, {
+      method: "POST", headers: { authorization: "Bearer olga", "content-type": "application/json" }, body: JSON.stringify({ rewrite }),
+    });
+    await db.pool.query("update item set state = 'NotReady' where id = $1", [itemId]);
+    const proposal = (await db.pool.query<{ id: string }>(
+      "insert into item_rewrite (item_id, text_hash, body, current) values ($1, 'h2', $2, $3) returning id", [itemId, "Search the shelf page.\n", "Search.\n"],
+    )).rows[0].id;
+    try {
+      const shown = await (await app.request(`/v1/items/${itemId}`, { headers: { authorization: "Bearer olga" } })).json() as { rewrite: { canAccept: boolean } };
+      assert.equal(shown.rewrite.canAccept, true, "the owner may accept where the API can edit the board");
+      assert.equal((await post("00000000-0000-4000-8000-0000000000aa")).status, 404);
+      const r = await post(proposal);
+      assert.equal(r.status, 200, await r.clone().text());
+      assert.deepEqual(await r.json(), { outcome: "accepted" });
+      assert.deepEqual(edits, [["1", "Search the shelf page.\n"]]);
+      assert.deepEqual(rechecks, [itemId]);
+      assert.equal((await post(proposal)).status, 409, "a proposal accepted already isn't accepted again");
+      issueBody = "Someone else's words.\n";
+      const again = (await db.pool.query<{ id: string }>(
+        "insert into item_rewrite (item_id, text_hash, body, current) values ($1, 'h3', 'Other.\n', 'Search the shelf page.\n') returning id", [itemId],
+      )).rows[0].id;
+      assert.equal((await post(again)).status, 409, "an issue edited since the proposal withdraws it");
+      assert.equal(edits.length, 1);
+    } finally {
+      await close();
+      await db.pool.query("delete from outbox where item_id = $1", [itemId]);
+      await db.pool.query("delete from event where item_id = $1 and kind like 'rewrite_%'", [itemId]);
+      await db.pool.query("delete from item_rewrite where item_id = $1", [itemId]);
+      await db.pool.query("update item set state = 'InProgress' where id = $1", [itemId]);
+    }
   });
 
   test("only a product owner decides on a feature change request, and only on an item that waits on one (PBI 365)", async () => {

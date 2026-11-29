@@ -12,6 +12,7 @@
 //   POST /bff/v1/items/{id}/decisions  DecisionSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/feature-change  FeatureChangeSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/rule-approval   RuleApprovalSent, answered 200 { outcome }, or 4xx { error }
+//   POST /bff/v1/items/{id}/rewrite-acceptance  RewriteAcceptanceSent, answered 200 { outcome }, or 4xx or 503 { error }
 // The shapes follow src/http/views.ts's inputs, with each time as an ISO string and each Map as an object.
 // Run detail's address in the SPA is /runs/{id}, Activity's /activity and the Phase 0 report's /phase0. Floor is /.
 // This file is free of React and of the "@/" alias, so the BFF's and the tests' Node code can import its types.
@@ -194,9 +195,10 @@ export type ItemData = {
   ruleChanges?: RuleChanges | null;
   /**
    * PBI 439: the rewrite the factory proposes for a NotReady item's body, each side line by line, each word marked
-   * when it changes, or null. The owner accepts it on today's dashboard, which can edit the issue.
+   * when it changes, or null. `id` names the proposal, and `canAccept` says whether this caller, the owner, may accept
+   * it here, which needs an API that can edit the issue.
    */
-  rewrite?: { current: DiffWord[][]; proposed: DiffWord[][] } | null;
+  rewrite?: { id?: string; canAccept?: boolean; current: DiffWord[][]; proposed: DiffWord[][] } | null;
 };
 
 /** A word of a rule's Before or After, marked when it changes. */
@@ -252,6 +254,8 @@ export type DecisionSent = { kind: "approve" | "changes" | "answer"; text: strin
 export type FeatureChangeSent = { decision: "approve" | "changes"; note: string };
 /** What POST /bff/v1/items/{id}/rule-approval takes: the hash of the rule changes the page showed. */
 export type RuleApprovalSent = { ruleChangesHash: string };
+/** What POST /bff/v1/items/{id}/rewrite-acceptance takes: the id of the proposed rewrite the page showed (PBI 439). */
+export type RewriteAcceptanceSent = { rewrite: string };
 
 /**
  * What a form's submit handler did:
@@ -268,7 +272,7 @@ export type Submitted<T> =
 /** What each page draws with. `zone` is the viewer's IANA time zone, and `now` the time ages and running attempts count to. */
 /** `onSubmit` takes a form's submit, with the button pressed by its text and the form's field as typed. Without it, as
  * when react-dom/server renders the page, a submit does nothing. */
-export type FormName = "Controls" | "Sign off" | "Answer" | "Feature change" | "Rule approval";
+export type FormName = "Controls" | "Sign off" | "Answer" | "Feature change" | "Rule approval" | "Rewrite acceptance";
 export type OnSubmit = (form: FormName, button: string, value: string) => void;
 export type FloorProps = {
   data: FloorData; zone: string; now: Date; message?: string | null; onSubmit?: OnSubmit;
@@ -301,6 +305,7 @@ export type RunDetailModule = {
   submitAnswer(call: Call, item: ItemData, button: string, answer: string): Promise<Submitted<ItemData>>;
   submitFeatureChange(call: Call, item: ItemData, button: string, note: string): Promise<Submitted<ItemData>>;
   submitRuleApproval(call: Call, item: ItemData, button: string, value: string): Promise<Submitted<ItemData>>;
+  submitRewriteAcceptance(call: Call, item: ItemData, button: string, value: string): Promise<Submitted<ItemData>>;
 };
 
 /** Reads `path` from the BFF as JSON. Any answer but a 2xx rejects, naming the status and the API's error. */

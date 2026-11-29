@@ -15,6 +15,7 @@ import { githubRepoHost } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
+import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "../http/routes.ts";
@@ -52,6 +53,11 @@ export type ApiDeps = {
   env: Record<string, string | undefined>;
   /** The time now, for the floor's token age and Run detail's durations. Defaults to the system clock. */
   now?: () => Date;
+  /**
+   * PBI 439: the board the owner's accepted rewrite is read from and written to, and how the item is checked again.
+   * Unset, no rewrite can be accepted, and Run detail shows no "Accept rewrite".
+   */
+  rewrites?: RewriteDeps;
 };
 
 export type Api = { server: Server; stop(): Promise<void> };
@@ -70,7 +76,7 @@ export const MAX_JSON = 1024 * 1024;
 
 /** Thrown for a request the API refuses, answered as JSON with its status. */
 class Refused extends Error {
-  status: 400 | 401 | 403 | 404 | 409 | 413;
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 503;
   constructor(status: Refused["status"], message: string) {
     super(message);
     this.status = status;
@@ -185,7 +191,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
   app.get("/v1/items/:id", async (c) => {
     const id = c.req.param("id");
     const detail = UUID.test(id) ? await itemDetail(d.pool, id, requireRole(c.get("user"), "operator"), now(), d.readBlob, {
-      owner: requireRole(c.get("user"), "owner"), productOwner: c.get("user").product_owner,
+      owner: requireRole(c.get("user"), "owner"), productOwner: c.get("user").product_owner, acceptsRewrites: !!d.rewrites,
     }) : null;
     if (!detail) throw new Refused(404, "no such item");
     return c.json(detail);
@@ -270,6 +276,21 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
     if (outcome === "stale") throw new Refused(409, "the item's rule changes changed since the page was shown, so reload it and review them again");
     console.log(`rule change: user ${user.id} approved the rule changes of item ${id}`);
     return c.json({ outcome });
+  });
+
+  // PBI 439: only the owner accepts the rewrite the factory proposed for a NotReady item, and only while it stands. The
+  // body names the proposal, so a newer one isn't accepted in its place.
+  app.post("/v1/items/:id/rewrite-acceptance", async (c) => {
+    const user = only(c, "owner", "accept a proposed rewrite");
+    const id = c.req.param("id");
+    const rewriteId = text((await body(c)).rewrite);
+    if (!UUID.test(id)) throw new Refused(404, "no such item");
+    if (!UUID.test(rewriteId)) throw new Refused(400, "name the proposed rewrite to accept");
+    if (!d.rewrites) throw new Refused(503, "the API can't edit the board, so no rewrite can be accepted");
+    const out = await acceptProposedRewrite(d.pool, d.rewrites, { itemId: id, rewriteId, userId: user.id, login: user.github_login ?? undefined, at: now() });
+    if (out.outcome === "refused") throw new Refused(out.status, out.text);
+    console.log(`rewrite: user ${user.id} accepted the proposed rewrite of item ${id}`);
+    return c.json({ outcome: "accepted" });
   });
 
   // PBI 365: a product owner approves or turns down a feature change request, with the same effect as the comment.
@@ -389,9 +410,19 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   const pool = createPool(dbUri);
   try {
     const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-    const { installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
+    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
-    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, readBlob: blobReader(blob), env: { ...env } }, port);
+    // PBI 439: the owner's accepted rewrite is read from and written over the issue by the factory's App, on the one
+    // Phase 0 board. Its rewrite_accepted event wakes the worker, which checks the item again at once
+    // (src/worker/rechecks.ts), so recheck has nothing more to do here: the API runs no judge.
+    const first = sources[0];
+    const board = first?.file?.board;
+    const rewrites: RewriteDeps | undefined = first && board?.editBody ? {
+      readBody: async (externalId) => (await first.adapter.getItem(externalId))?.body ?? null,
+      editBody: (externalId, text) => board.editBody!(externalId, text),
+      recheck: async () => {},
+    } : undefined;
+    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, rewrites, readBlob: blobReader(blob), env: { ...env } }, port);
     console.log(`The orchestrator API answers on port ${port}.`);
     return {
       async stop() {

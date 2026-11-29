@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { readActivity, readFloor, readItem, readPhase0, readTranscript, type Call, type FormName, type ItemData, type Submitted } from "./api.ts";
-import { submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitRuleApproval, submitSignOff } from "./forms.ts";
+import { submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "./forms.ts";
 import { readConfiguration } from "./api.ts";
 import { submitSetting } from "./forms.ts";
 import { Activity } from "./pages/Activity.tsx";
@@ -98,6 +98,7 @@ function FloorPage({ call }: { call: Call }) {
 
 const ITEM_FORMS: Record<FormName, (call: Call, item: ItemData, button: string, value: string) => Promise<Submitted<ItemData>>> = {
   Controls: submitItemControls, "Sign off": submitSignOff, Answer: submitAnswer, "Feature change": submitFeatureChange, "Rule approval": submitRuleApproval,
+  "Rewrite acceptance": submitRewriteAcceptance,
 };
 
 function RunDetailPage({ call, id }: { call: Call; id: string }) {

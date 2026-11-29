@@ -6,7 +6,7 @@
 // An override needs a reason and an answer needs text, so a field left empty or holding only spaces sends nothing, as
 // the field's `required` stops the browser sending an empty one.
 import {
-  readFloor, readItem, type Call, type DecisionSent, type FeatureChangeSent, type FloorData, type ItemData, type OverrideSent, type RuleApprovalSent,
+  readFloor, readItem, type Call, type DecisionSent, type FeatureChangeSent, type FloorData, type ItemData, type OverrideSent, type RewriteAcceptanceSent, type RuleApprovalSent,
   type Submitted,
 } from "./api.ts";
 import { readConfiguration, type ConfigurationData, type SettingSent } from "./api.ts";
@@ -100,6 +100,14 @@ export async function submitRuleApproval(call: Call, item: ItemData, button: str
   if (!item.ruleChanges) throw new Error("the item has no rule changes to approve");
   const body: RuleApprovalSent = { ruleChangesHash: item.ruleChanges.hash };
   return send(call, itemPath(item, "rule-approval"), body, () => readItem(call, item.item.id));
+}
+
+/** Sends the owner's acceptance of the rewrite the page shows, by its id, so a newer proposal isn't accepted (PBI 439). */
+export async function submitRewriteAcceptance(call: Call, item: ItemData, button: string, _value: string): Promise<Submitted<ItemData>> {
+  if (button !== "Accept rewrite") throw new Error(`the form has no "${button}" button`);
+  if (!item.rewrite?.id) throw new Error("the item has no proposed rewrite to accept");
+  const body: RewriteAcceptanceSent = { rewrite: item.rewrite.id };
+  return send(call, itemPath(item, "rewrite-acceptance"), body, () => readItem(call, item.item.id));
 }
 
 /** A change the Configuration page saved: the settings read again, and the factory's word on which setting it saved. */

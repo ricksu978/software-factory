@@ -18,7 +18,8 @@ import { activeOverrides, setOverride, type OverrideKind } from "../store/overri
 import { readCellImage } from "../store/cell-image.ts";
 import { splitChildren } from "../store/splits.ts";
 import { approveRuleChange, latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
-import { acceptRewrite, proposedRewrites } from "../store/rewrites.ts";
+import { proposedRewrites } from "../store/rewrites.ts";
+import { acceptProposedRewrite } from "../control/rewrite-acceptance.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { requireRole, type Auth, type Role } from "./auth.ts";
@@ -377,33 +378,13 @@ async function rewriteOf(pool: pg.Pool, id: string, canAccept: boolean): Promise
   return p ? { id: p.id, current: p.current, body: p.body, canAccept } : null;
 }
 
-/**
- * PBI 439: the owner accepts the rewrite proposed for the item. In one transaction the proposal is accepted, with the
- * owner's approval of a rules section it adds or changes and the outbox row the worker posts the acceptance's comment
- * from, retrying it until it's posted, and the issue's body is edited to it, so a failed edit accepts nothing. An edit
- * that lands under a transaction that then fails to commit leaves the proposal standing with the issue reading its
- * body: the poller neither withdraws it, nor moves the item out of NotReady, nor asks for a rewrite of that text, so
- * the owner's retry accepts it without editing again. Then the readiness check runs at once.
- */
+/** PBI 439: the owner accepts the rewrite proposed for the item, reading the issue's body from the board (src/control/rewrite-acceptance.ts). */
 async function acceptance(deps: DashboardDeps, rw: RewriteDeps, a: { itemId: string; rewriteId: string; user: User; login: string }):
   Promise<{ status: number; text: string }> {
-  const item = (await deps.pool.query<{ external_id: string }>("select external_id from item where id = $1", [a.itemId])).rows[0];
-  if (!item) return { status: 404, text: "No such item." };
-  const fi = await deps.adapter.getItem(item.external_id);
-  if (!fi) return { status: 404, text: "The item's issue isn't on the board." };
-  const at = (deps.now ?? (() => new Date()))();
-  const out = await withTx(deps.pool, async (c) => {
-    const r = await acceptRewrite(c, { itemId: a.itemId, rewriteId: a.rewriteId, userId: a.user.id, login: a.login, at, issueBody: fi.body });
-    if (r.outcome === "accepted" && r.edit) await rw.editBody(item.external_id, r.rewrite.body);
-    return r;
-  });
-  if (out.outcome === "unknown") return { status: 404, text: "No such proposed rewrite." };
-  if (out.outcome === "withdrawn") return { status: 409, text: "That proposed rewrite was withdrawn by an edit to the item." };
-  if (out.outcome === "edited") return { status: 409, text: "The item was edited since the rewrite was proposed, so the proposal is withdrawn." };
-  if (out.outcome === "accepted_already") return { status: 409, text: "That proposed rewrite was accepted already." };
-  if (out.outcome === "not_waiting") return { status: 409, text: "That item isn't waiting in NotReady, so it takes no rewrite." };
-  await rw.recheck(a.itemId);
-  return { status: 303, text: "" };
+  const out = await acceptProposedRewrite(deps.pool, {
+    readBody: async (externalId) => (await deps.adapter.getItem(externalId))?.body ?? null, editBody: (e, b) => rw.editBody(e, b), recheck: (id) => rw.recheck(id),
+  }, { itemId: a.itemId, rewriteId: a.rewriteId, userId: a.user.id, login: a.login, at: (deps.now ?? (() => new Date()))() });
+  return out.outcome === "accepted" ? { status: 303, text: "" } : { status: out.status, text: out.text };
 }
 
 async function runDetail(deps: DashboardDeps, id: string, canOperate: boolean, isOwner = false, productOwner = false): Promise<RunDetail | null> {

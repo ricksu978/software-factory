@@ -513,8 +513,9 @@ Given("an item in flight whose cell sends a 600-character message as its stage p
 
 Then("the item's row shows the message's first 500 characters and no more", function () {
   const c = ctx(this);
-  const active = (c.json as { active?: { id: string; message: string | null }[] } | undefined)?.active ?? [];
-  assert.equal(active.find((a) => a.id === c.itemId)?.message, "m".repeat(500), "the API doesn't send the message cut to 500 characters");
+  // Floor's "Production Line" holds the in-flight items since PBI 430.
+  const line = (c.json as { productionLine?: { id: string; message: string | null }[] } | undefined)?.productionLine ?? [];
+  assert.equal(line.find((a) => a.id === c.itemId)?.message, "m".repeat(500), "the API doesn't send the message cut to 500 characters");
   const html = c.html!;
   assert.ok(html.includes("m".repeat(500)), "Floor doesn't show the message");
   assert.ok(!html.includes("m".repeat(500) + "n"), "Floor shows more than the first 500 characters");

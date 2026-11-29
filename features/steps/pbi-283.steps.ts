@@ -28,22 +28,27 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SIGN_INS_ENV, type SignIn, type SignInRecord } from "../support/sign-ins.ts";
-import { featureFiles, ON_MAIN, runSuite, suiteOf, type Case, type Suite } from "./pbi-396.steps.ts";
+import { featureFiles, ON_MAIN, RENAMED, runSuite, suiteOf, type Case, type Suite } from "./pbi-396.steps.ts";
 
 const repo = process.cwd();
 const HERE = relative(repo, fileURLToPath(import.meta.url)).split(sep).join("/");
 /** PBI 396's own runs can take many minutes. */
 const SUITE = { timeout: 60 * 60_000 };
 
-// The SHA-256 of each feature file of the step files this item moves, as it was on main before this item, at 600891a,
+// PBI 430 (#434) gave Floor's Production Line ten rows, and renamed PBI 19's scenario to match, after this item's
+// feature named it.
+RENAMED["19: Floor shows the next five items the factory would take"] = "Floor shows the next ten items the factory would take";
+
+// The SHA-256 of each feature file of the step files this item moves, as it is on main without this item, at bf0bd78
+// (#434 rewrote the Floor scenarios of PBI 131, 168, 227 and 237),
 // with LF line ends. PBI 19's and PBI 89's change, so they aren't here.
 Object.assign(ON_MAIN, {
   105: { file: "features/pbi-105-activity-log.feature", sha256: "64c13fc2652db59cd7aea64da35e07c667155ea0a7c7abc147b4db9f95d7510f" },
   117: { file: "features/pbi-117-additive-schema.feature", sha256: "d127dbb242ae3f4962fae8e6aabd853e0a43cc5f8a57a7fb05cd28b843aa8bee" },
-  131: { file: "features/pbi-131-issue-links.feature", sha256: "d41ce26fa11867377f99d928a788291010074c64bc8b9d4db554e6743147c311" },
+  131: { file: "features/pbi-131-issue-links.feature", sha256: "a46b276c15473419222fff866b8ca99676b2f9d06785bd69080dc57e9ffcc802" },
   132: { file: "features/pbi-132-readiness-cost.feature", sha256: "5f49234943ace12b6d1c6790415e614c52d383ef80a3ef806c082f8ef4d5d9f3" },
   146: { file: "features/pbi-146-signoff-scope.feature", sha256: "d0f001f5c7b78e72acf346490f8297c1b1a79d45285e1a5fe249592a45899d0d" },
-  168: { file: "features/pbi-168-withdraw-before-queue.feature", sha256: "824a0a0ac0716daf0b9db95c088884b720d26d3e3bfaab4ac64f5df180b33745" },
+  168: { file: "features/pbi-168-withdraw-before-queue.feature", sha256: "22f50b078e3e4212e0906f4463b24c259e53d028611d3c1812c0877e51ad3ede" },
   173: { file: "features/pbi-173-sop-move-on-resume.feature", sha256: "436a150b5dff1c4eee963de74a6bd8f9290fa1e68629b513a3fceba41b22d2ef" },
   175: { file: "features/pbi-175-configuration-page.feature", sha256: "2591066436512a1d5fa7813e35cf2686c96f80b510a3a1f941620b690309a9de" },
   187: { file: "features/pbi-187-run-detail-durations.feature", sha256: "748bd086febe60d33e5a607a54eb367edbc9790fa5fa61f9e301d0a8d58105bb" },
@@ -51,8 +56,8 @@ Object.assign(ON_MAIN, {
   194: { file: "features/pbi-194-merged-pr-while-needs-input.feature", sha256: "64a6e113da84f3246395fc72e78c50e7e5637ff56f4dec449dc8a61a33c52ca0" },
   209: { file: "features/pbi-209-running-stage-transcript.feature", sha256: "c14402279b5c9bb7904197a00d56e62dfc113f86f7896027e2c2c482b0395203" },
   219: { file: "features/pbi-219-worker-runs-outbox.feature", sha256: "c16af44cc7e72d27bec43adef5d4d80ed3d8f9884b78eb0c6aaa79a0b998448b" },
-  227: { file: "features/pbi-227-split-parent-shown.feature", sha256: "0f346c64aab7bb00259e75e042fcf43dde5d51dfd2efc2a2170df82fb30101ab" },
-  237: { file: "features/pbi-237-split-children-opted-in.feature", sha256: "bd415e6f176265e28c9aa60b5a6f0294bbb4cb573c5db84c6f1a228c4dea2f7d" },
+  227: { file: "features/pbi-227-split-parent-shown.feature", sha256: "5a84dd60c6f2eceb08248b28a3fd4a091c4e6790cee5b2d1370143294e575edc" },
+  237: { file: "features/pbi-237-split-children-opted-in.feature", sha256: "c39805f0c3d573bb9c10487cc01d6583af0ae712071d0c09959d87c7f7252ad2" },
   156: { file: "features/pbi-156-worker-main.feature", sha256: "2b8b9a6c57b2f8be4968ecbe7d2af948802b1f1c2ee1f28d2191deacefba9c51" },
   222: { file: "features/pbi-222-cell-api-service.feature", sha256: "fc98df0666043f2d78aa5b76fc03a51ad90424701111bbfed2a2a69301b3e28e" },
   300: { file: "features/pbi-300-prepare-restart-stops-nothing.feature", sha256: "cb952fa93fb8477564ee0834b26ba22a211a8dd67c9d2bd1544f9bea0a264004" },

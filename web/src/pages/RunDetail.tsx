@@ -22,7 +22,7 @@ import { claimLines, recheckLine } from "../lines.ts";
 import { CheckLink } from "./Floor.tsx";
 import { A, Banner, CostCell, Empty, H2, IssueRef, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
 
-export { submitAnswer, submitFeatureChange, submitItemControls, submitRuleApproval, submitSignOff } from "../forms.ts";
+export { submitAnswer, submitFeatureChange, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "../forms.ts";
 
 function Head({ columns }: { columns: string[] }) {
   return (
@@ -192,11 +192,10 @@ function RuleChanges({ r, zone, onSubmit }: { r: RuleChangesData; zone: string; 
 }
 
 /**
- * PBI 439: the rewrite proposed for the item's body beside the current body, each word that changes marked, as the
- * dashboard's item page draws it. The API holds no board credentials and can't edit the issue, so this page sends the
- * owner to today's dashboard to accept it.
+ * PBI 439: the rewrite proposed for the item's body beside the current body, each word that changes marked. The owner
+ * alone gets "Accept rewrite", whose form names the proposal.
  */
-function ProposedRewrite({ r }: { r: NonNullable<ItemData["rewrite"]> }) {
+function ProposedRewrite({ r, onSubmit }: { r: NonNullable<ItemData["rewrite"]>; onSubmit?: OnSubmit }) {
   const side = (which: "current" | "proposed", label: string, lines: { text: string; changed: boolean }[][]) => (
     <div>
       <h3 className="mt-3 text-sm font-semibold">{label}</h3>
@@ -208,8 +207,14 @@ function ProposedRewrite({ r }: { r: NonNullable<ItemData["rewrite"]> }) {
   return (
     <>
       <H2>Proposed rewrite</H2>
-      <p>The item fails only lines of the team&apos;s dor.md, so the factory proposes this rewrite of its body. Only the owner can accept it, and any edit to the item withdraws it. This page can&apos;t edit the issue, so the owner accepts it on the item&apos;s page on today&apos;s dashboard.</p>
+      <p>The item fails only lines of the team&apos;s dor.md, so the factory proposes this rewrite of its body. Only the owner can accept it, and any edit to the item withdraws it.</p>
       <div className="grid gap-4 md:grid-cols-2">{side("current", "Current body", r.current)}{side("proposed", "Proposed body", r.proposed)}</div>
+      {r.canAccept && r.id && (
+        <form aria-label="Rewrite acceptance" className="mt-3" onSubmit={onSubmitWith("rewrite", onSubmit && ((b, v) => onSubmit("Rewrite acceptance", b, v)))}>
+          <Input type="hidden" name="rewrite" value={r.id} />
+          <p><Button type="submit">Accept rewrite</Button></p>
+        </form>
+      )}
     </>
   );
 }
@@ -283,7 +288,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.featureChange?.length
         ? <FeatureChange files={d.featureChange} canDecide={d.canDecideFeatureChange === true} onSubmit={onSubmit} />
         : d.featureChangeDecision ? <FeatureChangeDecision d={d.featureChangeDecision} zone={zone} /> : null}
-      {d.rewrite ? <ProposedRewrite r={d.rewrite} /> : null}
+      {d.rewrite ? <ProposedRewrite r={d.rewrite} onSubmit={onSubmit} /> : null}
       {d.recheck && <p>{recheckLine(d.recheck.last, zone, true)}</p>}
       {d.featuresMissing && <p>{featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files)}</p>}
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}

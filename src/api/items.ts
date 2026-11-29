@@ -40,10 +40,13 @@ async function ruleChangesView(pool: pg.Pool, id: string, isOwner: boolean) {
   };
 }
 
-/** The standing proposal's current body beside its proposed body, line by line, as the item page marks them. */
-async function rewriteDiff(pool: pg.Pool, id: string) {
+/**
+ * The standing proposal's current body beside its proposed body, line by line, as the item page marks them, with the
+ * proposal's id, which an acceptance names, and whether this caller may accept it.
+ */
+async function rewriteDiff(pool: pg.Pool, id: string, canAccept: boolean) {
   const p = (await proposedRewrites(pool, id)).at(-1);
-  return p ? bodyDiff(p.current, p.body) : null;
+  return p ? { id: p.id, canAccept, ...bodyDiff(p.current, p.body) } : null;
 }
 
 /**
@@ -53,7 +56,7 @@ async function rewriteDiff(pool: pg.Pool, id: string) {
  */
 export async function itemDetail(
   pool: pg.Pool, id: string, canOperate: boolean, now: Date, readBlob?: (path: string) => Promise<string | null>,
-  viewer: { owner: boolean; productOwner: boolean } = { owner: false, productOwner: false },
+  viewer: { owner: boolean; productOwner: boolean; acceptsRewrites?: boolean } = { owner: false, productOwner: false },
 ) {
   const item = (await pool.query("select id, external_id, title, state, held from item where id = $1", [id])).rows[0];
   if (!item) return null;
@@ -108,8 +111,8 @@ export async function itemDetail(
     canDecideFeatureChange: viewer.productOwner,
     featureChangeDecision: await featureChangeDecision(pool, id),
     // PBI 439: the rewrite proposed for a NotReady item's body, the current body beside it, each word that changes
-    // marked, or null. The API can't edit the issue, so the SPA shows it and the owner accepts it on the dashboard.
-    rewrite: item.state === "NotReady" ? await rewriteDiff(pool, id) : null,
+    // marked, or null. Only the owner accepts it, and only where the API can edit the issue.
+    rewrite: item.state === "NotReady" ? await rewriteDiff(pool, id, viewer.owner && !!viewer.acceptsRewrites) : null,
     ...(await itemStanding(pool, id, item.state, canOperate)),
   };
 }

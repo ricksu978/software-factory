@@ -717,8 +717,15 @@ export function suiteOf(world: object): Suite {
   return s;
 }
 
+/**
+ * A scenario a later item renamed in its feature file, by "<pbi>: <name as a locked file names it>", to its name now.
+ * A feature that runs it by its old name, such as PBI 283's, adds it here.
+ */
+export const RENAMED: Record<string, string> = {};
+
 When("the owner runs PBI {int}'s scenario {string}", SUITE, async function (pbi: number, name: string) {
-  await runSuite(this, featureFiles(pbi), ["--name", `^${escape(name)}$`], false);
+  const now = RENAMED[`${pbi}: ${name}`] ?? name;
+  await runSuite(this, featureFiles(pbi), ["--name", `^${escape(now)}$`], false);
 });
 
 When("the owner runs every scenario of PBI {int} and PBI {int} not tagged @local", SUITE, async function (a: number, b: number) {

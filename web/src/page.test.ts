@@ -150,7 +150,7 @@ test("Floor links to the Configuration page (PBI 175)", async () => {
   assert.match(renderToString(createElement(Floor, { data, zone: "UTC", now: new Date() })), /<a [^>]*href="\/configuration"[^>]*>Configuration<\/a>/);
 });
 
-test("Run detail shows a proposed rewrite beside the current body, the changed words marked, and sends the owner to the dashboard (PBI 439)", async () => {
+test("Run detail shows a proposed rewrite beside the current body, the changed words marked, and only an owner who may accept it gets its Accept rewrite button (PBI 439)", async () => {
   const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
   const { createElement } = await import("react");
   const at = new Date("2026-11-20T12:00:00Z");
@@ -167,7 +167,8 @@ test("Run detail shows a proposed rewrite beside the current body, the changed w
   assert.match(html, /Proposed rewrite/);
   assert.match(html, /data-side="current">.*Make.*<mark>checkout<\/mark>/);
   assert.match(html, /data-side="proposed">.*<mark>the<\/mark>.*<mark>checkout<\/mark>/);
-  assert.match(html, /accepts it on the item&#x27;s page on today&#x27;s dashboard/);
-  assert.doesNotMatch(html, /Accept rewrite/);
+  assert.doesNotMatch(html, /Accept rewrite/, "a caller who can't accept it gets no button");
+  const owner = renderToString(createElement(RunDetail, { data: { ...data, rewrite: { ...data.rewrite, id: "rw-1", canAccept: true } }, zone: "UTC", now: at }));
+  assert.match(owner, /<form aria-label="Rewrite acceptance"[^>]*>.*<input[^>]*name="rewrite"[^>]*value="rw-1".*<button[^>]*>Accept rewrite<\/button>/);
   assert.doesNotMatch(renderToString(createElement(RunDetail, { data: { ...data, rewrite: null }, zone: "UTC", now: at })), /Proposed rewrite/);
 });
