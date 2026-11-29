@@ -597,12 +597,24 @@ Given("the factory's floor holds a Queued item {string} blocked by {string} and 
   addQueued(c, named(c, label), { waitsOn: [a, b].map((x) => x.replace(/^#/, "")) });
 });
 
-/** A Split parent's children, for Run detail's "Split into". */
-function children(c: Ctx, queued: string, done: string, missing: string) {
-  return [[queued, "Queued"], [done, "Done"], [missing, null]].map(([label, state]) => {
-    const n = named(c, label!);
+/** A Split parent's children, for Run detail's "Split into", each with its state, or null for one the factory doesn't hold. */
+function childrenOf(c: Ctx, kids: [string, string | null][]) {
+  return kids.map(([label, state]) => {
+    const n = named(c, label);
     return { externalId: n.external_id, title: n.title, url: issueUrl(n.external_id), state };
   });
+}
+
+function children(c: Ctx, queued: string, done: string, missing: string) {
+  return childrenOf(c, [[queued, "Queued"], [done, "Done"], [missing, null]]);
+}
+
+/** Item `label`, Split into `kids` (PBI 336), and the item the steps after this one mean by "it". */
+export function splitParent(world: object, label: string, kids: [string, string | null][]): void {
+  const c = ctx(world);
+  const d = itemOf(c, label, "Split");
+  apply(d, "Split");
+  d.splitInto = childrenOf(c, kids);
 }
 
 Given("it holds a Queued item {string}, part of the split parent {string}", function (label: string, parent: string) {
@@ -1437,7 +1449,7 @@ Then("Floor shows {string} as plain text, not a link", function (ref: string) {
   assert.deepEqual(links(root).filter((l) => l.text.includes(ref)), [], `Floor links "${ref}"`);
 });
 
-function splitIn(scope: El, kids: string[][]): void {
+export function splitIn(scope: El, kids: string[][]): void {
   const items = all(scope).filter((e) => e.tag === "li");
   const rows = kids.map(([name, state]) => {
     const row = items.find((e) => text(e).includes(name) && !all(e).some((x) => x.tag === "li" && text(x).includes(name)));
@@ -1604,7 +1616,7 @@ Then("every input and textarea on Floor has a label whose for matches its id, an
 
 // ---- Then: Run detail ----
 
-function itemRoot(world: object): El {
+export function itemRoot(world: object): El {
   return opened(ctx(world), "item");
 }
 
