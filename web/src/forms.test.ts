@@ -84,6 +84,19 @@ test("an item's buttons fit its controls", () => {
   assert.deepEqual(buttonsFor({ ...c, stoppable: true }), ["Hold", "Stop the run"]);
   assert.deepEqual(buttonsFor({ ...c, held: true, requeueable: true }), ["Release the hold", "Re-queue"]);
   assert.deepEqual(buttonsFor({ ...c, startable: true, movable: true }), ["Hold", "Start now", "Move up", "Move down"]);
+  // PBI 358: Unlock scenarios shows only for an item whose open run has a lock.
+  assert.deepEqual(buttonsFor({ ...c, unlockable: true }), ["Hold", "Unlock scenarios"]);
+  assert.deepEqual(buttonsFor({ ...c, unlockable: false }), ["Hold"]);
+});
+
+test("Unlock scenarios sends unlock_scenarios with the reason", async () => {
+  const sent: { path: string; body: unknown }[] = [];
+  const call: Call = async (path, init) => {
+    if (init?.method === "POST") sent.push({ path, body: JSON.parse(String(init.body)) });
+    return new Response(init?.method === "POST" ? '{"ok":true}' : JSON.stringify(item), { status: init?.method === "POST" ? 201 : 200 });
+  };
+  await submitItemControls(call, item, "Unlock scenarios", "the refund rule changed");
+  assert.deepEqual(sent.map((s) => s.body), [{ kind: "unlock_scenarios", itemId: item.item.id, reason: "the refund rule changed" }]);
 });
 
 test("an override the factory accepts whose re-read fails says it was accepted, not that it wasn't sent", async () => {

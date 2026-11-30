@@ -17,7 +17,7 @@ export const FLOOR_KINDS: Record<string, string> = { Pause: "pause", Drain: "dra
 
 /** Run detail's override buttons and the item kind each sends. */
 export const ITEM_KINDS: Record<string, string> = {
-  Hold: "hold", "Release the hold": "unhold", "Stop the run": "stop_run", "Re-queue": "requeue", "Start now": "start_now", "Move up": "move_up", "Move down": "move_down",
+  Hold: "hold", "Release the hold": "unhold", "Stop the run": "stop_run", "Re-queue": "requeue", "Start now": "start_now", "Move up": "move_up", "Move down": "move_down", "Unlock scenarios": "unlock_scenarios",
 };
 
 const DECISIONS: Record<string, DecisionSent["kind"]> = { "Approve the scenarios": "approve", "Ask for changes": "changes" };
@@ -31,6 +31,7 @@ export function buttonsFor(c: NonNullable<ItemData["controls"]>): string[] {
     ...(c.requeueable ? ["Re-queue"] : []),
     ...(c.startable ? ["Start now"] : []),
     ...(c.movable ? ["Move up", "Move down"] : []),
+    ...(c.unlockable ? ["Unlock scenarios"] : []),
   ];
 }
 

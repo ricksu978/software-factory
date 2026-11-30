@@ -5339,6 +5339,27 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
     so no tick has to apply them (PBI 265).
+  - `unlockScenarios(c, { itemId, userId, reason, at })` in `src/control/unlock.ts` applies an `unlock_scenarios` override as the API takes it,
+    in one transaction (PBI 358).
+    It needs the item's open run to have a `features_lock_sha`,
+    and the item to be Queued,
+    InProgress,
+    SignOff,
+    NeedsInput,
+    InReview or FeatureChangeRequest.
+    Otherwise it writes nothing,
+    and `/overrides` answers 409.
+    It logs the override at the API's time,
+    clears the run's `features_lock_sha`,
+    `signed_off_by` and `signed_off_at`,
+    and sets `next_stage` to `specify`.
+    It stops a started attempt,
+    closes an open question with a `closed_note` saying the scenarios were unlocked,
+    and moves the item to Queued through `overrideItem`,
+    whose override event names the kind in its payload.
+    The run keeps its branch and its PR.
+    The override stays active until the item's end,
+    so Floor and Run detail show the item's override badge.
   - `moveInQueue(c, itemId, "up" | "down", { reason, createdBy })` in `src/store/items.ts` logs a `move_up` or `move_down` override whose `value` is the item's new queue key:
     `{ offset, tie }` when the item has a `backlog_rank`,
     the rank kept as an offset from it so a board reorder that shifts the item and its neighbours alike carries the move with it,
@@ -7904,6 +7925,16 @@ from spec §6 rows 1 to 7:
     to anyone who opens it.
     When the board's order ended the item's latest `move_up` or `move_down`,
     Run detail says that move was ended by a change to the board's order (PBI 311).
+  - **Unlock scenarios (PBI 358).**
+    Run detail's Controls show Unlock scenarios when `controls.unlockable` is true,
+    which `GET /v1/items/{id}` sets while the item's open run has a lock.
+    It posts an `unlock_scenarios` override,
+    which needs a reason.
+    While the item has an active unlock,
+    Run detail shows an `override` badge,
+    with who set it,
+    when and the reason,
+    to anyone who opens it.
   - **Priority and final stage (PBI 320).**
     Run detail says `Priority N.`,
     or `Priority N, from #E, which depends on it.` with the item's own priority beside it.

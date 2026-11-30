@@ -3,6 +3,7 @@
 // change request with the Product Owner's decision on it (PBI 365, PBI 366) and the item's rule changes with the
 // owner's approval (PBI 395), as today's Run detail in src/http/views.ts shows them.
 import { useEffect, type ReactNode } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -294,6 +295,12 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
       {d.claim && <p>{claimLines(d.claim)}</p>}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
+      {/* PBI 358: an active unlock, badged as Floor badges an item with an active override. */}
+      {d.unlocked && (
+        <p>
+          <Badge variant="secondary">override</Badge> Unlock scenarios{d.unlocked.by ? `, by ${d.unlocked.by}` : ""}, at <Time at={d.unlocked.at} zone={zone} />: {d.unlocked.reason}. It sent the scenarios back to Specify and the Product Owner's sign-off.
+        </p>
+      )}
       {d.moveEnded && (
         <p>
           {d.moveEnded.control} ended by a change to the board's order, at <Time at={d.moveEnded.at} zone={zone} />: the board now puts the item and the item it passed the other way round from when it was moved, so it follows the board again.

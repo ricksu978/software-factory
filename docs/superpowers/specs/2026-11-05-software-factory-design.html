@@ -5945,6 +5945,26 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       which sends the item back to Specify and then to the Product Owner again.
 
+      Run detail's Controls offer Unlock scenarios only while the item's open run has a lock,
+
+      and it needs a reason.
+
+      The unlock clears the run's lock and its sign-off,
+
+      sets the run's next stage to Specify,
+
+      and moves the item to Queued on the same run,
+
+      with its branch and its PR.
+
+      An open question on the item closes,
+
+      with a note saying the scenarios were unlocked.
+
+      Specify rewrites the scenarios from the branch as it stands,
+
+      and Red and every later stage wait for a new <code>/approve</code>.
+
       Only the Product Owner signs off scenarios,
 
       overrides included.</td></tr>
