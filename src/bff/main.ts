@@ -56,7 +56,12 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   let stopping: Promise<void> | undefined;
   return {
     stop() {
-      stopping ??= new Promise<void>((resolve) => server.close(() => resolve())).then(() => pool.end());
+      // close() only calls back once every connection has ended, and the Floor holds an event stream open for up to
+      // five minutes, so drop the open connections rather than wait for them.
+      stopping ??= new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        if ("closeAllConnections" in server) server.closeAllConnections();
+      }).then(() => pool.end());
       return stopping;
     },
   };
