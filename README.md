@@ -34,7 +34,7 @@ A test run, with `FACTORY_FLOAT_PORTS=1` as the BDD suites start the AppHost, pu
 
 `aspire run` also rebuilds the `factory-cell:local` image that cells run, as a resource named `cell-image` in the Aspire dashboard, so the egress proxy has an image to start from. It builds from your checkout as it is once the pull is done, with the checkout's `cell/Dockerfile`, and the worker starts only once that build has finished. A build that fails shows `cell-image` as failed, with Docker's error in its console, and the worker never starts. When your working tree is clean, the image records HEAD's commit in its `org.opencontainers.image.revision` label. With uncommitted edits it gets no label, and Floor says the image's commit is not known until the worker builds it from `main`.
 
-Once running, the worker builds `factory-cell:local` again from `main`'s fetched commit and checks `main` on each poll. A merged change to cell-side files only (`sop/`, `policy/`, `cell/`, `src/cell/`, except `sop/default.yml` and `src/cell/sop-move.ts`, which the control plane and the worker load too) is rebuilt into the image without a restart, and the next cell runs it. A change to anything the control plane or the worker runs is not, and Floor says a restart is needed. The build never reads your checkout's working tree or local commits.
+Once running, the worker builds `factory-cell:local` again from `main`'s fetched commit and checks `main` on each poll. A merged change to cell-side files only (`sop/`, `policy/`, `cell/`, `src/cell/`, except `sop/default.yml` and `src/cell/sop-move.ts`, which the services and the worker load too) is rebuilt into the image without a restart, and the next cell runs it. A change to anything the services or the worker run is not, and Floor says a restart is needed. The build never reads your checkout's working tree or local commits.
 
 Run the same command each time you start the factory. Ctrl+C stops it. Postgres and Azurite keep their data in Aspire's volumes, so nothing is lost between runs.
 
@@ -59,7 +59,7 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 
 Open the factory dashboard at http://localhost:7400. The dashboard sends you to Keycloak to sign in, at the local `factory` realm that `aspire run` starts on port 7430. Sign in as the realm's test owner, `owner`. Its password is in [`aspire-apphost/keycloak/factory-realm.json`](aspire-apphost/keycloak/factory-realm.json), under the user's credentials. Keycloak sends you back to the dashboard signed in.
 
-Until the cut-over (#281) moves the dashboard onto port 7400, it answers on http://localhost:7403, and port 7400 still serves the old dashboard.
+The BFF serves the dashboard on port 7400 and takes GitHub's webhook there too. You always sign in with Keycloak, and no console shows anything to open.
 
 Floor shows what the factory is doing, with Pause, Drain, Resume and the kill switch. Run detail shows one run, with Hold, Stop the run and Re-queue.
 

@@ -1,7 +1,7 @@
 // PBI 430: Floor's two lists, "Waiting on you" and "Production Line", in place of its eight sections. routes.ts's
 // floor() reads the rows from the database. twoLists puts them in order and makes sure no item shows twice. Today's
 // Floor, the SPA's Floor and GET /v1/floor all show what it returns.
-import type { CiFailure, Issue, OpenPr } from "./views.ts";
+import type { CiFailure, Issue, OpenPr } from "../api/shapes.ts";
 
 /** "Production Line" holds up to this many rows, the InProgress items included. */
 export const PRODUCTION_LINE_ROWS = 10;

@@ -1,10 +1,10 @@
 @pbi-205
 Feature: The AppHost pulls main and starts Docker Desktop before any resource starts
   Today only `npm run factory` pulls the latest `main` and starts Docker Desktop, in `scripts/factory.ps1`.
-  A plain `aspire run` does neither. It can start control, the worker and migrate on stale code, and with
+  A plain `aspire run` does neither. It can start the API, the worker and migrate on stale code, and with
   Docker Desktop stopped its containers never come up. With this item the AppHost does both itself,
   before any resource starts, however it was launched.
-  On `main` a start runs a fast-forward-only pull, so control, the worker and migrate run the code it pulled.
+  On `main` a start runs a fast-forward-only pull, so the API, the worker and migrate run the code it pulled.
   A pull that fails stops the start, shows git's own message, and starts no resource. On any other branch a
   start warns that it runs the checkout as it is, and pulls nothing.
   When Docker doesn't answer, the start launches Docker Desktop and waits up to 3 minutes for it. When Docker
@@ -15,7 +15,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
   and CI both run them. The scenarios tagged @local need Docker Desktop, the Aspire CLI and the owner's
   secrets, so the owner runs them and the PR records the run.
 
-  Rule: On main, a start fast-forwards before control, the worker or migrate starts
+  Rule: On main, a start fast-forwards before the API, the worker or migrate starts
 
     @ac-1
     Scenario: A start on main pulls main's new commit, and the resources run it
@@ -24,7 +24,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       When the AppHost starts
       Then the checkout is at commit "bbb222"
       And migrate started on commit "bbb222"
-      And control started on commit "bbb222"
+      And the API started on commit "bbb222"
       And the worker started on commit "bbb222"
 
     @ac-1
@@ -33,7 +33,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       And the remote's "main" is at commit "bbb222", which fast-forwards from "aaa111"
       When the AppHost starts
       Then the pull of "main" finished before migrate started
-      And the pull of "main" finished before control started
+      And the pull of "main" finished before the API started
       And the pull of "main" finished before the worker started
 
     @ac-1
@@ -43,7 +43,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       When the AppHost starts
       Then the start ran a fast-forward-only pull of "main" before any resource started
       And the checkout is at commit "aaa111"
-      And control, the worker and migrate all started
+      And the API, the worker and migrate all started
 
     @ac-1
     Scenario: A start on main never merges a main that has diverged
@@ -79,7 +79,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       Given the owner's checkout is on branch "main", one merged commit behind the remote's "main"
       When the owner starts "aspire run"
       Then the checkout is at the remote's "main" commit before any resource shows as starting in the Aspire dashboard
-      And control, the worker and migrate run that commit
+      And the API, the worker and migrate run that commit
 
   Rule: On any other branch, a start warns and pulls nothing
 
@@ -91,7 +91,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       Then the start shows a warning that it is on branch "my-work", not "main", so it runs as it is
       And the start ran no pull
       And the checkout is still on branch "my-work" at commit "fff999"
-      And control, the worker and migrate all started on commit "fff999"
+      And the API, the worker and migrate all started on commit "fff999"
 
     @ac-2
     Scenario: A start on another branch leaves the checkout's uncommitted edits alone
@@ -118,7 +118,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       When the AppHost starts
       Then the start checked that Docker answers before any resource started
       And the start did not launch Docker Desktop
-      And control, the worker and migrate all started
+      And the API, the worker and migrate all started
 
     @ac-3
     Scenario: A start with Docker Desktop stopped launches it, and the resources start once Docker answers
@@ -129,7 +129,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       Then the start shows that it is starting Docker Desktop
       And the start launched Docker Desktop once
       And no resource started before Docker answered
-      And control, the worker and migrate all started
+      And the API, the worker and migrate all started
 
     @ac-3
     Scenario: Docker Desktop that answers just inside 3 minutes is waited for
@@ -138,7 +138,7 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       And Docker will answer 2 minutes 50 seconds after Docker Desktop is launched
       When the AppHost starts
       Then the start did not stop
-      And control, the worker and migrate all started
+      And the API, the worker and migrate all started
 
     @ac-3
     Scenario: Docker Desktop that doesn't answer within 3 minutes stops the start
@@ -165,4 +165,4 @@ Feature: The AppHost pulls main and starts Docker Desktop before any resource st
       Given the owner has quit Docker Desktop
       When the owner starts "aspire run"
       Then Docker Desktop starts
-      And Postgres, Azurite, migrate, control and the worker all come up in the Aspire dashboard
+      And Postgres, Azurite, migrate, the API and the worker all come up in the Aspire dashboard

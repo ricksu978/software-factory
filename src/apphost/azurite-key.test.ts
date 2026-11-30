@@ -102,7 +102,7 @@ test("under aspire run, Azurite's key is 64 random bytes in base64, new at each 
 test("under aspire run, FACTORY_BLOB signs with Azurite's key on Azurite's own blob endpoint", () => {
   const rs = runAppHost(true);
   const key = azuriteKey(rs);
-  for (const name of ["control", "cell-api", "worker"]) {
+  for (const name of ["api", "cell-api", "worker"]) {
     assert.equal(
       env(rs, name).FACTORY_BLOB,
       `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=${key};BlobEndpoint=http://127.0.0.1:<port>/devstoreaccount1;`,
@@ -113,5 +113,5 @@ test("under aspire run, FACTORY_BLOB signs with Azurite's key on Azurite's own b
 test("aspire publish keeps Aspire's blobs connection, so no run-mode key is published", () => {
   const rs = runAppHost(false);
   assert.equal(storage(rs).env.AZURITE_ACCOUNTS, undefined);
-  for (const name of ["control", "cell-api", "worker"]) assert.equal(env(rs, name).FACTORY_BLOB, "<blobs>");
+  for (const name of ["api", "cell-api", "worker"]) assert.equal(env(rs, name).FACTORY_BLOB, "<blobs>");
 });

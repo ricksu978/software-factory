@@ -15,7 +15,7 @@ import { stageAfter } from "../config/sop.ts";
 import { blobUploadUrl, cellApi } from "../control/cell-api.ts";
 import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
-import { githubSources, missing, sop, type Source } from "../main.ts";
+import { githubSources, missing, sop, type Source } from "../sources.ts";
 import { createPool } from "../store/db.ts";
 
 /** The cell API's port when PORT doesn't set one (design §10). */

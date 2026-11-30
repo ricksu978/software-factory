@@ -32,6 +32,7 @@ import { freePort } from "../../src/bdd/ports.ts";
 import { startOnPort } from "../../src/bdd/start-on-port.ts";
 import { startProvider, type Provider } from "../fixtures/pbi-288-provider.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
+import { bffAnswersOn, inPbi281 } from "./pbi-281.steps.ts";
 
 const repo = process.cwd();
 const BFF_MAIN = join(repo, "src", "bff", "main.ts");
@@ -471,6 +472,7 @@ Given("the BFF has been stopped and started again", long, async function () {
 });
 
 Then("the BFF answers on port {int}", long, async function (port: number) {
+  if (inPbi281(this)) return bffAnswersOn(this, port);
   const c = ctx(this);
   const b = c.bff;
   assert.ok(b, "the BFF was never started");

@@ -3,13 +3,16 @@
 //     cached for good. Everything else is checked again on each load.
 //   - A path whose last segment has a file extension but names no built file gets 404, so a missing script or stylesheet
 //     never comes back as the SPA's page.
-//   - Any other path gets the SPA's page, index.html, so a deep link such as /runs/482 opens the SPA, which routes it.
+//   - A path the SPA has a page for (web/src/routes.ts) gets the SPA's page, index.html, so a deep link such as /runs/482
+//     opens the SPA, which routes it. Any other path gets 404, so an address the factory no longer serves, such as today's
+//     dashboard's sign-in link since the cut-over (redesign step 9a), never comes back as a page.
 //   - /auth and /bff, and anything under them, belong to the BFF. A path there that no BFF route answered gets 404.
 // Only the built files are reachable: a path is decoded once, and one with a ".." segment, a backslash or a NUL, or one
 // that resolves outside the build, gets 404.
 import type { Context } from "hono";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
+import { routeOf } from "../../web/src/routes.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -59,7 +62,7 @@ export function serveSpa(dist: string) {
       const immutable = segments[0] === "assets";
       return send(c, file, immutable ? "public, max-age=31536000, immutable" : "no-cache");
     }
-    if (extname(segments.at(-1) ?? "")) return notFound(c);
+    if (extname(segments.at(-1) ?? "") || routeOf(path).page === "none") return notFound(c);
     if (!(await isFile(page))) return c.text("The SPA isn't built yet: run npm run build.", 503);
     return send(c, page, "no-cache");
   };

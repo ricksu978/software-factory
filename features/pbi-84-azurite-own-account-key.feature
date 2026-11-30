@@ -22,15 +22,15 @@ Feature: Azurite runs on its own account key, so a cell can't forge a SAS
       And that account key is not empty
 
     @ac-1
-    Scenario: The control plane's FACTORY_BLOB carries the key Azurite is given
+    Scenario: The API's FACTORY_BLOB carries the key Azurite is given
       When the AppHost's wiring for "aspire run" is read without starting it
-      Then the control resource's "FACTORY_BLOB" carries the same account key as the Azurite container
-      And the account key in the control resource's "FACTORY_BLOB" is not the published development key
+      Then the API resource's "FACTORY_BLOB" carries the same account key as the Azurite container
+      And the account key in the API resource's "FACTORY_BLOB" is not the published development key
 
     @ac-1
-    Scenario: The cell API and the worker get the same key as Azurite and control
+    Scenario: The cell API and the worker get the same key as Azurite and the API
       When the AppHost's wiring for "aspire run" is read without starting it
-      Then the "FACTORY_BLOB" of the control, cell API and worker resources all carry the Azurite container's account key
+      Then the "FACTORY_BLOB" of the API, cell API and worker resources all carry the Azurite container's account key
       And none of them carries the published development key
 
     @ac-1
@@ -38,7 +38,7 @@ Feature: Azurite runs on its own account key, so a cell can't forge a SAS
       Given ports float, as they do for a test run
       When the AppHost's wiring for "aspire run" is read without starting it
       Then the Azurite container is given an account key that is not the published development key
-      And the control resource's "FACTORY_BLOB" carries the same account key as the Azurite container
+      And the API resource's "FACTORY_BLOB" carries the same account key as the Azurite container
 
   Rule: A SAS a cell signs with the published key is refused
 

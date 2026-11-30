@@ -7,7 +7,7 @@
 // - Docker is a fake that answers, or doesn't, by the fake clock: once Docker Desktop is launched it answers after the
 //   delay the scenario names, or never.
 // - The clock is fake: sleep() moves it on at once.
-// - The resources are fakes: starting them records, for migrate, control and the worker, the checkout's HEAD.
+// - The resources are fakes: starting them records, for migrate, the API and the worker, the checkout's HEAD.
 // PBI 206's scenarios share these fakes, and pbi-206.steps.ts reads them through appHostCtx(). For PBI 206 the fake
 // Aspire starts the resources the start hands it as Aspire does: each starts once everything it waits for has
 // finished, several at once, and one whose wait failed never starts. A fake Docker records each build, and takes the
@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 import { StartStopped, startAppHost, type AppHostResource, type GitResult, type StartDeps } from "../../src/apphost/start.ts";
 import type { DockerBuild } from "../../src/apphost/cell-image.ts";
 
-const RESOURCES = ["migrate", "control", "worker"] as const;
+const RESOURCES = ["migrate", "api", "worker"] as const;
 type Resource = (typeof RESOURCES)[number];
 const DESKTOP = "C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe";
 
@@ -418,7 +418,7 @@ const pulls = (c: Ctx) => c.events.filter((e): e is Extract<Event, { kind: "git"
 const firstStart = (c: Ctx) => c.events.findIndex((e) => e.kind === "start");
 /** Everything the start showed: its lines, its warnings and the message it stopped with. */
 const shown = (c: Ctx) => [...c.said, ...c.warned, ...(c.stopped ? [c.stopped.message] : [])].join("\n");
-const resource = (name: string): Resource => (name === "the worker" ? "worker" : (name as Resource));
+const resource = (name: string): Resource => (name === "the worker" ? "worker" : name === "the API" ? "api" : (name as Resource));
 
 Then("the checkout is at commit {string}", function (name: string) {
   const c = ctx(this);
@@ -436,14 +436,14 @@ Then("the checkout is still on branch {string} at commit {string}", function (br
   assert.equal(head(c), sha(c, name), `the checkout moved off ${name}`);
 });
 
-Then(/^(migrate|control|the worker) started on commit "([^"]*)"$/, function (name: string, commitName: string) {
+Then(/^(migrate|the API|the worker) started on commit "([^"]*)"$/, function (name: string, commitName: string) {
   const c = ctx(this);
   const s = starts(c).find((e) => e.resource === resource(name));
   assert.ok(s, `${name} didn't start`);
   assert.equal(s.commit, sha(c, commitName), `${name} started on another commit than ${commitName}`);
 });
 
-Then(/^the pull of "([^"]*)" finished before (migrate|control|the worker) started$/, function (branch: string, name: string) {
+Then(/^the pull of "([^"]*)" finished before (migrate|the API|the worker) started$/, function (branch: string, name: string) {
   const c = ctx(this);
   const pull = c.events.findIndex((e) => e.kind === "git" && e.args[0] === "pull");
   assert.ok(pull >= 0, `the start ran no pull of ${branch}`);
@@ -465,13 +465,13 @@ Then("the start ran a fast-forward-only pull of {string} before any resource sta
   assert.ok(first < 0 || i < first, "a resource started before the pull finished");
 });
 
-Then("control, the worker and migrate all started", function () {
+Then("the API, the worker and migrate all started", function () {
   const c = ctx(this);
   const started = starts(c).map((e) => e.resource);
   for (const r of RESOURCES) assert.ok(started.includes(r), `${r} didn't start`);
 });
 
-Then("control, the worker and migrate all started on commit {string}", function (name: string) {
+Then("the API, the worker and migrate all started on commit {string}", function (name: string) {
   const c = ctx(this);
   for (const r of RESOURCES) {
     const s = starts(c).find((e) => e.resource === r);
@@ -656,13 +656,13 @@ Then("the checkout is at the remote's {string} commit before any resource shows 
   assert.equal(l.headAtFirstResource, l.remote, `the checkout wasn't at origin/${main} when the first resource showed`);
 });
 
-Then("control, the worker and migrate run that commit", local, async function () {
+Then("the API, the worker and migrate run that commit", local, async function () {
   const l = lctx(this);
   const up = await until(() => {
     const r = resources();
-    return r.get("migrate") === "Finished" && r.get("control") === "Running" && r.get("worker") === "Running";
+    return r.get("migrate") === "Finished" && r.get("api") === "Running" && r.get("worker") === "Running";
   }, 300_000);
-  assert.ok(up, `control, the worker and migrate didn't all come up: ${JSON.stringify([...resources()])}`);
+  assert.ok(up, `the API, the worker and migrate didn't all come up: ${JSON.stringify([...resources()])}`);
   assert.equal((sh("git rev-parse HEAD").stdout ?? "").trim(), l.remote, "the checkout moved off the pulled commit");
 });
 
@@ -672,11 +672,11 @@ Then("Docker Desktop starts", local, async function () {
   assert.ok(await until(() => sh("docker version").status === 0, 240_000), "Docker didn't come up");
 });
 
-Then("Postgres, Azurite, migrate, control and the worker all come up in the Aspire dashboard", local, async function () {
+Then("Postgres, Azurite, migrate, the API and the worker all come up in the Aspire dashboard", local, async function () {
   const up = await until(() => {
     const r = resources();
     const running = (re: RegExp) => [...r].some(([n, s]) => re.test(n) && s === "Running");
-    return running(/^pg(-|$)/) && running(/^storage(-|$)/) && r.get("migrate") === "Finished" && running(/^control(-|$)/) && running(/^worker(-|$)/);
+    return running(/^pg(-|$)/) && running(/^storage(-|$)/) && r.get("migrate") === "Finished" && running(/^api(-|$)/) && running(/^worker(-|$)/);
   }, 420_000);
   assert.ok(up, `not everything came up: ${JSON.stringify([...resources()])}`);
 });

@@ -1,8 +1,8 @@
 // The BFF's settings (redesign step 7a, 2026-11-07 design §04 and §10), read from the environment once at start.
 import { readSessionKey } from "./session.ts";
 
-/** The BFF's port when PORT doesn't set one, until the cut-over moves it to 7400 (design §10). */
-export const BFF_PORT = 7403;
+/** The BFF's port when PORT doesn't set one: 7400, the factory's address since the cut-over (design §10). */
+export const BFF_PORT = 7400;
 
 export type BffSettings = {
   port: number;

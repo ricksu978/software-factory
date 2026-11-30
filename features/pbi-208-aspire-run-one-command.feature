@@ -34,7 +34,7 @@ Feature: aspire run is the one command that starts the factory
       And the remote's "main" is at commit "bbb222", which fast-forwards from "aaa111"
       When the AppHost starts
       Then the start ran a fast-forward-only pull of "main" before any resource started
-      And control, the worker and migrate all started on commit "bbb222"
+      And the API, the worker and migrate all started on commit "bbb222"
 
     @ac-1 @regression
     Scenario Outline: A start that isn't a test run pulls main, with FACTORY_FLOAT_PORTS <setting>
@@ -64,7 +64,7 @@ Feature: aspire run is the one command that starts the factory
       When the AppHost starts
       Then the start shows a warning that it is on branch "my-work", not "main", so it runs as it is
       And the start ran no pull
-      And control, the worker and migrate all started on commit "fff999"
+      And the API, the worker and migrate all started on commit "fff999"
 
     @ac-1 @regression
     Scenario: With Docker Desktop stopped, the start launches it and waits for Docker before any resource starts
@@ -74,7 +74,7 @@ Feature: aspire run is the one command that starts the factory
       When the AppHost starts
       Then the start launched Docker Desktop once
       And no resource started before Docker answered
-      And control, the worker and migrate all started
+      And the API, the worker and migrate all started
 
     @ac-1 @regression
     Scenario: Docker that hasn't answered within 3 minutes stops the start
@@ -102,7 +102,7 @@ Feature: aspire run is the one command that starts the factory
       When the owner runs "aspire run" from the repo root
       Then the checkout is at the remote's "main" commit before any resource shows as starting in the Aspire dashboard
       And Docker Desktop starts
-      And Postgres, Azurite, migrate, control and the worker all come up in the Aspire dashboard
+      And Postgres, Azurite, migrate, the API and the worker all come up in the Aspire dashboard
 
   Rule: A test run never pulls and never waits on a prompt
 
@@ -113,7 +113,7 @@ Feature: aspire run is the one command that starts the factory
       When a test run of the AppHost starts, with FACTORY_FLOAT_PORTS set to "1"
       Then the start ran no pull
       And the checkout is still on branch "main" at commit "aaa111"
-      And control, the worker and migrate all started on commit "aaa111"
+      And the API, the worker and migrate all started on commit "aaa111"
 
     @ac-2
     Scenario: A test run on main whose remote would ask for credentials never asks, and starts
@@ -122,7 +122,7 @@ Feature: aspire run is the one command that starts the factory
       When a test run of the AppHost starts, with FACTORY_FLOAT_PORTS set to "1"
       Then the start never asked for an answer
       And the start ran no pull
-      And control, the worker and migrate all started on commit "aaa111"
+      And the API, the worker and migrate all started on commit "aaa111"
 
     @ac-2
     Scenario: A test run on main with local edits leaves them alone
@@ -138,7 +138,7 @@ Feature: aspire run is the one command that starts the factory
     Scenario: On the owner's machine, the PBI 6 suite's start leaves a main checkout where it was
       Given the owner's worktree is on branch "main", one merged commit behind the remote's "main"
       When the PBI 6 suite starts the AppHost as a test run, with no one at the console
-      Then the control resource answers without anyone having answered a prompt
+      Then the API resource answers without anyone having answered a prompt
       And the worktree is still at the commit it was on before the suite started
 
   Rule: npm run factory is gone, or it runs aspire run and nothing else

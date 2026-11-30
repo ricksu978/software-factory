@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { ActivityRow } from "../http/views.ts";
+import type { ActivityRow } from "./shapes.ts";
 import { activityLog } from "./activity.ts";
 
 const at = new Date("2026-11-19T09:00:00Z");

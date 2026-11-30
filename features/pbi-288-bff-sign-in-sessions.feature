@@ -1,8 +1,8 @@
 @pbi-288
 Feature: The BFF signs people in and keeps sessions in Postgres
   Step 7a of the control plane redesign (2026-11-07 design, §04, §08 and §12) starts the BFF, the one
-  service the browser talks to. It runs from src/bff/main.ts on Hono, on port 7403 until the cut-over moves
-  it to 7400. It is the only sign-in client: it signs people in at the configured issuer with the
+  service the browser talks to. It runs from src/bff/main.ts on Hono, on port 7400 since the cut-over
+  (step 9a, PBI 281) moved it there from 7403. It is the only sign-in client: it signs people in at the configured issuer with the
   authorization code flow and PKCE, and the browser never sees a token. After sign-in the browser holds only
   a session cookie. The session itself lives in Postgres, so restarting the BFF signs nobody out. The BFF
   refuses a sign-in whose access token isn't a JWT, because the API can only check JWTs. It works in
@@ -18,13 +18,13 @@ Feature: The BFF signs people in and keeps sessions in Postgres
     Given a test sign-in provider is running with the user "alice"
     And the BFF is running against that provider as its issuer
 
-  Rule: The BFF answers on port 7403
+  Rule: The BFF answers on port 7400
 
     @ac-1 @db @serial
-    Scenario: The BFF listens on 7403 when no port is given
+    Scenario: The BFF listens on 7400 when no port is given
       Given the BFF is stopped
       When the BFF starts with no port set
-      Then the BFF answers on port 7403
+      Then the BFF answers on port 7400
 
   Rule: The BFF signs people in at the configured issuer with the authorization code flow and PKCE
 
@@ -87,12 +87,12 @@ Feature: The BFF signs people in and keeps sessions in Postgres
       And the browser holds no session cookie
 
     @ac-1 @local @serial
-    Scenario: The test owner signs in through Keycloak on 7430 and the BFF on 7403
+    Scenario: The test owner signs in through Keycloak on 7430 and the BFF on 7400
       Given "aspire run" is up
-      When a browser opens "http://localhost:7403/auth/login"
+      When a browser opens "http://localhost:7400/auth/login"
       Then the browser lands on Keycloak's sign-in page for the realm on port 7430
       When the browser signs in there as the test owner
-      Then the browser comes back to "http://localhost:7403"
+      Then the browser comes back to "http://localhost:7400"
       And a session for the test owner from the realm's issuer on port 7430 exists
 
   Rule: After sign-in the browser holds only an HttpOnly, SameSite=Strict session cookie

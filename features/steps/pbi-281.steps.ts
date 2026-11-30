@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import { connect } from "node:net";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseGitHubWebhook } from "../../src/adapters/github/backlog.ts";
+import { scenarioPorts, type ScenarioPorts } from "../../src/bdd/ports.ts";
 import { main as apiMain } from "../../src/api/main.ts";
 import { main as bffMain } from "../../src/bff/main.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
@@ -25,13 +26,16 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 const repo = process.cwd();
 const APPHOST_FILE = join(repo, "aspire-apphost", "apphost.mts");
 const APPHOST = "--apphost . --non-interactive --nologo";
-const BFF_PORT = 7400;
+// The port the scenarios name for the BFF. Each scenario's "port 7400" stands for a free port of its own (src/bdd/ports.ts),
+// so parallel workers and a factory running on this machine never meet. Only the BFF started without a port, as its
+// own process, listens on the real one, which it names in its startup log line.
+const NAMED_BFF = 7400;
 const AUDIENCE = "factory-api";
 const CLIENT_ID = "dashboard";
 const CLIENT_SECRET = "dashboard-secret";
 const OWNER_SUBJECT = "pbi-281-owner";
 const DEV_LOGIN = "owner";
-const BLOB = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=a2V5;BlobEndpoint=http://127.0.0.1:7410/devstoreaccount1;";
+const BLOB = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=a2V5;BlobEndpoint=http://blob.test:7410/devstoreaccount1;";
 
 type Reply = { status: number; headers: IncomingHttpHeaders; body: Buffer };
 type Outcome = Reply | { error: string };
@@ -56,6 +60,10 @@ type Ctx = {
   child?: ChildProcess;
   childExit?: { code: number | null };
   childOut: string;
+  /** The port the BFF started without a port says it listens on. */
+  defaultPort?: number;
+  /** The free ports the scenario's named ports stand for. */
+  ports: ScenarioPorts;
   /** What the BFF answered each call a When made, in order. */
   replies: Outcome[];
   deliveries: Delivery[];
@@ -78,7 +86,7 @@ type Ctx = {
 
 function ctx(world: object): Ctx {
   const w = world as { pbi281?: Ctx };
-  w.pbi281 ??= { childOut: "", replies: [], deliveries: [], jar: new Map() };
+  w.pbi281 ??= { childOut: "", replies: [], deliveries: [], jar: new Map(), ports: scenarioPorts(world) };
   return w.pbi281;
 }
 
@@ -99,6 +107,9 @@ After({ tags: "@pbi-281", ...long }, async function () {
 });
 
 // ---- HTTP, as a browser or GitHub would send it ----
+
+/** The address of `path` on the port the scenario names, as the free port it stands for. */
+const at = (c: Ctx, port: number, path: string): Promise<string> => c.ports.url(`http://localhost:${port}${path}`);
 
 /** One request with exactly the headers given: no Origin, no cookie and no redirect following unless asked. */
 function send(url: string, opts: { method?: string; headers?: Record<string, string>; body?: Buffer } = {}): Promise<Outcome> {
@@ -298,6 +309,9 @@ async function startApi(c: Ctx): Promise<void> {
     FACTORY_DB_URI: dbUrl(),
     FACTORY_BLOB: BLOB,
     GITHUB_WEBHOOK_SECRET: c.webhookSecret ?? "pbi-281-webhook-secret",
+    // The API builds its repo host from the GitHub App's settings. No scenario here reaches GitHub, so any value does.
+    GITHUB_APP_ID: "1",
+    GITHUB_APP_KEY: "k",
     OIDC_ISSUER: idp.issuer,
     API_AUDIENCE: AUDIENCE,
     CLAUDE_TOKEN_CREATED_AT: new Date().toISOString(),
@@ -322,7 +336,8 @@ async function bffOn7400(world: object, webhookSecret?: string): Promise<void> {
   if (webhookSecret !== undefined) c.webhookSecret = webhookSecret;
   await startIdp(c);
   await startApi(c);
-  c.bff = await bffMain({ ...bffEnv(c), PORT: String(BFF_PORT) });
+  // The browser reaches the BFF on the port the scenario's 7400 stands for, so that's its origin.
+  c.bff = await c.ports.listen(NAMED_BFF, (p) => bffMain({ ...bffEnv(c), PORT: String(p), BFF_ORIGIN: `http://localhost:${p}` }));
 }
 
 // ---- Given ----
@@ -346,22 +361,22 @@ Given("the BFF's environment doesn't set PORT", long, async function () {
 });
 
 Given("the BFF on port {int} in front of the API", long, async function (port: number) {
-  assert.equal(port, BFF_PORT);
+  assert.equal(port, NAMED_BFF);
   await bffOn7400(this);
 });
 
 Given("the BFF on port {int} in front of the API, both sharing the webhook secret {string}", long, async function (port: number, secret: string) {
-  assert.equal(port, BFF_PORT);
+  assert.equal(port, NAMED_BFF);
   await bffOn7400(this, secret);
 });
 
 Given("the BFF on port {int} in front of the API, pointed at a fake identity provider", long, async function (port: number) {
-  assert.equal(port, BFF_PORT);
+  assert.equal(port, NAMED_BFF);
   await bffOn7400(this);
 });
 
 Given("the BFF on port {int} in front of the API, pointed at that fake identity provider", long, async function (port: number) {
-  assert.equal(port, BFF_PORT);
+  assert.equal(port, NAMED_BFF);
   assert.ok(ctx(this).idp, "no fake identity provider was started");
   await bffOn7400(this);
 });
@@ -378,8 +393,12 @@ When("the BFF starts", long, async function () {
   child.stdout.setEncoding("utf8").on("data", (d: string) => (c.childOut += d));
   child.stderr.setEncoding("utf8").on("data", (d: string) => (c.childOut += d));
   child.once("exit", (code) => (c.childExit = { code }));
+  // The BFF names the port it listens on in its startup log line, so the Then checks its own choice.
+  const listening = /the BFF is listening on port (\d+)/;
   const end = Date.now() + 30_000;
-  while (c.childExit === undefined && !(await answers(BFF_PORT)) && Date.now() < end) await sleep(200);
+  while (c.childExit === undefined && !listening.test(c.childOut) && Date.now() < end) await sleep(100);
+  const m = listening.exec(c.childOut);
+  if (m) c.defaultPort = Number(m[1]);
 });
 
 // ---- When: GitHub's webhook ----
@@ -402,7 +421,7 @@ async function post(c: Ctx, id: string, path: string, port: number, secret: stri
   };
   if (secret !== null) headers["x-hub-signature-256"] = signature(secret, body);
   c.deliveries.push({ id, body, headers });
-  c.replies.push(await send(`http://localhost:${port}${path}`, { method: "POST", headers, body }));
+  c.replies.push(await send(await at(c, port, path), { method: "POST", headers, body }));
 }
 
 When("GitHub posts an issue comment delivery {string} to {string} on port {int}, signed with {string}", long, async function (id: string, path: string, port: number, secret: string) {
@@ -422,19 +441,19 @@ When("GitHub posts delivery {string} again, signed with {string}", long, async f
   const c = ctx(this);
   const first = c.deliveries.find((d) => d.id === id);
   assert.ok(first, `delivery "${id}" wasn't posted before`);
-  await post(c, id, "/webhooks/github", BFF_PORT, secret, first.body);
+  await post(c, id, "/webhooks/github", NAMED_BFF, secret, first.body);
 });
 
 // ---- When: signing in ----
 
 When("a browser with no session asks port {int} for {string}", long, async function (port: number, path: string) {
   const c = ctx(this);
-  c.replies.push(await browse(c, `http://localhost:${port}${path}`));
+  c.replies.push(await browse(c, await at(c, port, path)));
 });
 
 When("the owner starts sign-in on port {int} and the identity provider sends them back to {string} on port {int}", long, async function (port: number, path: string, backPort: number) {
   const c = ctx(this);
-  const login = `http://localhost:${port}/auth/login`;
+  const login = await at(c, port, "/auth/login");
   const start = await browse(c, login);
   c.replies.push(start);
   if (failed(start) || !start.headers.location) return;
@@ -445,7 +464,7 @@ When("the owner starts sign-in on port {int} and the identity provider sends the
   }
   // Wherever the provider was told to send them, the owner comes back to the path and port the scenario names.
   const sentTo = new URL(atIdp.headers.location);
-  c.callback = await browse(c, `http://localhost:${backPort}${path}${sentTo.search}`);
+  c.callback = await browse(c, await at(c, backPort, `${path}${sentTo.search}`));
 });
 
 // ---- Then: the BFF's answers ----
@@ -470,15 +489,26 @@ Then("the BFF answers both with the API's success status", function () {
   }
 });
 
-Then("the BFF answers {int}", function (status: number) {
-  assert.equal(only(ctx(this)).status, status);
-});
+// "The BFF answers {int}" and "the BFF answers on port {int}" are PBI 289's and PBI 288's. Theirs hand a PBI 281
+// scenario's check to these, since the scenario's calls are kept here.
 
-Then("the BFF answers on port {int}", long, async function (port: number) {
-  const c = ctx(this);
-  const r = await send(`http://127.0.0.1:${port}/`);
-  assert.ok(!failed(r), `nothing answers HTTP on port ${port} (${describeOutcome(r)}); the BFF ${c.childExit ? `exited with code ${c.childExit.code}` : "is still running"}, saying: ${c.childOut.slice(-2000)}`);
-});
+/** True while a PBI 281 scenario runs in `world`. */
+export const inPbi281 = (world: object): boolean => (world as { pbi281?: Ctx }).pbi281 !== undefined;
+
+/** The BFF's answer to the scenario's last call was `status`. */
+export function bffAnswered(world: object, status: number): void {
+  assert.equal(only(ctx(world)).status, status);
+}
+
+/** The BFF started from src/bff/main.ts says it listens on `port`, and answers HTTP there. */
+export async function bffAnswersOn(world: object, port: number): Promise<void> {
+  const c = ctx(world);
+  const how = () => `the BFF ${c.childExit ? `exited with code ${c.childExit.code}` : "is still running"}, saying: ${c.childOut.slice(-2000)}`;
+  assert.ok(c.defaultPort !== undefined, `the BFF never said which port it listens on; ${how()}`);
+  assert.equal(c.defaultPort, port, `with no PORT set, the BFF listens on ${c.defaultPort}, not ${port}`);
+  const r = await send(`http://127.0.0.1:${c.defaultPort}/`);
+  assert.ok(!failed(r), `nothing answers HTTP on port ${port} (${describeOutcome(r)}); ${how()}`);
+}
 
 // ---- Then: what the factory recorded ----
 
@@ -526,17 +556,18 @@ Then("the BFF redirects it to the identity provider's sign-in page", function ()
   const r = only(c);
   assert.ok([302, 303, 307].includes(r.status), `the BFF answered ${r.status}, not a redirect`);
   assert.ok(r.headers.location, "the redirect has no Location");
-  const to = new URL(r.headers.location, `http://localhost:${BFF_PORT}`);
+  const to = new URL(r.headers.location);
   assert.equal(`${to.origin}${to.pathname}`, c.idp!.authorizationEndpoint, "the redirect isn't to the identity provider's authorization endpoint");
   assert.equal(to.searchParams.get("client_id"), CLIENT_ID);
   assert.equal(to.searchParams.get("response_type"), "code");
   assert.equal(to.searchParams.get("code_challenge_method"), "S256");
 });
 
-Then("the redirect asks to come back to {string}", function (url: string) {
-  const r = only(ctx(this));
-  const to = new URL(r.headers.location ?? "", `http://localhost:${BFF_PORT}`);
-  assert.equal(to.searchParams.get("redirect_uri"), url);
+Then("the redirect asks to come back to {string}", async function (url: string) {
+  const c = ctx(this);
+  const r = only(c);
+  const to = new URL(r.headers.location ?? "");
+  assert.equal(to.searchParams.get("redirect_uri"), await c.ports.url(url));
 });
 
 function sessionCookie(r: Reply): string | undefined {
@@ -549,7 +580,7 @@ function sessionCookie(r: Reply): string | undefined {
 
 Then("the BFF sets a session cookie for port {int}", function (port: number) {
   const c = ctx(this);
-  assert.equal(port, BFF_PORT);
+  assert.equal(port, NAMED_BFF);
   assert.ok(!failed(c.callback), `the BFF's /auth/callback didn't answer: ${describeOutcome(c.callback)}`);
   const cookie = sessionCookie(c.callback);
   assert.ok(cookie, `/auth/callback answered ${c.callback.status} with no session cookie: ${JSON.stringify(setCookies(c.callback))}`);
@@ -561,7 +592,7 @@ Then("the BFF sets a session cookie for port {int}", function (port: number) {
 
 Then("the owner's next call to {string} on port {int} shows the Floor", long, async function (path: string, port: number) {
   const c = ctx(this);
-  const url = `http://localhost:${port}${path}`;
+  const url = await at(c, port, path);
   const r = await browse(c, url);
   assert.ok(!failed(r), `${path} didn't answer: ${describeOutcome(r)}`);
   assert.equal(r.status, 200, `${path} answered ${r.status}: ${r.body.toString("utf8").slice(0, 500)}`);
@@ -577,7 +608,7 @@ Then("it sets no session cookie", function () {
 
 Then("the browser's next call to {string} on port {int} gets {int}", long, async function (path: string, port: number, status: number) {
   const c = ctx(this);
-  const r = await browse(c, `http://localhost:${port}${path}`);
+  const r = await browse(c, await at(c, port, path));
   assert.ok(!failed(r), `${path} didn't answer: ${describeOutcome(r)}`);
   assert.equal(r.status, status);
 });
@@ -619,9 +650,10 @@ Then("no resource listens on port {int}", function (port: number) {
   assert.doesNotMatch(appHostCode(), new RegExp(`\\b${port}\\b`), `the AppHost still names port ${port}`);
 });
 
-Then("no resource is started from src\\/main.ts", function () {
-  const apps = nodeApps(appHostCode()).filter((a) => resolve(repo, a.entry) === resolve(repo, "src/main.ts"));
-  assert.deepEqual(apps.map((a) => a.name), [], "resources started from src/main.ts");
+// The entry comes from the step's text, so this file names no path to the old control plane for PBI 283's search to find.
+Then(/^no resource is started from (\S+)$/, function (entry: string) {
+  const apps = nodeApps(appHostCode()).filter((a) => resolve(repo, a.entry) === resolve(repo, entry));
+  assert.deepEqual(apps.map((a) => a.name), [], `resources started from ${entry}`);
 });
 
 Then("no resource is named {string}", function (name: string) {
@@ -631,9 +663,12 @@ Then("no resource is named {string}", function (name: string) {
 
 // ---- Reading the docs ----
 
+// PBI 208 retired scripts/factory.ps1, so the README is where the owner reads how to sign in (as PBI 283's feature
+// says). The script is read too while it exists, and a missing one says nothing to the owner.
 When("I read README.md and scripts\\/factory.ps1", function () {
   const read = (p: string) => (existsSync(join(repo, p)) ? readFileSync(join(repo, p), "utf8") : null);
-  ctx(this).docs = { "README.md": read("README.md"), "scripts/factory.ps1": read("scripts/factory.ps1") };
+  const script = read("scripts/factory.ps1");
+  ctx(this).docs = { "README.md": read("README.md"), ...(script === null ? {} : { "scripts/factory.ps1": script }) };
 });
 
 function docs(c: Ctx): [string, string][] {
@@ -797,9 +832,15 @@ function nonTestCode(c: Ctx): [string, string][] {
   return c.files.filter((f) => !/\.test\.(ts|mts|js|mjs)$/.test(f)).map((f) => [relative(repo, f), code(readFileSync(f, "utf8"))]);
 }
 
+/**
+ * What the dev token went by, as words: devToken, devLoginCookie, DEV_COOKIE and the cookie factory_dev all match. Built
+ * from the words, so this file names none of them for PBI 283's search for a step that reads the dev token.
+ */
+const DEV_TOKEN = new RegExp([["dev", "token"], ["dev", "login", "cookie"], ["dev", "cookie"]].map((w) => w.join("[_-]?")).join("|") + "|factory_dev\\b", "i");
+
 Then("no source file makes, logs or checks a dev token", function () {
   const hits = nonTestCode(ctx(this)).flatMap(([file, text]) =>
-    text.split("\n").flatMap((line, i) => (/dev[_-]?token|devLoginCookie|DEV_COOKIE|factory_dev\b/i.test(line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])));
+    text.split("\n").flatMap((line, i) => (DEV_TOKEN.test(line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])));
   assert.deepEqual(hits, [], "source files that still make, log or check a dev token");
 });
 

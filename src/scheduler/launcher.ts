@@ -111,7 +111,7 @@ export function fakeLauncher(): Launcher & { started: Record<string, string>[]; 
   };
 }
 
-/** The dashboard's port and the API's, which cells never reach. egress-proxy.mjs refuses them too. */
+/** The BFF's port, where the dashboard is, and the API's, which cells never reach. egress-proxy.mjs refuses them too. */
 const REFUSED_PORTS = ["7400", "7402"];
 
 const proxyScript = readFileSync(new URL("./egress-proxy.mjs", import.meta.url), "utf8");
@@ -119,12 +119,12 @@ const proxyScript = readFileSync(new URL("./egress-proxy.mjs", import.meta.url),
 /**
  * What the proxy admits, as `kind:host:port` (see egress-proxy.mjs): tunnels to GitHub and npm on 443, plain HTTP to
  * the cell API, and SAS-signed plain HTTP to Azurite, each on its pinned port. A cell API address on 7400 or 7402,
- * the dashboard's port or the API's, throws.
+ * the BFF's port or the API's, throws.
  */
 export function egressAllow(cfg: { controlUrl: string; blob: string }): string[] {
   const controlPort = new URL(cfg.controlUrl).port;
   if (REFUSED_PORTS.includes(controlPort)) {
-    throw new Error(`refusing to let cells through to port ${controlPort}: CELL_CONTROL_URL must name the cell API on 7401, not today's dashboard on 7400 or the API on 7402`);
+    throw new Error(`refusing to let cells through to port ${controlPort}: CELL_CONTROL_URL must name the cell API on 7401, not the BFF on 7400 or the API on 7402`);
   }
   const endpoint = /(?:^|;)\s*BlobEndpoint=([^;]+)/i.exec(cfg.blob)?.[1];
   const blobPort = endpoint ? new URL(endpoint).port : "";

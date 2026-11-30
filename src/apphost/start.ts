@@ -37,8 +37,8 @@ export type StartDeps = {
   /** Runs `docker build` in the checkout, passing each line of its output to `log`. Resolves to its exit status. */
   dockerBuild(build: DockerBuild, log: (line: string) => void): Promise<number>;
   /**
-   * Starts migrate, control, the worker and the rest. Called only once the checks above have passed, with the resources
-   * whose order the start decides: each starts only once every resource it waits for has finished.
+   * Starts migrate, the services, the worker and the rest. Called only once the checks above have passed, with the
+   * resources whose order the start decides: each starts only once every resource it waits for has finished.
    */
   startResources(resources: AppHostResource[]): Promise<void>;
 };
@@ -61,7 +61,8 @@ export function appHostResources(deps: CellImageDeps): AppHostResource[] {
     // The egress proxy and every cell run factory-cell:local, so the worker waits for it to be built from this checkout
     // (PBI 206). The pull has finished by the time any resource starts, so it builds the pulled commit.
     { name: CELL_IMAGE_RESOURCE, waitsFor: [], run: (log) => buildCellImage(deps, log) },
-    { name: "control", waitsFor: ["migrate"] },
+    { name: "api", waitsFor: ["migrate"] },
+    { name: "cell-api", waitsFor: ["migrate"] },
     { name: "worker", waitsFor: ["migrate", CELL_IMAGE_RESOURCE] },
   ];
 }
@@ -125,7 +126,7 @@ export const APPHOST_CHANGED =
 
 /**
  * The AppHost has built its resource graph from aspire-apphost/ before it pulls, so a pull that changes that directory
- * starts the old graph while control and the worker run the pulled src/. Warns, asking for a restart, when it did.
+ * starts the old graph while the services and the worker run the pulled src/. Warns, asking for a restart, when it did.
  */
 function warnOnAppHostChange(deps: StartDeps, before: string): void {
   if (!before) return;

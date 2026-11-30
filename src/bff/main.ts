@@ -1,6 +1,6 @@
 // The BFF (redesign step 7a, 2026-11-07 design §04, §09, §10 and §12): the one service the browser talks to.
 // It signs people in at OIDC_ISSUER with the authorization code flow and PKCE, keeps sessions in Postgres as
-// factory_bff, and answers on PORT, or 7403 until the cut-over.
+// factory_bff, and answers on PORT, or 7400, the factory's address since the cut-over (step 9a).
 // Settings: FACTORY_DB_URI, OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_SCOPES, BFF_SESSION_KEY, PORT,
 // BFF_ORIGIN, the address the browser reaches it on, and API_URL, the API's base address. It refuses to start without a
 // usable BFF_SESSION_KEY.
