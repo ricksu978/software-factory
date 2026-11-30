@@ -1523,7 +1523,7 @@ Azure comes in Task 19.
     added in step 5a of the control plane redesign (2026-11-07 design,
     §07 and §11,
     PBI 169):
-    `addKeycloak("keycloak", { port: 7430 })` with `withRealmImport("./keycloak")`,
+    `addKeycloak("keycloak", { port: 7430 })` with `withRealmImport("./keycloak")` and `withoutHttpsCertificate()`,
     from the `Aspire.Hosting.Keycloak` integration ([aspire.dev](https://aspire.dev/integrations/security/keycloak/)).
     That integration ships only preview builds,
     so `aspire.config.json` pins the preview that matches the SDK version,
@@ -1546,6 +1546,11 @@ Azure comes in Task 19.
     The realm import,
     `aspire-apphost/keycloak/factory-realm.json`,
     holds the `factory` realm with `sslRequired` set to `none` for plain http on localhost.
+    `withoutHttpsCertificate()` keeps Keycloak itself on plain http.
+    On a machine that trusts the ASP.NET Core developer certificate,
+    Aspire otherwise gives Keycloak that certificate,
+    and Keycloak serves only HTTPS on 7430,
+    where the API's and the BFF's http issuer finds nothing.
     It has four parts:
     - The `dashboard` client,
       a public client with PKCE,
