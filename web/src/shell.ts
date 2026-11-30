@@ -38,7 +38,7 @@ export type Shell = {
 
 export const DARK_QUERY = "(prefers-color-scheme: dark)";
 export const LOGIN_PATH = "/auth/login";
-/** The no-access page's text, the same as today's dashboard's (src/http/views.ts). */
+/** The no-access page's text, the same as the retired server-rendered dashboard's. */
 export const NO_ACCESS_TEXT = "You don't have access to this factory. Ask an owner to add you.";
 const READS = new Set(["GET", "HEAD"]);
 

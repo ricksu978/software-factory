@@ -1,6 +1,6 @@
 // The activity log's rows as GET /v1/activity answers them (PBI 286): what today's /activity page shows, and nothing
-// it hides. The rows come from src/http/routes.ts's `activity`, the page's own query.
-import { MOVES, type ActivityRow } from "../http/views.ts";
+// it hides. The rows come from src/api/reads.ts's `activity`.
+import { MOVES, type ActivityRow } from "./shapes.ts";
 
 export type ActivityEvent = {
   at: string; external_id: string | null; repo: string | null; title: string | null; kind: string;

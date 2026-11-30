@@ -9,7 +9,7 @@ import { startApi, type StandInApi } from "../../features/fixtures/pbi-289-api.t
 import { createBff, MAX_WEBHOOK, SIGNIN_COOKIE } from "./app.ts";
 import { hashSessionId, openRefreshToken, SESSION_COOKIE, type NewSession, type Session, type SessionStore } from "./session.ts";
 
-const ORIGIN = "http://localhost:7403";
+const ORIGIN = "http://localhost:7400";
 const KEY = randomBytes(32).toString("base64");
 
 function memory(): SessionStore & { rows: Map<string, NewSession>; failing?: boolean; failSaves: number; findFails: boolean } {
@@ -263,7 +263,7 @@ test("a state-changing /bff call from another origin, or with none, gets 403, wh
     assert.equal((await get(jar, "/bff/v1/items/1/hold", { method, headers: { origin: "https://evil.example" } })).status, 403, method);
   }
   assert.equal((await get(jar, "/bff/v1/items/1/hold", { method: "POST" })).status, 403);
-  assert.equal((await get(jar, "/bff/v1/items/1/hold", { method: "POST", headers: { origin: "http://localhost:7400" } })).status, 403);
+  assert.equal((await get(jar, "/bff/v1/items/1/hold", { method: "POST", headers: { origin: "http://localhost:7403" } })).status, 403);
   assert.equal((await get(jar, "/bff/v2/anything", { method: "POST", headers: { origin: "https://evil.example" } })).status, 403);
   assert.equal((await get(new Map(), "/bff/v1/x", { method: "POST", headers: { origin: "https://evil.example" } })).status, 403);
   assert.equal(api.calls.length, 0);

@@ -27,8 +27,8 @@ after(() => rmSync(root, { recursive: true, force: true }));
 
 const get = (path: string, method = "GET") => app.request(path, { method });
 
-test("the SPA's page answers / and any path without a file extension, as HTML that isn't cached", async () => {
-  for (const path of ["/", "/runs/482", "/items/7/"]) {
+test("the SPA's page answers / and each of the SPA's own addresses, as HTML that isn't cached", async () => {
+  for (const path of ["/", "/runs/482", "/runs/7/", "/runs/482/transcripts/green/2", "/activity", "/phase0", "/configuration"]) {
     const r = await get(path);
     assert.equal(r.status, 200, path);
     assert.equal(await r.text(), PAGE);
@@ -52,6 +52,14 @@ test("a HEAD gets the headers with no body", async () => {
   const r = await get("/assets/index-abc.js", "HEAD");
   assert.equal(r.status, 200);
   assert.equal(await r.text(), "");
+});
+
+test("an address the SPA has no page for gets 404, not the SPA's page, such as today's dashboard's sign-in link", async () => {
+  for (const path of ["/dev-login", "/dev-login?token=anything", "/items/7", "/runs", "/nowhere/at/all"]) {
+    const r = await get(path);
+    assert.equal(r.status, 404, path);
+    assert.notEqual(await r.text(), PAGE, path);
+  }
 });
 
 test("a missing file with an extension gets 404, not the SPA's page", async () => {

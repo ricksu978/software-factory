@@ -19,6 +19,7 @@ import {
   sessionCookie, signOut, startBff, stopBff, type Ctx as Shared, type Seen,
 } from "./pbi-288.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { bffAnswered, inPbi281 } from "./pbi-281.steps.ts";
 
 export type Ctx = {
   api?: StandInApi;
@@ -276,6 +277,7 @@ function last(world: object): Seen {
 }
 
 Then("the BFF answers {int}", function (status: number) {
+  if (inPbi281(this)) return bffAnswered(this, status);
   const l = last(this);
   assert.equal(l.status, status, `${l.method} ${l.url.pathname}${l.url.search} answered ${l.status}: ${l.body}`);
 });

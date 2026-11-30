@@ -1,5 +1,5 @@
-// PBI 439: the owner accepts the rewrite the factory proposed for a NotReady item. Today's dashboard
-// (src/http/routes.ts) and the orchestrator API (src/api/main.ts) both accept one through here.
+// PBI 439: the owner accepts the rewrite the factory proposed for a NotReady item. The orchestrator API
+// (src/api/main.ts) accepts one through here.
 import type pg from "pg";
 import { withTx } from "../store/db.ts";
 import { acceptRewrite } from "../store/rewrites.ts";

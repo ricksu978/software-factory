@@ -13,7 +13,7 @@
 //   POST /bff/v1/items/{id}/feature-change  FeatureChangeSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/rule-approval   RuleApprovalSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/rewrite-acceptance  RewriteAcceptanceSent, answered 200 { outcome }, or 4xx or 503 { error }
-// The shapes follow src/http/views.ts's inputs, with each time as an ISO string and each Map as an object.
+// The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
 // Run detail's address in the SPA is /runs/{id}, Activity's /activity and the Phase 0 report's /phase0. Floor is /.
 // This file is free of React and of the "@/" alias, so the BFF's and the tests' Node code can import its types.
 import type { Shell } from "./shell.ts";
@@ -150,7 +150,7 @@ export type ItemDurations = {
   stages: { stageId: string; ms: number; attempts: number }[];
 };
 
-/** Everything today's Run detail shows (src/http/views.ts's RunDetail), as GET /v1/items/{id} answers it. */
+/** Everything Run detail shows (src/api/shapes.ts's RunDetail), as GET /v1/items/{id} answers it. */
 export type ItemData = {
   item: Named & { state: string; held?: boolean };
   run: {

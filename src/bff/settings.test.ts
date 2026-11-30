@@ -8,11 +8,11 @@ const env = (over: Record<string, string | undefined> = {}) => ({
   BFF_SESSION_KEY: randomBytes(32).toString("base64"), ...over,
 });
 
-test("the BFF listens on 7403 with its origin there when PORT and BFF_ORIGIN aren't set", () => {
+test("the BFF listens on 7400 with its origin there when PORT and BFF_ORIGIN aren't set", () => {
   const s = readSettings(env());
-  assert.equal(BFF_PORT, 7403);
-  assert.equal(s.port, 7403);
-  assert.equal(s.origin, "http://localhost:7403");
+  assert.equal(BFF_PORT, 7400);
+  assert.equal(s.port, 7400);
+  assert.equal(s.origin, "http://localhost:7400");
   assert.equal(s.scopes, "openid");
 });
 

@@ -10,17 +10,17 @@ You stand in for the owner on two decisions. You approve every scenario sign-off
 
 ## 1. Start the watch
 
-From the repo root, run `node .claude/skills/watch-floor/watch-floor.mjs` under Monitor with the longest timeout, and re-arm it each time it expires. It signs in with the dev-login token from `aspire logs control`, polls every 30 seconds, and prints one line whenever the Floor changes:
+From the repo root, run `node .claude/skills/watch-floor/watch-floor.mjs` under Monitor with the longest timeout, and re-arm it each time it expires. It signs in through Keycloak at http://localhost:7400 as the local realm's test owner, the way a browser does (`/auth/login`, then Keycloak's sign-in form on 7430), reads the BFF's `/bff/v1/floor` and `/bff/v1/configuration`, polls every 30 seconds, and prints one line whenever the Floor changes:
 
 ```
 banners: Drain done. Reason: r. | waiting: #319 InReview pr=#415 item=<uuid>; #283 SignOff item=<uuid> | in flight: #280 InProgress/red | next up: #418 #419 | rule approval: #414 | usage pause until <time>
 ```
 
-`waiting` lists the rows of Floor's Waiting on you, with each item's state: a question, a sign-off, a PR to review, a NotReady or a Failed item. `in flight` lists the InProgress rows of Production Line with their stage, and `next up` the rest of its rows, the queued items in the order the factory claims them, those waiting on another PBI last. `rule approval` names each NotReady item under Waiting on you that waits for the owner to approve a rule change. It signs in again by itself after a restart rotates the token. `factory unreachable` means the factory is stopped or restarting; keep watching. `node .claude/skills/watch-floor/watch-floor.mjs --selftest` checks the parser against the markup of `floorPage` in `src/http/views.ts`; run it when that markup changes.
+`waiting` lists the rows of Floor's Waiting on you, with each item's state: a question, a sign-off, a PR to review, a NotReady or a Failed item. `in flight` lists the InProgress rows of Production Line with their stage, and `next up` the rest of its rows, the queued items in the order the factory claims them, those waiting on another PBI last. `rule approval` names each NotReady item under Waiting on you that waits for the owner to approve a rule change. It signs in again by itself when the BFF answers 401, as after a restart. `factory unreachable` means the factory is stopped or restarting; keep watching. Set `FLOOR_USER` and `FLOOR_PASSWORD` to sign in as someone other than the test owner in `aspire-apphost/keycloak/factory-realm.json`. `node .claude/skills/watch-floor/watch-floor.mjs --selftest` checks the digest against `FloorData` and `ConfigurationData` in `web/src/api.ts`; run it when those shapes change.
 
 Done when the first digest line arrives.
 
-**Every `aspire` command names the AppHost.** The running AppHost belongs to the main checkout, the parent of `git rev-parse --path-format=absolute --git-common-dir`. From a worktree, `aspire` without `--apphost` finds none and fails on a selection prompt it can't show, so write each `aspire logs` below as `aspire logs <resource> --apphost <main checkout>/aspire-apphost`. The script does this for itself.
+**Every `aspire` command names the AppHost.** The running AppHost belongs to the main checkout, the parent of `git rev-parse --path-format=absolute --git-common-dir`. From a worktree, `aspire` without `--apphost` finds none and fails on a selection prompt it can't show, so write each `aspire logs` below as `aspire logs <resource> --apphost <main checkout>/aspire-apphost`.
 
 ## 2. Act on each line
 
@@ -34,13 +34,13 @@ Done when the first digest line arrives.
 
 A `FeatureChangeRequest` item shows on no part of the Floor yet. When an `InProgress` item leaves `in flight`, run `aspire logs cell-api --search "FeatureChangeRequest"`. A line `item N: InProgress -> FeatureChangeRequest (feature_change_requested)` means its stage asked to change a locked feature file. Report it with the request the factory posted as a comment on issue #N.
 
-**Approving a sign-off.** The token is the last `dev-login?token=` that `aspire logs control --search "dev-login"` prints. Then:
+**Approving a sign-off.** Run:
 
 ```
-curl -s -o /dev/null -w "%{http_code}\n" -b "factory_dev=<token>" -H "Origin: http://localhost:7400" -d decision=approve -d note= http://localhost:7400/items/<id>/signoff
+node .claude/skills/watch-floor/watch-floor.mjs --approve <id>
 ```
 
-Done when it prints `303` and the item's page at `/items/<id>` says `resumes at red`.
+It signs in through Keycloak as above and posts the approval to the BFF's `/bff/v1/items/<id>/decisions`. Done when it prints `approved: applied` and the item `resumes at red`.
 
 **Reading a lost claim.** A `lease_expired` transition has three sources, told apart by the process that logs it:
 

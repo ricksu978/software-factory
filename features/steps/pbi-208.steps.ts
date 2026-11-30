@@ -250,10 +250,10 @@ When("the owner runs {string} from the repo root", function (cmd: string) {
   lctx(this).run = spawn(cmd, { cwd: repo, shell: true, stdio: "ignore" });
 });
 
-type Suite = { want: string; branch: string; headBefore: string; behind: number; headAfter: string; controlUp: boolean; started: boolean };
+type Suite = { want: string; branch: string; headBefore: string; behind: number; headAfter: string; apiUp: boolean; started: boolean };
 const suite = (world: object): Suite => {
   const w = world as { pbi208suite?: Suite };
-  w.pbi208suite ??= { want: "", branch: "", headBefore: "", behind: -1, headAfter: "", controlUp: false, started: false };
+  w.pbi208suite ??= { want: "", branch: "", headBefore: "", behind: -1, headAfter: "", apiUp: false, started: false };
   return w.pbi208suite;
 };
 
@@ -272,15 +272,15 @@ When("the PBI 6 suite starts the AppHost as a test run, with no one at the conso
   const env = { ...process.env, FACTORY_FLOAT_PORTS: "1", GIT_TERMINAL_PROMPT: "0" };
   s.started = true;
   sh(`aspire start --isolated ${APPHOST}`, env);
-  s.controlUp = sh(`aspire wait control --status up --timeout 300 ${APPHOST}`, env).status === 0;
+  s.apiUp = sh(`aspire wait api --status up --timeout 300 ${APPHOST}`, env).status === 0;
   s.headAfter = (sh("git rev-parse HEAD").stdout ?? "").trim();
   sh(`aspire stop ${APPHOST}`, env);
 });
 
-Then("the control resource answers without anyone having answered a prompt", function () {
+Then("the API resource answers without anyone having answered a prompt", function () {
   const s = suite(this);
   assert.ok(s.started, "the suite never started the AppHost");
-  assert.ok(s.controlUp, "control didn't come up within 5 minutes");
+  assert.ok(s.apiUp, "the API didn't come up within 5 minutes");
 });
 
 Then("the worktree is still at the commit it was on before the suite started", function () {

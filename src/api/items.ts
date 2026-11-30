@@ -1,7 +1,7 @@
 // GET /v1/items/{id} (2026-11-07 design §05): Run detail as JSON, read from Postgres alone. The API holds no GitHub
 // credentials, so the criteria and the locked files come from the snapshots the cell API stores with the run (§08).
 // Since step 8b (PBI 279) it answers everything the SPA's Run detail shows, as web/src/api.ts's ItemData lays it out:
-// the dashboard's own queries in src/http/routes.ts fill the override buttons, Start now, an ended Move, the claim key,
+// the queries in src/api/reads.ts fill the override buttons, Start now, an ended Move, the claim key,
 // a Split parent's children, a Failed item's re-check, the CI failure being fixed and the scenario verdicts. Since PBI
 // 283 the snapshot holds the issue's body too, which Run detail shows as the Scope while the item waits for sign-off,
 // and a locked file the snapshot lacks shows as missing at the scenarios sha, as today's page shows it.
@@ -10,7 +10,7 @@ import { revivable } from "../control/decisions.ts";
 import { placeKey, placeName, ruleChangesHash, wordDiff } from "../gate/rule-changes.ts";
 import {
   answerDecision, answered, criteriaWithScenarios, featureChangeDecision, fixingCi, itemStanding, itemTime, ruleChangesOf, verdicts,
-} from "../http/routes.ts";
+} from "./reads.ts";
 import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
