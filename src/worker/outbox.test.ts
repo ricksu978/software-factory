@@ -227,6 +227,62 @@ describe("workOutbox", dbTest, () => {
     assert.deepEqual(await outbox(), []);
   });
 
+  /** Writes a comment command row for each item on a transaction it leaves open, and returns that transaction's client. */
+  async function openDelivery(ids: string[], body: string) {
+    const c = await db.pool.connect();
+    await c.query("begin");
+    const e = (await c.query<{ id: string }>(
+      "insert into event (actor, actor_id, kind, payload) values ('system', 'github', 'webhook', $1) returning id",
+      [{ event: { kind: "comment", externalId: "1", repo: "acme/app", login: "pat", body, commentId: crypto.randomUUID() } }],
+    )).rows[0].id;
+    await writeOutboxRows(c, "comment_commands", e, ids);
+    return {
+      async end(commit: boolean) {
+        try { await c.query(commit ? "commit" : "rollback"); } finally { c.release(); }
+      },
+    };
+  }
+
+  test("PBI 353: a comment command row waits while an earlier one for its item is in an open delivery, and runs after it once that commits", async () => {
+    const id = await item("1", "SignOff");
+    const first = await openDelivery([id], "/noop first");
+    const second = await openDelivery([id], "/noop second");
+    await second.end(true);
+    try {
+      await workOutbox(deps());
+      assert.equal((await outbox()).length, 1, "the later row ran while the earlier delivery was open");
+    } finally {
+      await first.end(true);
+    }
+    await workOutbox(deps());
+    assert.deepEqual(await outbox(), []);
+  });
+
+  test("PBI 353: a comment command row runs once the earlier delivery for its item rolls back", async () => {
+    const id = await item("1", "SignOff");
+    const first = await openDelivery([id], "/noop first");
+    const second = await openDelivery([id], "/noop second");
+    await second.end(true);
+    await workOutbox(deps());
+    await first.end(false);
+    assert.equal((await outbox()).length, 1);
+    await workOutbox(deps());
+    assert.deepEqual(await outbox(), []);
+  });
+
+  test("PBI 353: an open delivery for one item holds back no other item's comment command rows", async () => {
+    const [a, b] = [await item("1", "SignOff"), await item("2", "SignOff")];
+    const open = await openDelivery([a], "/noop open");
+    try {
+      const done = await openDelivery([b], "/noop other");
+      await done.end(true);
+      await workOutbox(deps());
+      assert.deepEqual(await outbox(), []);
+    } finally {
+      await open.end(true);
+    }
+  });
+
   test("an override into SignOff quotes the item's open question on the board", async () => {
     const id = await item("1", "Failed");
     await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [id]);
