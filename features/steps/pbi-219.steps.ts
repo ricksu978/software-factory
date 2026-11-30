@@ -62,6 +62,8 @@ type Ctx = {
   /** How far the factory's clock has been moved on, in milliseconds (PBI 221). The outbox's times are kept in the
    * database's clock, so a time in the factory's clock is a database time plus this. */
   offsetMs: number;
+  /** The pool the worker uses in place of the shared one, when a scenario sets one (PBI 353). */
+  workerPool?: OutboxDeps["pool"];
 };
 
 /** A call the factory asked of a board. */
@@ -134,7 +136,7 @@ function backlogFor(world: object) {
 }
 
 export function workerDeps(world: object): OutboxDeps {
-  return { pool: pool(), backlogFor: backlogFor(world), repoHost: host(world) };
+  return { pool: ctx(world).workerPool ?? pool(), backlogFor: backlogFor(world), repoHost: host(world) };
 }
 
 export async function statusFor(world: object, state: string, boardName = MAIN): Promise<string> {
