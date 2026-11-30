@@ -57,8 +57,12 @@ const blobConnection = async (key: string) => {
 // client. API_AUDIENCE is the `aud` the realm's audience mapper puts in access tokens. The two must agree.
 // The realm is a dev identity (a committed test owner password, a direct-grant client, no TLS), so like the dev login
 // it starts only under `aspire run`. Anything published uses whatever IdP is configured there (design §04).
+// withoutHttpsCertificate keeps it on plain HTTP. On a machine that trusts the ASP.NET Core developer certificate, Aspire
+// otherwise hands Keycloak that certificate and it serves only HTTPS on 7430, so the http issuer below finds nothing.
 const apiAudience = 'factory-api';
-const keycloak = runMode ? await builder.addKeycloak('keycloak', { port: 7430 }).withRealmImport('./keycloak') : null;
+const keycloak = runMode
+  ? await builder.addKeycloak('keycloak', { port: 7430 }).withRealmImport('./keycloak').withoutHttpsCertificate()
+  : null;
 
 // A parameter with no value makes the Aspire dashboard ask for it ("Unresolved parameters", then "Enter values"), and
 // "Save to user secrets" keeps it in this checkout's user secrets, so the next start asks nothing (issue #207). Each
