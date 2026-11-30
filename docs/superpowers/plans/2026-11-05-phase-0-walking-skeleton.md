@@ -1543,14 +1543,14 @@ Azure comes in Task 19.
     a direct-grant client and no TLS.
     So nothing published from this AppHost carries the dev realm,
     and a published deploy uses whatever identity provider it's configured with.
-    The realm import,
-    `aspire-apphost/keycloak/factory-realm.json`,
-    holds the `factory` realm with `sslRequired` set to `none` for plain http on localhost.
     `withoutHttpsCertificate()` keeps Keycloak itself on plain http.
     On a machine that trusts the ASP.NET Core developer certificate,
     Aspire otherwise gives Keycloak that certificate,
     and Keycloak serves only HTTPS on 7430,
     where the API's and the BFF's http issuer finds nothing.
+    The realm import,
+    `aspire-apphost/keycloak/factory-realm.json`,
+    holds the `factory` realm with `sslRequired` set to `none` for plain http on localhost.
     It has four parts:
     - The `dashboard` client,
       a public client with PKCE,
