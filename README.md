@@ -51,6 +51,7 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 | `github-project-token` | Your `gh` token. `gh auth token \| Set-Clipboard`, then paste |
 | `cell-secret` | Any random value. `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) \| Set-Clipboard`, then paste |
 | `github-webhook-secret` | Any random value locally, made the same way, because GitHub sends no webhooks to your machine |
+| `bff-session-key` | 32 random bytes in base64. They encrypt the BFF's refresh tokens at rest. `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) \| Set-Clipboard`, then paste |
 | `dev-login` | Your GitHub login. Migrate gives it to the factory's local owner, so your `/approve` comments and PR reviews count as the owner's |
 | `github-app-id` | `5636555` |
 | `claude-token-created-at` | The date you ran `claude setup-token`, as `yyyy-mm-dd`. It drives the token-expiry banner |
