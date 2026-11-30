@@ -10,7 +10,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { next, type ItemEvent } from "../../src/core/states.ts";
 import { runMeteredCell } from "./pbi-132.steps.ts";
+import { isPbi319 } from "./pbi-319.steps.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
+import { loadSop, stageAfter } from "../../src/config/sop.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -32,6 +34,11 @@ export type Ctx = {
   dodRows?: Record<string, string>[]; trusted: { author: string; body: string }[]; stranger: { author: string; body: string }[];
   ciOldOnly: boolean; secrets: Record<string, string | undefined> | null;
   calls: Call[]; agentCalls: AgentCall[]; stage: string; prBodies: string[]; result: string | null; error: unknown;
+  /**
+   * The calls earlier claims of the same run made, oldest first, as PBI 315's next claim keeps them. `calls` holds only
+   * this claim's. Thens about the whole run, such as PBI 292's attempts and PBI 215's questions, read both.
+   */
+  earlierCalls?: Call[];
   /** Replaces the default repo host, as PBI 142's steps do to hold a merged PR or to fail a call. */
   repoHost?: Record<string, unknown>;
   /** Replaces the cell API's answer about CI, as PBI 142's steps do to fail it. */
@@ -49,6 +56,20 @@ export type Ctx = {
   apiExtra?: Record<string, unknown>;
   /** Changes the SOP the cell runs with, after it's loaded, as PBI 212's steps do to set a stage's retries. */
   editSop?: (sop: any) => void;
+  /** Changes the repo's config the cell runs with, as PBI 389's steps do to give it its own gate commands. */
+  editConfig?: (config: any) => void;
+  /**
+   * PBI 259: the cell's own HTTP client against a fake cell API and its git's command runner, which wait on `now` and
+   * `sleep` above. `prelude` runs first, as src/cell/main.ts asks for its context and its git asks for a token before
+   * the engine runs.
+   */
+  api?: object;
+  gitDeps?: object;
+  prelude?: () => Promise<void>;
+  /** Extra engine dependencies, as PBI 399's steps add to run the repo's commands on a fake clock. */
+  deps?: Record<string, unknown>;
+  /** PBI 423: the answers the cell's leases got, in order, as endState reads whether a restart or a drain was set. */
+  leaseAnswers?: { restarting?: boolean }[];
 };
 
 function ctx(world: object): Ctx {
@@ -255,7 +276,7 @@ function agent(c: Ctx) {
 
 function cellApi(c: Ctx) {
   const record = (route: string, body: Record<string, any> = {}) => c.calls.push({ route, body, at: (c.now ?? (() => new Date()))().getTime() });
-  return {
+  const api: Record<string, any> = {
     async lease() { record("/lease"); return { stop: false }; },
     async stage(b: Record<string, any>) { record("/stage", b); if (b.status === "started") c.stage = b.stageId; },
     async transition(b: Record<string, any>) { record("/transition", b); },
@@ -263,13 +284,23 @@ function cellApi(c: Ctx) {
     async pr(b: Record<string, any>) { record("/pr", b); },
     async checks(sha: string) {
       record("/checks", { sha });
-      if (c.checks) return c.checks(sha);
-      if (c.ciOldOnly) return sha === c.startHead ? "success" : "failure";
-      return "success";
+      // A scenario's CI answers a status alone, or the cell API's whole answer with its failed checks (PBI 232).
+      const answer = (s: unknown) => (typeof s === "string" ? { status: s, failedChecks: [] } : s);
+      if (c.checks) return answer(await c.checks(sha));
+      if (c.ciOldOnly) return answer(sha === c.startHead ? "success" : "failure");
+      return answer("success");
     },
     async upload(b: Record<string, any>) { record("/upload-url", { kind: b.kind, stageId: b.stageId, attempt: b.attempt }); },
     ...c.apiExtra,
   };
+  // PBI 423: endState reads whether a restart or a drain was set when the claim ended, so each lease's answer is kept.
+  const lease = api.lease as (...a: unknown[]) => Promise<any>;
+  api.lease = async (...a: unknown[]) => {
+    const answer = await lease(...a);
+    c.leaseAnswers = [...(c.leaseAnswers ?? []), answer];
+    return answer;
+  };
+  return api;
 }
 
 function policy(name: PolicyName, text: string): Policy {
@@ -299,8 +330,9 @@ export async function runTheCell(world: object): Promise<void> {
     const { shellGit } = await import(pathToFileURL(gitFile).href);
     const { loadSop } = await import(pathToFileURL(join(repo, "src/config/sop.ts")).href);
     const comments = [...c.trusted, ...c.stranger].map((x, i) => ({ threadId: `t${i}`, path: "app.txt", line: 1, ...x }));
+    await c.prelude?.();
     c.result = await engine.runCell({
-      api: cellApi(c),
+      api: c.api ?? cellApi(c),
       ctx: {
         externalId: "482", title: "Item 482", acceptanceCriteria: Array.from({ length: c.criteria }, (_, i) => `Criterion ${i + 1} holds`),
         nextStage: c.nextStage, decision: c.decision, lockSha: c.lockSha, lockedFiles: c.lockedFiles, prNumber: c.prNumber,
@@ -309,10 +341,13 @@ export async function runTheCell(world: object): Promise<void> {
         // The control plane's filter (Run contract 10): only trusted authors reach the cell's context.
         trustedComments: comments.filter((x) => x.author === "owner"),
         stageAttempts: {},
+        // The effort the cell started with, as the cell API hands every cell one (PBI 319). A PBI 319 scenario names
+        // its own in the context, or leaves it out to show a cell with none.
+        ...(isPbi319(world) ? {} : { effort: "medium" }),
         ...c.context,
       },
       agent: ((base) => c.agent ? (a: any) => c.agent!(a, base) : base)(c.wrapAgent ? c.wrapAgent(agent(c)) : agent(c)),
-      git: shellGit(c.dir, BRANCH),
+      git: shellGit(c.dir, BRANCH, c.gitDeps),
       dir: c.dir,
       repoHost: c.repoHost ?? {
         async openOrUpdatePr(p: { body: string }) { c.prBodies.push(p.body); return { number: 7, url: "https://github.com/acme/app/pull/7" }; },
@@ -322,12 +357,13 @@ export async function runTheCell(world: object): Promise<void> {
         async prState() { return { open: true, merged: false, mergeSha: null, mergeable: true, lastChangesRequestedAt: null }; },
       },
       sop: ((sop) => { c.editSop?.(sop); return sop; })(loadSop(readFileSync(sopFile, "utf8"))),
-      config: { sensitivePaths: [], reviewers: ["owner"], webTools: [],
-        bdd: { parse: run("parse.ndjson"), run: dryOrRun("run.ndjson"), report: "reports/bdd.ndjson" }, commands: { test: "true", lint: "true" } },
+      config: ((config) => { c.editConfig?.(config); return config; })({ sensitivePaths: [], reviewers: ["owner"], webTools: [],
+        bdd: { parse: run("parse.ndjson"), run: dryOrRun("run.ndjson"), report: "reports/bdd.ndjson" }, commands: { test: "true", lint: "true" } }),
       policies: { scenarios: policy("scenarios", "Write in business language.\n"), prReview: policy("pr-review", "- [ ] Code is readable.\n"),
         risk: policy("risk", "Low by default.\n"), dod: policy("dod", c.dod) },
       now: c.now ?? (() => new Date()),
       sleep: c.sleep ?? (async () => {}),
+      ...c.deps,
     });
   } catch (e) {
     c.error = e;
@@ -362,9 +398,44 @@ Then("the item's scenarios are posted on item {int} for sign-off", function (_it
   assert.deepEqual(t.lockedFiles, [FEATURE]);
 });
 
+/**
+ * PBI 423: the state the cell's claim left the item in. The cell API ends a claim, sending the item back to Queued at
+ * the stage the run records, on an attempt reported `stopped` with `supersededBy`, and on a release or a `stopped`
+ * report while a restart or a drain is set, which the lease's last answer before it names as `restarting`. Otherwise
+ * the claim stays, and the last transition moves the item on from InProgress.
+ */
+export function endState(c: Ctx): string {
+  assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
+  const answers = c.leaseAnswers ?? [];
+  let leases = 0;
+  const ends = c.calls.filter((x) => {
+    if (x.route === "/lease") leases++;
+    if (x.route === "/transition") return true;
+    const restarting = leases > 0 && answers[leases - 1]?.restarting === true;
+    if (x.route === "/release") return restarting;
+    return x.route === "/stage" && x.body.status === "stopped" && (typeof x.body.supersededBy === "string" || restarting);
+  });
+  const last = ends.at(-1);
+  assert.ok(last, "the cell sent no transition");
+  return last.route === "/transition" ? String(next("InProgress", last.body.event as ItemEvent)) : "Queued";
+}
+
 Then("the item moves to {word}", function (state: string) {
-  assert.equal(next("InProgress", lastTransition(ctx(this)).event as ItemEvent), state);
+  assert.equal(endState(ctx(this)), state);
 });
+
+/**
+ * PBI 423: the stage the run resumes from once this claim ends: the stage the claim started at, moved on past each
+ * stage the claim reported passed, as the cell API moves it (stageAfter).
+ */
+export function resumesFrom(world: object): string {
+  const c = ctx(world);
+  assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
+  const sop = loadSop(readFileSync(join(repo, "sop/default.yml"), "utf8"));
+  let at = c.nextStage;
+  for (const x of c.calls) if (x.route === "/stage" && x.body.status === "passed") at = stageAfter(sop, String(x.body.stageId)) ?? at;
+  return at;
+}
 
 Then("the item moves to {word}, with a question that names {string}", function (state: string, text: string) {
   const t = lastTransition(ctx(this));

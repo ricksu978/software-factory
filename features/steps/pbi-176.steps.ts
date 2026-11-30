@@ -1,5 +1,5 @@
 // Step definitions for features/pbi-176-live-settings-with-reason.feature. PBI 176 builds on PBI 175's Configuration
-// page, so its scenarios share PBI 175's hooks, dashboard and steps (pbi-175.steps.ts runs its hooks for @pbi-176 too),
+// page, so its scenarios share PBI 175's hooks, API and steps (pbi-175.steps.ts runs its hooks for @pbi-176 too),
 // and this file adds only what PBI 176 says new: a reason on each change, the event that logs it, and the Activity page
 // showing it.
 //
@@ -8,8 +8,8 @@
 //   answers 4xx with "Give a reason for the change." and stores nothing.
 // - The change logs a `setting` event whose actor_id is the user's id, as PBI 175's does, and whose payload holds
 //   `setting` (the setting's label, such as "review capacity"), `from`, `to` and `reason`.
-// - The Activity page (GET /activity) shows the change as one <tr> that names who made it, the setting, the old and new
-//   values and the reason, the reason as text.
+// - The Activity page (the SPA's, drawn from GET /v1/activity) shows the change as one <tr> that names who made it,
+//   the setting, the old and new values and the reason, the reason as text.
 // - A usage report is a cell's POST /internal/cells/:runId/stage carrying `usage: { utilization, resetsAt }`, as the
 //   cell API already takes it.
 import { After, Given, Then, When } from "@cucumber/cucumber";
@@ -21,7 +21,7 @@ import { cellApi, runToken } from "../../src/control/cell-api.ts";
 import { startServer } from "../../src/http/server.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as schedulerCtx, newItem } from "./pbi-17.steps.ts";
-import { activityRows, change, ctx as configCtx, dashboard, decode, escapeRe, get, headers, text, user } from "./pbi-175.steps.ts";
+import { activityPage, activityRows, change, decode, escapeRe, get, text, user } from "./pbi-175.steps.ts";
 
 type Ctx = {
   /** Who opened the Activity page last, so a Then reads it as they see it. */
@@ -76,21 +76,14 @@ When(/^"([^"]*)" sends a change of (.+) to "([^"]*)" with the reason "(.*)" to t
 // ---- the Activity page ----
 
 When("{string} opens the Activity page", long, async function (login: string) {
-  const c = configCtx(this);
-  await dashboard(c);
-  const r = await fetch(`${c.origin}/activity`, { headers: headers(login), redirect: "manual" });
-  assert.equal(r.status, 200, `the Activity page answered ${r.status} for ${login}`);
+  await activityPage(this, login);
   ctx(this).activityLogin = login;
 });
 
 /** The Activity page's event rows, as text, read now as whoever opened it last, or as `login`. */
 async function activity(world: object, login: string): Promise<string[]> {
   const as = ctx(world).activityLogin ?? login;
-  const c = configCtx(world);
-  await dashboard(c);
-  const r = await fetch(`${c.origin}/activity`, { headers: headers(as), redirect: "manual" });
-  const page = await r.text();
-  assert.equal(r.status, 200, `the Activity page answered ${r.status} for ${as}`);
+  const page = await activityPage(world, as);
   ctx(world).activityPage = page;
   return [...page.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]).filter((row) => /<td\b/i.test(row)).map(text);
 }
@@ -123,14 +116,19 @@ Then("the Activity page has no bold element from the reason", function () {
 // ---- the logged event ----
 
 Then("the factory logged one setting change event", long, async function () {
+  await loggedOneSettingEvent(this);
+});
+
+/** Picks out the one `setting` event the factory logged, for the Thens below. PBI 319's steps share it. */
+export async function loggedOneSettingEvent(world: object): Promise<void> {
   const r = await pool().query<{ by: string | null; setting: string | null; from: string | null; to: string | null; reason: string | null }>(
     `select u.github_login as by, e.payload->>'setting' as setting, e.payload->>'from' as "from", e.payload->>'to' as "to",
        e.payload->>'reason' as reason
      from event e left join "user" u on u.id::text = e.actor_id where e.kind = 'setting'`,
   );
   assert.equal(r.rowCount, 1, `the factory logged ${r.rowCount} setting change events: ${JSON.stringify(r.rows)}`);
-  ctx(this).event = r.rows[0];
-});
+  ctx(world).event = r.rows[0];
+}
 
 function event(world: object) {
   const e = ctx(world).event;
@@ -145,8 +143,10 @@ Then("that event says it was made by {string}", function (login: string) {
 Then(/^that event says (.+) went from "([^"]*)" to "([^"]*)"$/, function (name: string, from: string, to: string) {
   const e = event(this);
   assert.equal(e.setting?.toLowerCase(), name.trim().toLowerCase());
-  assert.equal(Number(e.from), Number(from), `the event's old value is ${e.from}`);
-  assert.equal(Number(e.to), Number(to), `the event's new value is ${e.to}`);
+  // A number compares as one, so "3" and "3.0" agree; a word, such as PBI 319's effort, compares as written.
+  const same = (got: string | null, want: string) => (Number.isNaN(Number(want)) ? got === want : Number(got) === Number(want));
+  assert.ok(same(e.from, from), `the event's old value is ${e.from}, not ${from}`);
+  assert.ok(same(e.to, to), `the event's new value is ${e.to}, not ${to}`);
 });
 
 Then("that event gives the reason {string}", function (reason: string) {
@@ -207,7 +207,7 @@ When(/^a usage report says (\d+)% of the limit is used, resetting at "([^"]*)"$/
     method: "POST",
     headers: { authorization: `Bearer ${runToken(CELL_SECRET, run.runId, run.generation)}`, "content-type": "application/json" },
     body: JSON.stringify({
-      stageId: "green", attempt: 1, status: "started", model: "claude-opus-5-5", tokensIn: 0, tokensOut: 0, costUsd: 0,
+      stageId: "green", attempt: 1, status: "started", model: "claude-opus-5-5", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0,
       usage: { utilization: Number(percent) / 100, resetsAt },
     }),
   });

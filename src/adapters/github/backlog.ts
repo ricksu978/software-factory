@@ -1,6 +1,6 @@
 // A GitHub Projects (v2) board as a BacklogAdapter. Board reads and writes use the project token on a user-owned
 // board and the App on an org one. Issue comments, labels and closing always go through the App.
-import { Octokit } from "@octokit/core";
+import { TimedOctokit } from "./timed.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
@@ -138,7 +138,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   }
   let installation: Promise<GitHubClient> | undefined;
   const app = () => (installation ??= cfg.app.getInstallationOctokit(cfg.installationId) as Promise<GitHubClient>);
-  const userBoard = cfg.projectToken ? (new Octokit({ auth: cfg.projectToken }) as unknown as GitHubClient) : null;
+  const userBoard = cfg.projectToken ? (new TimedOctokit({ auth: cfg.projectToken }) as unknown as GitHubClient) : null;
   const board = async () => (cfg.owner.type === "user" && userBoard ? userBoard : app());
 
   let project: Promise<Project> | undefined;
@@ -163,14 +163,23 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       acceptanceCriteria: acceptanceCriteria(c.body ?? "", cfg.fieldMap.acceptanceCriteriaHeading),
       labels: (c.labels?.nodes ?? []).map((l) => l.name), status: values.get(cfg.fieldMap.statusField) ?? "", rank,
       repo: c.repository.nameWithOwner,
-      fields: Object.fromEntries(cfg.fieldMap.readinessFields.filter((f) => values.has(f)).map((f) => [f, values.get(f)!])),
+      // The Priority field orders the claims (PBI 320), so it comes through beside the readiness fields. It's judged only
+      // when the repo lists it as a readiness field too.
+      fields: Object.fromEntries([...new Set([...cfg.fieldMap.readinessFields, "Priority"])].filter((f) => values.has(f)).map((f) => [f, values.get(f)!])),
+      ...(cfg.fieldMap.readinessFields.includes("Priority") ? {} : { orderOnly: ["Priority"] }),
       closed: c.state !== "OPEN", updatedAt: [raw.updatedAt, c.updatedAt ?? ""].sort().at(-1)!,
       ...(c.createdAt ? { createdAt: c.createdAt } : {}),
     };
   };
 
-  // ponytail: every read scans the whole board, 100 items a page; fine for a personal board, index by issue if it grows.
-  // externalId is the issue number, so a board mixing repos with clashing numbers resolves to the first one.
+  // Each read pages through the whole board, 100 items a page. A poll reads it once (PBI 470): listEligible hands the
+  // poller every item it found, and the writes after it find an item's repo and project item in what the last read
+  // saw, so none of them reads the board again. An item that read didn't see is looked for in a fresh read.
+  // externalId is the issue number, so a board mixing repos with clashing numbers resolves to the first one, and the
+  // poller resolves its board the same way. What a read saw is kept until the next read, a write made between polls
+  // included, so setStatus retries a refused project item with a fresh read.
+  let seen = new Map<string, Located>();
+  const boardName = `the board ${cfg.owner.login} project ${cfg.projectNumber}`;
   const scan = async (): Promise<Located[]> => {
     const p = await resolve();
     const gh = await board();
@@ -178,17 +187,21 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     let after: string | null = null;
     do {
       const res: any = await gh.graphql(ITEMS, { id: p.id, after });
-      const page = res.node.items;
+      const page = res?.node?.items;
+      if (!page) throw new Error(`reading ${boardName} failed: GitHub's answer had no project`);
       for (const raw of page.nodes as RawItem[]) {
         const item = toItem(raw, out.length + 1, p.id);
         if (item) out.push({ item, itemId: raw.id });
       }
       after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     } while (after);
+    const fresh = new Map<string, Located>();
+    for (const l of out) if (!fresh.has(l.item.externalId)) fresh.set(l.item.externalId, l);
+    seen = fresh;
     return out;
   };
   const locate = async (externalId: string): Promise<Located> => {
-    const found = (await scan()).find((l) => l.item.externalId === externalId);
+    const found = seen.get(externalId) ?? (await scan()).find((l) => l.item.externalId === externalId);
     if (!found) throw new Error(`no issue #${externalId} on project ${cfg.projectNumber}`);
     return found;
   };
@@ -232,7 +245,11 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     async subIssues(parentId) {
       const p = await ref(parentId);
       const list = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues", { ...p, per_page: 100 })).data as RestIssue[];
-      return list.map((i) => child(repoFromApi(i.repository_url, `${p.owner}/${p.repo}`), i));
+      // Each sub-issue comes with its body and who opened it, so a filed child is found by its split marker here,
+      // however old it is, and only one this App opened counts (PBI 226).
+      const own = await ownLogin();
+      return list.map((i) => ({ ...child(repoFromApi(i.repository_url, `${p.owner}/${p.repo}`), i), body: i.body ?? "",
+        openedByApp: i.user?.type === "Bot" && i.user.login === own }));
     },
     async findIssues(repo, text) {
       const [owner, name] = repo.split("/");
@@ -307,15 +324,16 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       // >= rather than >: timestamps have one-second precision, and the poller's upsert makes a repeat harmless.
       const items = all.map((l) => l.item).filter((i) => !i.closed && i.labels.includes(cfg.fieldMap.optInLabel) && i.updatedAt >= since);
       const newest = all.map((l) => l.item.updatedAt).sort().at(-1);
-      return { items, cursor: newest ?? since };
+      return { items, cursor: newest ?? since, board: all.map((l) => l.item) };
     },
 
     async getItem(externalId) {
       return (await scan()).find((l) => l.item.externalId === externalId)?.item ?? null;
     },
 
-    async openDependencies(externalId) {
-      const i = await issue(externalId);
+    async openDependencies(externalId, repo) {
+      const [owner, name] = repo ? repo.split("/") : [];
+      const i = owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
       const blockers = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { ...i, per_page: 100 })).data as { number: number; state: string }[];
       return blockers.filter((b) => b.state === "open").map((b) => String(b.number));
     },
@@ -345,6 +363,16 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
 
     async setStatus(externalId, status) {
+      // The last read's project item goes stale when the issue is taken off the board and put back, which gives it a
+      // new one, so a write refused for a remembered one tries again with a fresh read.
+      const remembered = seen.get(externalId);
+      if (remembered) {
+        try {
+          return await setItemStatus(remembered.itemId, status);
+        } catch {
+          seen.delete(externalId);
+        }
+      }
       const { itemId } = await locate(externalId);
       await setItemStatus(itemId, status);
     },
@@ -355,6 +383,23 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
 
     async close(externalId) {
       await (await app()).request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", { ...(await issue(externalId)), state: "closed", state_reason: "completed" });
+    },
+
+    // PBI 255: a filed issue carries the dedupe key as a marker, so a retry finds the App's own issue and files no
+    // second one, since findIssues trusts only the App's own issues. It gets the board's opt-in label along with the caller's, and goes on the board where the factory
+    // reads new work, so the poller takes it in as it does any item.
+    async fileItem({ title, body, labels, repo }, dedupeKey) {
+      if (!repo) throw new Error("filing an item needs a repo to open its issue in");
+      const marker = `<!-- factory:${dedupeKey} -->`;
+      // A retry after a lost answer finds the issue and still puts it on the board, which a second add leaves as it is.
+      const [owner, name] = repo.split("/");
+      const filed = (await splitBoard.findIssues(repo, marker))[0] ?? child(repo, (await (await app()).request("POST /repos/{owner}/{repo}/issues", {
+        owner, repo: name, title, body: `${marker}\n${body}`, labels: [...new Set([...labels, cfg.fieldMap.optInLabel])],
+      })).data as RestIssue);
+      const status = cfg.fieldMap.statusFor.Eligible ?? cfg.fieldMap.statusFor.NotReady;
+      if (status) await splitBoard.addToBoard(filed.externalId, status);
+      else await (await board()).graphql(ADD_TO_PROJECT, { project: (await resolve()).id, content: (await rest(filed.externalId)).node_id });
+      return filed.externalId;
     },
 
     parseWebhook: parseGitHubWebhook,

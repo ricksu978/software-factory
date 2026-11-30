@@ -200,7 +200,7 @@ async function runCell(c: Ctx, nextStage: "red" | "specify", decision: { kind: s
     async transition(b: Record<string, any>) { record("/transition", b); },
     async policyResults(b: Record<string, any>) { record("/policy-results", b); },
     async pr(b: Record<string, any>) { record("/pr", b); },
-    async checks() { return "success"; },
+    async checks() { return { status: "success", failedChecks: [] }; },
     async upload(b: Record<string, any>) { record("/upload-url", { kind: b.kind, stageId: b.stageId, attempt: b.attempt }); },
     async release() { record("/release"); },
   };
@@ -231,7 +231,7 @@ async function runCell(c: Ctx, nextStage: "red" | "specify", decision: { kind: s
         externalId: String(c.item), title: `Item ${c.item}`, acceptanceCriteria: Array.from({ length: criteria }, (_, i) => `Criterion ${i + 1} holds`),
         nextStage, decision, lockSha, lockedFiles: lockSha ? [featurePath(c.item)] : [], prNumber: null,
         repo: "acme/app", base: "main", branch: branchOf(c.item), configSha: "c0ffee", sopVersion: "0.1.0",
-        dodVerdicts: [], dodCheckedSha: null, trustedComments: [], stageAttempts: {},
+        dodVerdicts: [], dodCheckedSha: null, effort: "medium", trustedComments: [], stageAttempts: {},
       },
       agent,
       git: shellGit(dir, branchOf(c.item)),

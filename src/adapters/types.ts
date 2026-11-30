@@ -6,8 +6,19 @@ export type FactoryItem = {
   repo: string | null; fields: Record<string, string>; closed: boolean; updatedAt: string;
   /** When the item's issue was created, as an ISO time, where the backlog knows it (PBI 187). */
   createdAt?: string;
+  /**
+   * The names in `fields` that come through only to order the claims, such as Priority (PBI 320), and that the
+   * readiness check doesn't judge. A field the repo also lists as a readiness field isn't here.
+   */
+  orderOnly?: string[];
 };
-// fields holds the values of FieldMap.readinessFields, such as { Size: "8" }
+// fields holds the values of FieldMap.readinessFields, such as { Size: "8" }, and any field named in orderOnly
+
+/** The fields the readiness check judges: an item's fields without those that only order the claims (PBI 320). */
+export function judgedFields(fi: Pick<FactoryItem, "fields" | "orderOnly">): Record<string, string> {
+  const skip = new Set(fi.orderOnly ?? []);
+  return Object.fromEntries(Object.entries(fi.fields).filter(([k]) => !skip.has(k)));
+}
 
 export type FactoryWebhookEvent =
   | { kind: "item_changed"; externalId: string }
@@ -20,15 +31,26 @@ export type FactoryWebhookEvent =
 
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string }>;
+  /**
+   * The open, opted-in items changed since `cursor`. A backlog that reads its whole board to list them hands back every
+   * item that read found as `board` (PBI 470), so a poll looks each item up there and never reads the board again.
+   */
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>;
   getItem(externalId: string): Promise<FactoryItem | null>;
-  openDependencies(externalId: string): Promise<string[]>;
+  /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
+  openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;
   release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
+  /**
+   * PBI 255: files a new item on the board, in `repo`, with these labels and the board's own opt-in label, and answers
+   * its external id, so a caller never names the opt-in label itself. A second call
+   * with the same `dedupeKey` files nothing and answers the first item's id, as `comment` dedupes.
+   */
+  fileItem(p: { title: string; body: string; labels: string[]; repo: string | null }, dedupeKey: string): Promise<string>;
   parseWebhook(headers: Record<string, string>, body: unknown): FactoryWebhookEvent;
 }
 
@@ -72,6 +94,28 @@ export function withoutFactoryThreads<T extends { threadId: string; author: stri
   return comments.filter((c) => !factoryThread(first.get(c.threadId), trustedBot));
 }
 
+/**
+ * Why an item went back to address, as its `changes_requested` event names it (PBI 258): a trusted review's summary, a
+ * trusted comment in a thread that was unresolved when it was read, GitHub reporting the PR not mergeable, or CI failing
+ * on the PR's head (PBI 235).
+ */
+export type ChangeCause =
+  | { kind: "review"; author: string; body: string; submittedAt: string }
+  | { kind: "thread_comment"; threadId: string; author: string; body: string; submittedAt: string }
+  | { kind: "not_mergeable" }
+  /** PBI 235: CI failed on `sha`, the head of the PR, with each failed check, its URL and the tests it names as failing. */
+  | { kind: "ci_failed"; sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
+
+/** The newest of `causes` by `submittedAt`. On a tie a thread comment wins, since it holds the text the review asked with. */
+export function newestCause<T extends { kind: string; submittedAt: string }>(causes: T[]): T | null {
+  let best: T | null = null;
+  for (const c of causes) {
+    const d = best ? Date.parse(c.submittedAt) - Date.parse(best.submittedAt) : 1;
+    if (d > 0 || (d === 0 && c.kind === "thread_comment")) best = c;
+  }
+  return best;
+}
+
 export type Review = { id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string };
 
 /**
@@ -93,11 +137,71 @@ export type LineComment = { path: string; line: number; body: string };
 /** The review thread one of a posted review's line comments opened, by the id resolveThread and replyToThread take. */
 export type OpenedThread = { threadId: string; path: string; line: number; body: string };
 
+/** A check that failed on a commit, as the cell API hands it to a cell waiting on CI (PBI 232). */
+export type FailedCheck = { name: string; url: string; log: string | null };
+
+/**
+ * How many failed checks a CI failure's log finding gives a log (PBI 232). The repo host reads logs for these only, and
+ * gives the rest a null log, since the cell names them by name and URL alone.
+ */
+export const LOGGED_CHECKS = 5;
+
+/** How many lines from the end of a failed check's log the cell API returns. */
+export const FAILED_LOG_LINES = 100;
+
+/** How many characters of one line of a failed check's log the cell API keeps, the rest cut and marked with "…". */
+export const FAILED_LOG_LINE_CHARS = 500;
+
+/**
+ * How many characters of a failed check's log tail the cell API returns at most, kept from the end. A line cap alone
+ * still lets 100 lines reach 50k characters; the tail goes into a finding every later Green brief copies, so it must
+ * stay small next to the brief's context.
+ */
+export const FAILED_LOG_CHARS = 20_000;
+
+/**
+ * The last FAILED_LOG_LINES lines of `log`, joined by "\n", with a trailing newline and CRLFs dropped. A line longer
+ * than FAILED_LOG_LINE_CHARS is cut to that many and ends in "…", and when the tail is still longer than
+ * FAILED_LOG_CHARS its oldest characters go, from the start of a line, so a failing test that dumps a large blob can't
+ * swell the finding.
+ */
+export function logTail(log: string): string {
+  const lines = log.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").slice(-FAILED_LOG_LINES)
+    .map((l) => (l.length > FAILED_LOG_LINE_CHARS ? `${l.slice(0, FAILED_LOG_LINE_CHARS)}…` : l));
+  let total = lines.reduce((n, l) => n + l.length + 1, -1);
+  while (total > FAILED_LOG_CHARS && lines.length > 1) total -= lines.shift()!.length + 1;
+  return lines.join("\n");
+}
+
+/**
+ * The lines of one file a PR's diff covers on its new side, `from` to `to` inclusive, so a line comment on any of them
+ * is one GitHub can place (PBI 266). A file the PR doesn't change has no range.
+ */
+export type DiffRange = { path: string; from: number; to: number };
+
+/**
+ * CI's verdict on a commit. `failure` when a check failed, timed out or needs action. `pending` while one still runs.
+ * `cancelled` when no check failed or still runs and one was cancelled, as when a later push to the branch cancelled
+ * its run: that neither failed nor passed, so a commit whose only unpassed check was cancelled isn't green (PBI 423).
+ * `success` when every check passed, was skipped or ended neutral. `none` when no check has reported at all.
+ */
+export type CiStatus = "pending" | "success" | "failure" | "cancelled" | "none";
+
 /**
  * A named check CI reported on a commit, with the URL of its run (PBI 229). `pending` is a check still running, which
- * has reported nothing yet.
+ * has reported nothing yet. `cancelled` is a run that ended cancelled, as when a later push to the branch cancelled it,
+ * which neither failed nor passed (PBI 423).
  */
-export type CiCheck = { name: string; conclusion: "success" | "failure" | "pending"; url: string };
+export type CiCheck = {
+  name: string; conclusion: "success" | "failure" | "pending" | "cancelled"; url: string;
+  /** PBI 292: the tests a failed check names as failing, when its run reports them. Empty or absent when it names none. */
+  failingTests?: string[];
+  /**
+   * PBI 233: when the check's run finished, as an ISO time, when the host says. A check another app re-runs on request
+   * may finish again under the same run and URL, so only this tells its re-run apart from the run before.
+   */
+  completedAt?: string;
+};
 
 /** GitHub's `mergeable_state` for a PR, lower case. Only `clean` lets the factory merge (PBI 181). */
 export type MergeState = "clean" | "blocked" | "behind" | "unstable" | "unknown" | "dirty" | "draft" | "has_hooks";
@@ -116,6 +220,9 @@ export type MergeView = {
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
 export type MergeResult = { merged: true; sha: string } | { merged: false; reason: string };
 
+/** PBI 233: the checks a re-run started, and each named check the host refused to re-run, with why. */
+export type RerunAnswer = { rerun: string[]; refused: { check: string; reason: string }[] };
+
 export interface RepoHost {
   cellToken(repo: string): Promise<{ token: string; expiresAt: string }>;
   /**
@@ -124,13 +231,27 @@ export interface RepoHost {
    */
   missingPermissions?(repo: string): Promise<string[]>;
   openOrUpdatePr(p: { repo: string; branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
-  checksOnHead(repo: string, prNumber: number): Promise<"pending" | "success" | "failure">;
-  /** "none" means no check has reported on the sha at all, which the cell API turns into `none` after 10 minutes (Run contract 6). */
-  checksOnSha(repo: string, sha: string): Promise<"pending" | "success" | "failure" | "none">;
+  checksOnHead(repo: string, prNumber: number): Promise<Exclude<CiStatus, "none">>;
+  /**
+   * "none" means no check has reported on the sha at all, which the cell API turns into `none` after 10 minutes (Run
+   * contract 6). "cancelled" means no check failed or is still running and at least one was cancelled (PBI 423).
+   */
+  checksOnSha(repo: string, sha: string): Promise<CiStatus>;
+  /**
+   * The checks that failed on `sha`, each with its URL and the last 100 lines of its log, or a null log when the host
+   * can't give it (PBI 232). Only the first LOGGED_CHECKS failed checks carry a log; the rest have a null one. A check that passed, was skipped or ended neutral isn't one of them.
+   */
+  failedChecksOnSha(repo: string, sha: string): Promise<FailedCheck[]>;
   /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending for 60 minutes. */
   pendingChecksOnSha(repo: string, sha: string): Promise<string[]>;
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;
+  /**
+   * PBI 233: re-runs the named checks that failed on `sha`, once, so a flaky check gets a second go before a red CI is
+   * charged. Rejects when a named check didn't fail on `sha`, or when the host started no re-run at all. When it started
+   * some, it answers which checks it re-ran and which it refused, and why, so a partial re-run is still a re-run.
+   */
+  rerunChecksOnSha?(repo: string, sha: string, checks: string[]): Promise<RerunAnswer>;
   /** Whether `sha` is the head of `branch` or one of its ancestors, so a cell can only ask about its own commits. */
   onBranch(repo: string, branch: string, sha: string): Promise<boolean>;
   /**
@@ -145,16 +266,30 @@ export interface RepoHost {
    * `lastChangesRequestedAt` is the newest trusted review that requests changes or comments in a still-open thread, once
    * that comment has stood two minutes (Run contract 10). A thread `trustedBot` opened, the factory's own review's, never
    * counts, whoever replies inside it, and neither does a review requesting changes whose only text sits in such a
-   * thread (PBI 130).
+   * thread (PBI 130), or in a thread that is resolved when it's read (PBI 258).
    */
   prState(repo: string, prNumber: number, trustedLogins: string[], trustedBot?: string | null): Promise<{
     merged: boolean; mergeSha: string | null; open: boolean; mergeable: boolean | null; lastChangesRequestedAt: string | null;
+    /** The PR's head as it was read, so the poller reads CI on it with no second read of the PR (PBI 235). */
+    headSha?: string | null;
+    /** What `lastChangesRequestedAt` dates: the review summary or the thread comment (PBI 258). */
+    lastChangesRequested?: ChangeCause | null;
   }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
+  /**
+   * PBI 365: commits `files` to `branch` in one commit on top of the branch's head, each file's text its whole new
+   * content, and answers the new commit's sha. The control plane writes an approved feature change request this way.
+   */
+  commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>;
   defaultBranchSha(repo: string): Promise<string>;
   /** Every comment in the PR's unresolved review threads, then the review summaries that still stand. */
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>;
+  /**
+   * The PR's submitted reviews, oldest first, each with its author's login, its state and its body. The PR review stage
+   * reads the factory's own among them for the last round an earlier claim posted (PBI 318).
+   */
+  prReviews(repo: string, prNumber: number): Promise<Review[]>;
   /** Adds a reply to one review thread, as the address stage does when it answers a comment instead of changing code. */
   replyToThread(repo: string, threadId: string, body: string): Promise<void>;
   /** Posts a comment on the PR itself, as the address stage does to answer a review summary, which has no thread. */
@@ -166,10 +301,28 @@ export interface RepoHost {
    * threads apart from the ones people open (PBI 128).
    */
   postReview(p: { repo: string; prNumber: number; commitSha: string; body: string; comments: LineComment[] }): Promise<{ threads: OpenedThread[] }>;
+  /**
+   * The new-side line ranges of the PR's diff at `commitSha`, against the PR's base, which a line comment in a review
+   * at that commit must fall in (PBI 266). Null when the host can't give the whole diff, as GitHub can't past 300
+   * files, so the caller can't tell which lines it covers.
+   */
+  diffLines(repo: string, prNumber: number, commitSha: string): Promise<DiffRange[] | null>;
   /** Resolves one review thread by its id. Resolving a thread that's already resolved succeeds and changes nothing. */
   resolveThread(repo: string, threadId: string): Promise<void>;
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
   /** Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. */
   mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null }): Promise<MergeResult>;
+  /** PBI 255: each check run that reported on `sha`, with its outcome and its page. A cancelled run is reported as `cancelled`, since it proves nothing either way. Empty when none has. */
+  checkRuns(repo: string, sha: string): Promise<CheckRun[]>;
+  /** PBI 255: the log of the check run named `check` on `sha`, or null when the host keeps none. */
+  checkLog(repo: string, sha: string, check: string): Promise<string | null>;
+  /** PBI 255: the commit's first parent, which for a merge onto `main` is the main commit it was merged onto. Null for a root commit. */
+  firstParent(repo: string, sha: string): Promise<string | null>;
 }
+
+/**
+ * One check run on a commit (PBI 255). `pending`: it hasn't finished. `cancelled`: it ended cancelled, as when a later
+ * push cancelled it, so it proves nothing either way.
+ */
+export type CheckRun = { name: string; status: "pending" | "success" | "failure" | "cancelled"; url: string };

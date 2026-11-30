@@ -20,7 +20,6 @@ import { runCell } from "../../src/cell/engine.ts";
 import { shellGit } from "../../src/cell/git.ts";
 import { loadSop, stageAfter } from "../../src/config/sop.ts";
 import { cellApi, runToken } from "../../src/control/cell-api.ts";
-import { startServer } from "../../src/http/server.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
 import { withTx } from "../../src/store/db.ts";
 import { expireLeases } from "../../src/store/items.ts";
@@ -28,9 +27,9 @@ import { ctx as p8, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as p17, newItem, tick } from "./pbi-17.steps.ts";
 import { setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { CELL_SECRET, ctx as p89 } from "./pbi-89.steps.ts";
+import { pageText, serveCells, stageRows } from "./pbi-140.steps.ts";
 
 const REPO = "ricksu978/software-factory";
-const WAIT = "FACTORY_RESTART_WAIT_MINUTES";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop/default.yml"), "utf8");
 const migrationsDir = join(process.cwd(), "db", "migrations");
 /** Today's schema: the migrations that exist before this item's. This item's migration is the one the scenarios run. */
@@ -92,9 +91,6 @@ Before({ tags: "@pbi-239" }, function () {
   // PBI 140's steps read its context's clock, and PBI 17's scheduler its `now`. Both are this scenario's clock.
   (this as { pbi140?: unknown }).pbi140 = { clock: c.clock, logs: [], restore: [], renewals: [], origins: new Map(), steps: [] };
   p17(this).now = c.clock;
-  const wait = process.env[WAIT];
-  delete process.env[WAIT];
-  c.restore.push(() => (wait === undefined ? delete process.env[WAIT] : (process.env[WAIT] = wait)));
 });
 
 Before({ tags: "@pbi-239 and @db", ...long }, async function () {
@@ -284,12 +280,6 @@ async function itemAtGreen(world: object, name: string, cell: string, expires: D
   return run;
 }
 
-Given("item {string} is running in cell {string} with a live lease, at green attempt {int}, started and never reported", long, async function (name: string, cell: string, n: number) {
-  const c = ctx(this);
-  const run = await itemAtGreen(this, name, cell, minutesFrom(c.clock, 4));
-  await startedAttempt(need().pool, run, "green", n, minutesFrom(c.clock, -20));
-});
-
 Given("item {string} is running in cell {string} with a live lease, at green attempt {int}", long, async function (name: string, cell: string, n: number) {
   const c = ctx(this);
   const run = await itemAtGreen(this, name, cell, minutesFrom(c.clock, 4));
@@ -306,12 +296,12 @@ async function cellServer(world: object): Promise<Server> {
   if (!c.cellServer) {
     const s = p17(world);
     const sop = loadSop(SOP_TEXT);
-    c.cellServer = await startServer([cellApi({
+    c.cellServer = await serveCells(cellApi({
       pool: need().pool, secret: CELL_SECRET, repoHost: s.repoHost as never, backlogFor: () => s.backlog!.adapter as never,
       stageAfter: (_version, stageId) => stageAfter(sop, stageId), uploadUrl: async (path) => `http://blob.test/${path}`,
       gateway: { upstream: "http://model.test", ownerToken: () => "unused" }, webToolsOf: () => [],
       now: () => s.now ?? new Date(),
-    })], { port: 0 });
+    }));
   }
   return c.cellServer;
 }
@@ -341,21 +331,12 @@ When("cell {string} reports {word}'s attempt {int} as stopped", long, async func
   const c = ctx(this);
   c.reportAt = p17(this).now ?? c.clock;
   const a = await call(this, { runId: r.rows[0].run_id, generation: r.rows[0].generation }, "POST", "stage",
-    { stageId: stage, attempt: n, status: "stopped", model: "claude-opus-5-5", tokensIn: 0, tokensOut: 0, costUsd: 0 });
+    { stageId: stage, attempt: n, status: "stopped", model: "claude-opus-5-5", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 });
   assert.equal(a.status, 200, `the cell API answered ${JSON.stringify(a)}`);
 });
 
 Then("item {string}'s {word} attempt {int} is recorded as stopped", long, async function (name: string, stage: string, n: number) {
   stopped(await itemAttempt(this, name, stage, n), `item ${name}'s ${stage} attempt ${n}`);
-});
-
-Then("item {string}'s {word} attempt {int} is recorded as stopped, ended at the moment of that tick", long, async function (name: string, stage: string, n: number) {
-  const s = p17(this);
-  assert.ok(s.ticked, "the scheduler never ticked");
-  const a = await itemAttempt(this, name, stage, n);
-  const what = `item ${name}'s ${stage} attempt ${n}`;
-  stopped(a, what);
-  endedAt(a, s.now!, what);
 });
 
 Then("item {string}'s {word} attempt {int} has a message saying the cell's lease ran out", long, async function (name: string, stage: string, n: number) {
@@ -421,6 +402,8 @@ async function tickAndRun(world: object, name: string, mode: Engine["mode"]): Pr
     async transition(b: Record<string, any>) { e.calls.push({ route: "/transition", body: b }); },
     async policyResults(b: Record<string, any>) { e.calls.push({ route: "/policy-results", body: b }); },
     async pr(b: Record<string, any>) { e.calls.push({ route: "/pr", body: b }); },
+    // A stop the lease check at the boundary after green finds leaves no attempt open, so the cell releases its claim.
+    async release() { e.calls.push({ route: "/release", body: {} }); },
     async checks() { return "success"; },
     async upload() {},
   };
@@ -449,7 +432,7 @@ async function tickAndRun(world: object, name: string, mode: Engine["mode"]): Pr
         externalId: "482", title: "Item 482", acceptanceCriteria: ["Criterion 1 holds", "Criterion 2 holds", "Criterion 3 holds"],
         nextStage: ctxBody.nextStage, decision: null, lockSha: c.lockSha, lockedFiles: c.lockedFiles, prNumber: null,
         repo: "acme/app", base: "main", branch: "factory/pbi-482-r1", configSha: "c0ffee", sopVersion: "0.1.0",
-        dodVerdicts: [], dodCheckedSha: null, trustedComments: [], stageAttempts: ctxBody.stageAttempts, resume: ctxBody.resume ?? null,
+        dodVerdicts: [], dodCheckedSha: null, effort: ctxBody.effort, trustedComments: [], stageAttempts: ctxBody.stageAttempts, resume: ctxBody.resume ?? null,
       },
       agent: agent as never,
       git: shellGit(c.dir, "factory/pbi-482-r1"),
@@ -558,25 +541,31 @@ Given("item {string}'s green attempt {int} failed with the message {string}", lo
     [await itemRun(this, name), n, minutesFrom(c.clock, -5), minutesFrom(c.clock, -2), message]);
 });
 
-/** The Stages table's row for the attempt, as its HTML. */
-function stageRow(world: object, stage: string, n: number): string {
+/** The Stages table's row for the attempt on Run detail, as the SPA draws it. */
+function stageRow(world: object, stage: string, n: number) {
   const control = p89(world);
   assert.equal(control.status, 200, "Run detail didn't open");
-  const row = control.html!.split("<tr>").find((r) => r.startsWith(`<td>${stage}</td><td>${n}</td>`));
+  const row = stageRows(control.html!).find((r) => r.stage === stage && r.attempt === n);
   assert.ok(row, `Run detail has no ${stage} attempt ${n}`);
-  return row.slice(0, row.indexOf("</tr>"));
+  return row;
 }
 
-const cells = (row: string) => [...row.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((m) => m[1]);
-const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+/** The attempt as the API's Run detail read holds it. */
+function stageJson(world: object, stage: string, n: number) {
+  const stages = (p89(world).json as { stages?: { stage_id: string; attempt: number; status: string; transcript_ref: string | null }[] }).stages ?? [];
+  const s = stages.find((x) => x.stage_id === stage && x.attempt === n);
+  assert.ok(s, `the API's Run detail has no ${stage} attempt ${n}`);
+  return s;
+}
 
 function showsStatus(world: object, stage: string, n: number, status: string) {
-  assert.equal(cells(stageRow(world, stage, n))[2], status, `${stage}'s attempt ${n} shows as ${cells(stageRow(world, stage, n))[2]}`);
+  const row = stageRow(world, stage, n);
+  assert.equal(row.status, status, `${stage}'s attempt ${n} shows as ${row.status}`);
 }
 
 function showsLeaseMessage(world: object, stage: string, n: number) {
-  const row = text(stageRow(world, stage, n));
-  assert.match(row, LEASE_RAN_OUT, `${stage}'s attempt ${n} shows no message saying the cell's lease ran out: ${row}`);
+  const row = stageRow(world, stage, n);
+  assert.match(row.notes, LEASE_RAN_OUT, `${stage}'s attempt ${n} shows no message saying the cell's lease ran out: ${row.notes}`);
 }
 
 Then("green's attempt {int} shows the message saying the cell's lease ran out", function (n: number) {
@@ -584,15 +573,18 @@ Then("green's attempt {int} shows the message saying the cell's lease ran out", 
 });
 
 Then("green's attempt {int} shows no transcript link", function (n: number) {
-  assert.doesNotMatch(stageRow(this, "green", n), /<a href="\/blobs\//, `green's attempt ${n} links a transcript`);
+  assert.equal(stageJson(this, "green", n).transcript_ref, null, `the API gives green's attempt ${n} a transcript`);
+  assert.doesNotMatch(stageRow(this, "green", n).transcript, /<a\b/, `green's attempt ${n} links a transcript`);
 });
 
 Then("green's attempt {int} doesn't show {string}", function (n: number, shown: string) {
-  assert.ok(!text(stageRow(this, "green", n)).includes(shown), `green's attempt ${n} shows "${shown}"`);
+  assert.ok(!pageText(stageRow(this, "green", n).row).includes(shown), `green's attempt ${n} shows "${shown}"`);
 });
 
 Then("green's attempt {int} links its transcript", function (n: number) {
-  assert.match(stageRow(this, "green", n), new RegExp(`<a href="/blobs/transcripts/[0-9a-f-]{36}/green-${n}\\.jsonl">`), `green's attempt ${n} doesn't link its transcript`);
+  // Run detail links the attempt's transcript page (PBI 326), which reads the stored file the API names.
+  assert.match(stageRow(this, "green", n).transcript, new RegExp(`<a\\b[^>]*href="/runs/[0-9a-f-]{36}/transcripts/green/${n}"`), `green's attempt ${n} doesn't link its transcript`);
+  assert.match(stageJson(this, "green", n).transcript_ref ?? "", new RegExp(`^transcripts/[0-9a-f-]{36}/green-${n}\\.jsonl$`), `the API gives green's attempt ${n} no stored transcript`);
 });
 
 Then("green's attempt {int} shows as stopped, with the message saying the cell's lease ran out", function (n: number) {
@@ -602,7 +594,7 @@ Then("green's attempt {int} shows as stopped, with the message saying the cell's
 
 Then("green's attempt {int} shows as failed, with the message {string}", function (n: number, message: string) {
   showsStatus(this, "green", n, "failed");
-  assert.ok(text(stageRow(this, "green", n)).includes(message), `green's attempt ${n} doesn't show the message "${message}"`);
+  assert.ok(stageRow(this, "green", n).notes.includes(message), `green's attempt ${n} doesn't show the message "${message}"`);
 });
 
 // ---- AC-5: the migration ----

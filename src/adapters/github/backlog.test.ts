@@ -16,7 +16,7 @@ describe("githubBacklog", () => {
   });
 
   // An org-owned board goes through the installation client, so one stub serves both the board and the issues.
-  function orgBoard(comments: { body: string; user: { type: string } }[], failFirstLookup = false) {
+  function orgBoard(comments: { body: string; user: { type: string } }[], failFirstLookup = false, map: FieldMap = fieldMap) {
     const posted: string[] = [];
     let lookups = 0;
     const client = {
@@ -31,12 +31,12 @@ describe("githubBacklog", () => {
           return { organization: { projectV2: { id: "P1", fields: { nodes: [] } } } };
         }
         return { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
-          id: "I1", updatedAt: "2026-11-06T00:00:00Z", fieldValues: { nodes: [] },
+          id: "I1", updatedAt: "2026-11-06T00:00:00Z", fieldValues: { nodes: [{ field: { name: "Size" }, text: "3" }, { field: { name: "Priority" }, number: 1 }] },
           content: { number: 7, title: "t", body: "", state: "OPEN", createdAt: "2026-11-05T08:00:00Z", updatedAt: "2026-11-06T00:00:00Z", repository: { nameWithOwner: "o/r" }, labels: { nodes: [{ name: "factory" }] } },
         }] } } };
       },
     };
-    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap: map });
     return { adapter, posted };
   }
 
@@ -53,6 +53,15 @@ describe("githubBacklog", () => {
     const { adapter } = orgBoard([], true);
     await assert.rejects(adapter.getItem("7"), /rate limited/);
     assert.equal((await adapter.getItem("7"))?.externalId, "7");
+  });
+
+  test("Priority comes through to order the claims, and is judged only when it's a readiness field (PBI 320)", async () => {
+    const own = await orgBoard([]).adapter.getItem("7");
+    assert.deepEqual(own?.fields, { Size: "3", Priority: "1" });
+    assert.deepEqual(own?.orderOnly, ["Priority"]);
+    const judged = await orgBoard([], false, { ...fieldMap, readinessFields: ["Size", "Priority"] }).adapter.getItem("7");
+    assert.deepEqual(judged?.fields, { Size: "3", Priority: "1" });
+    assert.equal(judged?.orderOnly, undefined);
   });
 
   test("an item carries its issue's creation time (PBI 187)", async () => {
@@ -75,13 +84,14 @@ describe("githubBacklog: the split board (PBI 144)", () => {
       { id: 900, node_id: "N9", number: 9, title: "planted", body: "factory-split-k-1", html_url: "u9", user: { type: "User" } },
       { id: 800, node_id: "N8", number: 8, title: "a PR", body: "factory-split-k-1", html_url: "u8", user: { type: "Bot", login: "factory[bot]" }, pull_request: {} },
       { id: 700, node_id: "N7", number: 70, title: "other bot", body: "factory-split-k-1", html_url: "u70", user: { type: "Bot", login: "github-actions[bot]" } },
-      { id: 300, node_id: "N3", number: 3, title: "Card", body: "x factory-split-k-1", html_url: "u3", user: { type: "Bot", login: "factory[bot]" } },
+      { id: 300, node_id: "N3", number: 3, title: "Card", body: "x factory-split-k-1 <!-- factory:split-k-1 -->", html_url: "u3", user: { type: "Bot", login: "factory[bot]" } },
     ];
     const client = {
       async request(route: string, params: Record<string, any> = {}) {
         calls.push({ route, params });
         if (route === "GET /app") return { data: { id: 42, slug: "factory" } };
         if (route === "GET /repos/{owner}/{repo}/issues") return { data: recent };
+        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues") return { data: [recent[3], recent[0]] };
         if (route === "POST /repos/{owner}/{repo}/issues") return { data: { id: 500, node_id: "N5", number: 5, title: params.title, html_url: "u5" } };
         if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") {
           const user = params.issue_number === 3 ? { type: "Bot", login: "factory[bot]" } : { type: "User", login: "ann" };
@@ -105,12 +115,19 @@ describe("githubBacklog: the split board (PBI 144)", () => {
       },
     };
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
-    return { board: adapter.splitBoard, calls, edits };
+    return { board: adapter.splitBoard, calls, client, edits };
   }
 
   test("findIssues counts only the factory App's own issues, never a person's, another bot's or a PR", async () => {
     const { board } = splitClient();
     assert.deepEqual(await board.findIssues("o/r", "factory-split-k-1"), [{ externalId: "3", title: "Card", url: "u3" }]);
+  });
+
+  test("subIssues carries each sub-issue's body and whether the factory App opened it, so recovery needs no repo search (PBI 226)", async () => {
+    const { board, calls } = splitClient();
+    const subs = await board.subIssues("7");
+    assert.deepEqual(subs.map((x) => [x.externalId, x.body, x.openedByApp]), [["3", "x factory-split-k-1 <!-- factory:split-k-1 -->", true], ["9", "factory-split-k-1", false]]);
+    assert.ok(!calls.some((c) => c.route === "GET /repos/{owner}/{repo}/issues"));
   });
 
   test("a filed child is linked by its id, put on the board in the status and blocked by its blocker's id, off the board", async () => {
@@ -127,6 +144,32 @@ describe("githubBacklog: the split board (PBI 144)", () => {
     assert.ok(gql.some((v) => v.query.includes("updateProjectV2ItemFieldValue") && v.item === "I5" && v.option === "O1"));
     await board.addBlockedBy(c.externalId, "3");
     assert.deepEqual(calls.at(-1), { route: "POST /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", params: { owner: "o", repo: "r", issue_number: 5, issue_id: 300 } });
+  });
+
+  test("fileItem files an issue with the labels and its dedupe marker, and puts it on the board in the Eligible status (PBI 255)", async () => {
+    const { client, calls } = splitClient();
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1,
+      fieldMap: { ...fieldMap, optInLabel: "factory-work", statusFor: { ...fieldMap.statusFor, Eligible: "Backlog" } } });
+    assert.equal(await adapter.fileItem({ title: "main is red", body: "the body", labels: ["factory"], repo: "o/r" }, "main-break:abc"), "5");
+    const created = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/issues")!.params;
+    assert.deepEqual([created.title, created.body, created.labels], ["main is red", "<!-- factory:main-break:abc -->\nthe body", ["factory", "factory-work"]]);
+    const gql = calls.filter((x) => x.route === "graphql").map((x) => x.params);
+    assert.ok(gql.some((v) => v.query.includes("addProjectV2ItemById") && v.content === "N5"));
+    assert.ok(gql.some((v) => v.query.includes("updateProjectV2ItemFieldValue") && v.option === "O1"));
+  });
+
+  test("fileItem files nothing when the App already filed an issue with the dedupe marker, and answers that one, put on the board (PBI 255)", async () => {
+    const { client, calls } = splitClient();
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
+    assert.equal(await adapter.fileItem({ title: "t", body: "b", labels: ["factory"], repo: "o/r" }, "split-k-1"), "3");
+    assert.ok(!calls.some((c) => c.route === "POST /repos/{owner}/{repo}/issues"));
+    assert.ok(calls.some((c) => c.route === "graphql" && c.params.query.includes("addProjectV2ItemById") && c.params.content === "N3"));
+  });
+
+  test("fileItem refuses an item with no repo, since an issue needs one (PBI 255)", async () => {
+    const { client } = splitClient();
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
+    await assert.rejects(adapter.fileItem({ title: "t", body: "b", labels: [], repo: null }, "k"), /repo/);
   });
 
   test("authorship says whether this App opened the issue and who has edited its body since (PBI 264)", async () => {
@@ -201,4 +244,92 @@ describe("parseGitHubWebhook", () => {
     }
     assert.deepEqual(parseGitHubWebhook({}, undefined), { kind: "ignored" });
   });
+});
+
+describe("githubBacklog: one board read per poll (PBI 470)", () => {
+  type Node = { id: string; number: number; repo: string; labels?: string[] };
+  /** An org board of `nodes`, 100 a page, counting each page asked for, each REST call, and answering `noProject` on that page. */
+  function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }) {
+    const pages: number[] = [];
+    const rest: { route: string; params: Record<string, any> }[] = [];
+    const sets: string[] = [];
+    const client = {
+      async request(route: string, params: Record<string, any> = {}) {
+        rest.push({ route, params });
+        if (route.endsWith("/dependencies/blocked_by")) return { data: [{ number: 90, state: "closed" }, { number: 91, state: "open" }] };
+        return { data: [] };
+      },
+      async graphql(query: string, vars: Record<string, any> = {}) {
+        if (query.includes("projectV2(number")) {
+          return { organization: { projectV2: { id: "P1", fields: { nodes: [{ id: "F1", name: "Status", options: [{ id: "O1", name: "Todo" }] }] } } } };
+        }
+        if (query.includes("updateProjectV2ItemFieldValue")) {
+          sets.push(vars.item);
+          if (!nodes.some((x) => x.id === vars.item)) throw new Error(`Could not resolve to a node with the global id of '${vars.item}'`);
+          return {};
+        }
+        const n = vars.after ? Number(vars.after) + 1 : 1;
+        pages.push(n);
+        if (noProject?.page === n) return noProject.answer;
+        const more = n * 100 < nodes.length;
+        return { node: { items: { pageInfo: { hasNextPage: more, endCursor: more ? String(n) : null }, nodes: nodes.slice((n - 1) * 100, n * 100).map((x) => ({
+          id: x.id, updatedAt: "2026-11-06T00:00:00Z", fieldValues: { nodes: [] },
+          content: { number: x.number, title: "t", body: "", state: "OPEN", updatedAt: "2026-11-06T00:00:00Z", repository: { nameWithOwner: x.repo }, labels: { nodes: (x.labels ?? ["factory"]).map((name) => ({ name })) } },
+        })) } } };
+      },
+    };
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
+    return { adapter, pages, rest, sets };
+  }
+  const many = (count: number): Node[] => Array.from({ length: count }, (_, k) => ({ id: `I${k + 1}`, number: k + 1, repo: k % 2 ? "o/b" : "o/a" }));
+
+  test("listEligible hands back every item its one read found, the unlabelled ones too", async () => {
+    const { adapter, pages } = pagedBoard([...many(150), { id: "X", number: 500, repo: "o/a", labels: [] }]);
+    const listed = await adapter.listEligible(null);
+    assert.deepEqual(pages, [1, 2]);
+    assert.equal(listed.items.length, 150);
+    assert.equal(listed.board?.length, 151);
+    assert.ok(listed.board?.some((i) => i.externalId === "500"));
+  });
+
+  test("openDependencies given the item's repo asks only about that issue, and counts only open blockers", async () => {
+    const { adapter, pages, rest } = pagedBoard(many(150));
+    assert.deepEqual(await adapter.openDependencies("131", "acme/gadgets"), ["91"]);
+    assert.deepEqual(pages, []);
+    assert.deepEqual(rest.map((r) => [r.params.owner, r.params.repo, r.params.issue_number]), [["acme", "gadgets", 131]]);
+  });
+
+  test("after a board read, writes to an item take its repo and project item from that read, with no second one", async () => {
+    const { adapter, pages, rest } = pagedBoard(many(150));
+    await adapter.listEligible(null);
+    await adapter.openDependencies("132");
+    await adapter.claim("131");
+    await adapter.setStatus("131", "Todo");
+    assert.deepEqual(pages, [1, 2]);
+    assert.deepEqual(rest.map((r) => `${r.params.owner}/${r.params.repo}#${r.params.issue_number}`), ["o/b#132", "o/a#131"]);
+  });
+
+  test("a status write refused for a project item the last read saw, since replaced on the board, reads the board again and writes the new one", async () => {
+    const nodes = many(150);
+    const { adapter, pages, sets } = pagedBoard(nodes);
+    await adapter.listEligible(null);
+    nodes[130] = { ...nodes[130], id: "J131" };
+    await adapter.setStatus("131", "Todo");
+    assert.deepEqual(sets, ["I131", "J131"]);
+    assert.deepEqual(pages, [1, 2, 1, 2]);
+  });
+
+  for (const [how, answer] of [["names the project as null", { node: null }], ["leaves the project out", {}]] as const) {
+    for (const page of [1, 2]) {
+      test(`a board page ${page} whose answer ${how} fails the read naming the board, not with a TypeError`, async () => {
+        const { adapter } = pagedBoard(many(150), { page, answer });
+        await assert.rejects(adapter.listEligible(null), (e: Error) => {
+          assert.ok(!(e instanceof TypeError), String(e));
+          assert.match(e.message, /acme project 7/);
+          assert.match(e.message, /GitHub's answer had no project/);
+          return true;
+        });
+      });
+    }
+  }
 });

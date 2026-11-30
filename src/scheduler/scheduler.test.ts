@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import type { CheckRun } from "../adapters/types.ts";
 import { runToken } from "../control/cell-api.ts";
-import { clearRestartOnStart, restartWaitMs, setOverride, type OverrideKind } from "../store/overrides.ts";
+import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
-import { tick } from "./scheduler.ts";
+import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
 
 // The scenarios in features/pbi-17-scheduler.feature cover WIP, the brake, the kill switch, stop and re-queue. These
 // cover the rest of plan Task 13's list.
@@ -168,6 +169,53 @@ describe("scheduler", dbTest, () => {
     assert.equal((await db.pool.query("select reminders_sent from question where item_id = $1", [id])).rows[0].reminders_sent, 2);
   });
 
+  /** An item moved to FeatureChangeRequest `waited` before NOW, as PBI 364's cell API moves it. */
+  async function inFeatureChange(externalId: string, waited: number): Promise<{ id: string; runId: string }> {
+    const id = await item(externalId, "FeatureChangeRequest");
+    const runId = await openRun(id, `next_stage = 'green', feature_change = '[]'`);
+    await db.pool.query(
+      `insert into event (item_id, kind, actor, actor_id, payload, at) values ($1, 'transition', 'agent', $2, '{"event": "feature_change_requested", "from": "InProgress", "to": "FeatureChangeRequest"}', $3)`,
+      [id, runId, ago(waited)],
+    );
+    return { id, runId };
+  }
+
+  test("an item in FeatureChangeRequest gets a reminder at 2 days and at 4, once each, none saying it's abandoned, and is never abandoned (PBI 366)", async () => {
+    const { id, runId } = await inFeatureChange("1", 2 * DAY + 1);
+    await run();
+    await run(new Date(NOW.getTime() + 600_000));
+    assert.equal((await backlog.comments("1")).length, 1);
+    await run(new Date(NOW.getTime() + 2 * DAY));
+    await run(new Date(NOW.getTime() + 30 * DAY));
+    const comments = await backlog.comments("1");
+    assert.equal(comments.length, 2);
+    for (const c of comments) {
+      assert.match(c, /^Reminder: .*Product Owner's decision on its feature change request/);
+      assert.doesNotMatch(c, /abandon/i);
+    }
+    assert.equal((await db.pool.query("select feature_change_reminders from run where id = $1", [runId])).rows[0].feature_change_reminders, 2);
+    assert.equal((await state(id)).state, "FeatureChangeRequest");
+  });
+
+  test("an item first seen in FeatureChangeRequest past 4 days gets both reminders on one tick (PBI 366)", async () => {
+    await inFeatureChange("1", 4 * DAY + 1);
+    await run();
+    assert.equal((await backlog.comments("1")).length, 2);
+  });
+
+  test("an item in FeatureChangeRequest holds no WIP slot and counts toward review capacity (PBI 366)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 2");
+    await inFeatureChange("1", 3_600_000);
+    await item("2", "Queued");
+    await run();
+    assert.equal(started.length, 1, "the Queued item takes the slot");
+    await db.pool.query("update wip_policy set current_wip = 2");
+    await inFeatureChange("3", 3_600_000);
+    await item("4", "Queued");
+    await run();
+    assert.equal(started.length, 1, "two items in FeatureChangeRequest fill a review capacity of 2");
+  });
+
   test("a merge commit with no checks an hour after the merge fails the item, and a green one makes it Done", async () => {
     const silent = await item("1", "Accepted");
     await openRun(silent, `merge_sha = 'aaa1111', repo_id = '${repoId}'`);
@@ -181,6 +229,306 @@ describe("scheduler", dbTest, () => {
     assert.equal((await state(green)).state, "Done");
   });
 
+  // PBI 255: a red merge commit compared with its first parent. The scenarios cover the rest.
+  async function redMerge(externalId: string, sha: string, parent: string, mergeRuns: CheckRun[], parentRuns: CheckRun[], mergedAgo = 60_000) {
+    const id = await item(externalId, "Accepted");
+    await openRun(id, `merge_sha = '${sha}', repo_id = '${repoId}', pr_number = 9`);
+    await db.pool.query("insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 't', $2, 'transition', '{\"to\":\"Accepted\"}')", [ago(mergedAgo), id]);
+    repoHost.parents.set(`${REPO}@${sha}`, parent);
+    repoHost.runs.set(`${REPO}@${sha}`, mergeRuns);
+    repoHost.runs.set(`${REPO}@${parent}`, parentRuns);
+    repoHost.checks.set(`${REPO}@${sha}`, "failure");
+    return id;
+  }
+  const check = (name: string, status: CheckRun["status"]): CheckRun => ({ name, status, url: `https://github.com/${REPO}/runs/${name}` });
+
+  test("a red merge whose failed check still runs on its first parent waits a poll, and counts it passed after an hour (PBI 255)", async () => {
+    const id = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "pending")]);
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    await run(new Date(NOW.getTime() + 3_600_000));
+    assert.equal((await state(id)).state, "Failed");
+    assert.equal(backlog.filed.length, 1);
+  });
+
+  test("a red merge with no failed check run, as with CI that reports statuses, is charged and files no bug item (PBI 255)", async () => {
+    const id = await redMerge("1", "m1", "p1", [], []);
+    await run();
+    assert.equal((await state(id)).state, "Failed");
+    assert.equal(backlog.filed.length, 0);
+    assert.equal((await db.pool.query("select count(*)::int as n from main_break")).rows[0].n, 0);
+  });
+
+  test("a merge commit GitHub reads as cancelled, no check failed, isn't charged and waits on main (PBI 423)", async () => {
+    const id = await redMerge("1", "m1", "p1", [check("test", "cancelled"), check("lint", "success")], [check("test", "success")]);
+    repoHost.checks.set(`${REPO}@m1`, "cancelled");
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1"]);
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    assert.match((await backlog.comments("1")).join(), /was cancelled/);
+    assert.equal((await db.pool.query("select count(*)::int as n from main_break")).rows[0].n, 0);
+  });
+
+  test("a merge whose own run was cancelled by the next merge isn't charged: it waits on main and the next merge is charged with the break (PBI 255)", async () => {
+    const first = await redMerge("1", "m1", "p1", [check("test", "cancelled")], [check("test", "success")]);
+    const second = await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "cancelled")], 50_000);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run();
+    assert.equal((await state(first)).state, "Accepted");
+    assert.match((await backlog.comments("1")).join(), /was cancelled/);
+    assert.equal((await state(second)).state, "Failed");
+    assert.deepEqual((await db.pool.query("select merge_sha from main_break")).rows, [{ merge_sha: "m2" }]);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await run();
+    assert.equal((await state(first)).state, "Done");
+  });
+
+  test("a bug item names no label of its own, so the board adds only its own opt-in label (PBI 255)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    const fileItem = backlog.adapter.fileItem;
+    const asked: string[][] = [];
+    backlog.adapter.fileItem = async (p, key) => { asked.push(p.labels); return fileItem(p, key); };
+    await run();
+    backlog.adapter.fileItem = fileItem;
+    assert.deepEqual(asked, [[]]);
+  });
+
+  test("a bug item whose filing fails is filed on a later tick, and once (PBI 255)", async () => {
+    const id = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    const fileItem = backlog.adapter.fileItem;
+    backlog.adapter.fileItem = async () => { throw new Error("GitHub is down"); };
+    await run();
+    assert.equal((await state(id)).state, "Failed");
+    assert.equal(backlog.filed.length, 0);
+    backlog.adapter.fileItem = fileItem;
+    await run();
+    await run();
+    assert.equal(backlog.filed.length, 1);
+    assert.equal((await db.pool.query("select bug_external_id from main_break")).rows[0].bug_external_id, backlog.filed[0]);
+  });
+
+  test("a break that clears before its bug item could be filed gets none (PBI 255)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    const fileItem = backlog.adapter.fileItem;
+    backlog.adapter.fileItem = async () => { throw new Error("GitHub is down"); };
+    await run();
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await run();
+    backlog.adapter.fileItem = fileItem;
+    await run();
+    assert.equal((await db.pool.query("select cleared_sha from main_break")).rows[0].cleared_sha, "f1");
+    assert.equal(backlog.filed.length, 0);
+  });
+
+  test("a bug item stops coming first once main is green again (PBI 255)", async () => {
+    const charged = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    await run();
+    const bug = await item(backlog.filed[0], "Queued", "priority = 0");
+    const urgent = await item("90", "Queued", "priority = 9");
+    assert.ok(charged && bug && urgent);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run();
+    assert.ok((await db.pool.query("select cleared_sha from main_break where bug_item_id = $1", [bug])).rows[0]?.cleared_sha === "f1");
+    await db.pool.query("update wip_policy set current_wip = 1");
+    await run();
+    assert.equal((await state(urgent)).state, "InProgress");
+    assert.equal((await state(bug)).state, "Queued");
+  });
+
+  test("a bug item whose merge leaves main red with the same checks is charged, not set to wait (PBI 255)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    await run();
+    const bug = await redMerge(backlog.filed[0], "m2", "m1", [check("test", "failure")], [check("test", "failure")]);
+    await db.pool.query("update main_break set bug_item_id = $1", [bug]);
+    await run();
+    assert.equal((await state(bug)).state, "Failed");
+    assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [bug])).rows[0].waits_on_branch, null);
+    assert.equal(backlog.filed.length, 1);
+    assert.equal((await db.pool.query("select count(*)::int as n from main_break where cleared_at is null")).rows[0].n, 1);
+  });
+
+  test("one read of main per pass answers every waiting item and standing break on it (PBI 255)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    const second = await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "failure")], 50_000);
+    const third = await redMerge("3", "m3", "m2", [check("test", "failure")], [check("test", "failure")], 40_000);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2", "m3"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run();
+    const commitsAfter = repoHost.commitsAfter;
+    const asked: string[] = [];
+    repoHost.commitsAfter = async (repo, branch, sha) => { asked.push(sha); return commitsAfter(repo, branch, sha); };
+    await run();
+    assert.deepEqual(asked, ["m1"]);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2", "m3", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    asked.length = 0;
+    await run();
+    repoHost.commitsAfter = commitsAfter;
+    assert.deepEqual(asked, ["m1"]);
+    assert.equal((await state(second)).state, "Done");
+    assert.equal((await state(third)).state, "Done");
+    assert.equal((await db.pool.query("select cleared_sha from main_break")).rows[0].cleared_sha, "f1");
+  });
+
+  test("a red main's failed commits are read once per recheck window, not every tick, and a re-run turned green is seen after it (PBI 255)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    const second = await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "failure")], 50_000);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2", "x1", "x2"]);
+    for (const sha of ["x1", "x2"]) repoHost.checks.set(`${REPO}@${sha}`, "failure");
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const ciMemo: CiMemo = new Map();
+    const memoRun = (now: Date) =>
+      tick({ pool: db.pool, launcher, now, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", ciMemo });
+    await memoRun(NOW);
+    await memoRun(NOW);
+    const checksOnSha = repoHost.checksOnSha;
+    const read: string[] = [];
+    repoHost.checksOnSha = async (repo, sha) => { read.push(sha); return checksOnSha(repo, sha); };
+    await memoRun(new Date(NOW.getTime() + 15_000));
+    assert.equal(read.length, 0);
+    repoHost.checks.set(`${REPO}@x2`, "success");
+    await memoRun(new Date(NOW.getTime() + FAILED_RECHECK_MS));
+    repoHost.checksOnSha = checksOnSha;
+    assert.ok(read.includes("x2"));
+    assert.equal((await state(second)).state, "Done");
+    assert.equal((await db.pool.query("select cleared_sha from main_break")).rows[0].cleared_sha, "x2");
+  });
+
+  test("a merge onto a main already red with no standing break records the break at its first parent, charges nothing and files no bug item (PBI 255)", async () => {
+    const first = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "failure")]);
+    const second = await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "failure")], 50_000);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run();
+    await run();
+    assert.equal((await state(first)).state, "Accepted");
+    assert.equal((await state(second)).state, "Accepted");
+    assert.equal(backlog.filed.length, 0);
+    const breaks = (await db.pool.query("select merge_sha, item_id, failed_checks, cleared_at from main_break")).rows;
+    assert.deepEqual(breaks, [{ merge_sha: "p1", item_id: null, failed_checks: [{ name: "test", url: `https://github.com/${REPO}/runs/test`, tests: [] }], cleared_at: null }]);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await run();
+    assert.equal((await state(first)).state, "Done");
+    assert.equal((await db.pool.query("select cleared_sha from main_break")).rows[0].cleared_sha, "f1");
+  });
+
+  test("a merge found broken after a later merge recorded main red at it uncharged takes that break over and files its bug item (PBI 255)", async () => {
+    const first = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "pending")]);
+    const second = await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "failure")], 50_000);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run();
+    assert.equal((await state(first)).state, "Accepted");
+    assert.equal((await db.pool.query("select item_id from main_break where merge_sha = 'm1'")).rows[0].item_id, null);
+    repoHost.runs.set(`${REPO}@p1`, [check("test", "success")]);
+    await run();
+    assert.equal((await state(first)).state, "Failed");
+    assert.equal((await state(second)).state, "Accepted");
+    const breaks = (await db.pool.query("select merge_sha, item_id, pr_number, bug_external_id from main_break")).rows;
+    assert.equal(breaks.length, 1);
+    assert.deepEqual(breaks[0], { merge_sha: "m1", item_id: first, pr_number: 9, bug_external_id: backlog.filed[0] });
+    assert.equal(backlog.filed.length, 1);
+  });
+
+  test("a merge found broken after the uncharged break recorded at it cleared takes it over and files no bug item (PBI 255)", async () => {
+    const first = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "pending")]);
+    await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "failure")], 50_000);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run();
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await run();
+    assert.equal((await db.pool.query("select cleared_sha from main_break where merge_sha = 'm1'")).rows[0].cleared_sha, "f1");
+    repoHost.runs.set(`${REPO}@p1`, [check("test", "success")]);
+    await run();
+    assert.equal((await state(first)).state, "Failed");
+    assert.equal((await db.pool.query("select item_id from main_break where merge_sha = 'm1'")).rows[0].item_id, first);
+    assert.equal(backlog.filed.length, 0);
+  });
+
+  // PBI 369: an item that failed its Definition of Done on main is re-checked every failed_recheck_hours hours. The
+  // scenarios cover the rest.
+  const HOUR = 3_600_000;
+  async function failedMerge(externalId: string, sha: string, parent: string, mergeRuns: CheckRun[], parentRuns: CheckRun[], failedAgo = 0, event = "dod_failed") {
+    const id = await redMerge(externalId, sha, parent, mergeRuns, parentRuns, failedAgo + HOUR);
+    await db.pool.query("update item set state = 'Failed' where id = $1", [id]);
+    await db.pool.query(
+      "insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 't', $2, 'transition', $3)",
+      [ago(failedAgo), id, JSON.stringify({ from: "Accepted", to: "Failed", event })],
+    );
+    repoHost.branches.set(`${REPO}@main`, [parent, sha]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    return id;
+  }
+  const rechecks = async (id: string) =>
+    (await db.pool.query<{ at: Date }>("select at from event where item_id = $1 and kind = 'recheck' order by at", [id])).rows.map((r) => r.at.toISOString());
+  const later = (ms: number) => new Date(NOW.getTime() + ms);
+
+  test("a Failed item is first re-checked 8 hours after it failed, and one on a main already red goes back to Accepted and waits on main (PBI 369)", async () => {
+    const id = await failedMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "failure")]);
+    const before = (await backlog.comments("1")).length;
+    await run(later(8 * HOUR - 60_000));
+    assert.deepEqual(await rechecks(id), []);
+    assert.equal((await state(id)).state, "Failed");
+    await run(later(8 * HOUR));
+    assert.deepEqual(await rechecks(id), [later(8 * HOUR).toISOString()]);
+    assert.equal((await state(id)).state, "Accepted");
+    const moves = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rechecked'", [id])).rows;
+    assert.deepEqual(moves.map((m) => [m.payload.from, m.payload.to]), [["Failed", "Accepted"]]);
+    assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [id])).rows[0].waits_on_branch, "main");
+    const comments = (await backlog.comments("1")).slice(before);
+    assert.equal(comments.length, 1);
+    assert.match(comments[0], /re-check/i);
+    assert.match(comments[0], /m1/);
+    assert.match(comments[0], /p1/);
+    await run(later(16 * HOUR));
+    assert.equal((await backlog.comments("1")).length, before + 1);
+    assert.equal((await rechecks(id)).length, 1);
+  });
+
+  test("a merge that still broke main stays Failed with no comment, and is re-checked again failed_recheck_hours later (PBI 369)", async () => {
+    repoHost.files.set(`${REPO}@main:.factory/config.yml`, "failed_recheck_hours: 2\n");
+    const id = await failedMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    const before = (await backlog.comments("1")).length;
+    for (const h of [1, 2, 3, 4]) await run(later(h * HOUR));
+    assert.deepEqual(await rechecks(id), [later(2 * HOUR).toISOString(), later(4 * HOUR).toISOString()]);
+    assert.equal((await state(id)).state, "Failed");
+    assert.equal((await backlog.comments("1")).length, before);
+    assert.equal(backlog.filed.length, 0);
+  });
+
+  test("a merge commit whose CI now passes goes back to Accepted, and is Done on the next pass (PBI 369)", async () => {
+    const id = await failedMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")], 8 * HOUR);
+    repoHost.runs.set(`${REPO}@m1`, [check("test", "success")]);
+    repoHost.checks.set(`${REPO}@m1`, "success");
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    assert.match((await backlog.comments("1")).at(-1)!, /now passes/);
+    await run(later(60_000));
+    assert.equal((await state(id)).state, "Done");
+  });
+
+  test("an item that went to Failed for another reason is never re-checked (PBI 369)", async () => {
+    const id = await failedMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "failure")], 8 * HOUR, "retries_exhausted");
+    await run(later(HOUR));
+    assert.deepEqual(await rechecks(id), []);
+    assert.equal((await state(id)).state, "Failed");
+  });
+
+  test("a config whose failed_recheck_hours is wrong re-checks every 8 hours (PBI 369)", async () => {
+    repoHost.files.set(`${REPO}@main:.factory/config.yml`, "failed_recheck_hours: nope\n");
+    const id = await failedMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")], 8 * HOUR);
+    await run();
+    assert.equal((await rechecks(id)).length, 1);
+  });
+
   test("re-queueing an Abandoned item with its sign-off still open sends it back to SignOff with a fresh clock", async () => {
     const id = await item("1", "Abandoned", "held = true");
     await openRun(id, "next_stage = 'sign-off'");
@@ -190,6 +538,9 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await state(id), { state: "SignOff", held: false });
     const q = (await db.pool.query("select asked_at, reminders_sent from question where item_id = $1", [id])).rows[0];
     assert.deepEqual(q, { asked_at: NOW, reminders_sent: 0 });
+    // The board comment quotes the question again, from the transition's payload (PBI 219).
+    const ev = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'reopened_signoff'", [id])).rows[0];
+    assert.equal(ev.payload.question, "q");
   });
 
   test("re-queueing an item withdrawn from NotReady sends it back to Eligible, not Queued (PBI 168)", async () => {
@@ -203,18 +554,81 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await state(id), { state: "Eligible", held: false });
   });
 
-  test("re-queueing a Failed item whose PR merged starts a new run, numbered one higher, on a new branch", async () => {
+  test("re-queueing a Failed item whose PR merged sends it to Accepted on the same run, waiting on main, with no new run (PBI 440)", async () => {
     const id = await item("1", "Failed");
+    await openRun(id, `merge_sha = 'abc1234', run_number = 1, branch = 'factory/pbi-1-r1', repo_id = '${repoId}', config_sha = 'x'`);
+    await override("requeue", id);
+    await run();
+    const runs = (await db.pool.query("select run_number, ended_at is not null as ended, branch, waits_on_branch from run where item_id = $1 order by run_number", [id])).rows;
+    assert.deepEqual(runs, [{ run_number: 1, ended: false, branch: "factory/pbi-1-r1", waits_on_branch: "main" }]);
+    assert.deepEqual(await state(id), { state: "Accepted", held: false });
+    const moves = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition'", [id])).rows;
+    assert.deepEqual(moves.map((m) => [m.payload.from, m.payload.to, m.payload.event]), [["Failed", "Accepted", "requeued_merged"]]);
+    assert.deepEqual(started, []);
+  });
+
+  test("re-queueing a Failed item whose PR a person merged unrecorded records the merge and sends it to Accepted (PBI 440)", async () => {
+    const id = await item("1", "Failed");
+    await openRun(id, `next_stage = 'address', pr_number = 9, run_number = 1, repo_id = '${repoId}', config_sha = 'x'`);
+    repoHost.prs.push({
+      number: 9, repo: REPO, branch: "factory/pbi-1-r1", base: "main", title: "t", body: "", headSha: null, open: false, merged: true,
+      mergeSha: "m3rg001", mergeable: null, reviewers: [], comments: [], reviews: [],
+    });
+    await override("requeue", id);
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    const r = (await db.pool.query("select merge_sha, waits_on_branch, ended_at from run where item_id = $1", [id])).rows;
+    assert.deepEqual(r, [{ merge_sha: "m3rg001", waits_on_branch: "main", ended_at: null }]);
+  });
+
+  test("an Abandoned item whose PR merged still gets a new run when re-queued", async () => {
+    const id = await item("1", "Abandoned");
     await openRun(id, `merge_sha = 'abc1234', run_number = 1, branch = 'factory/pbi-1-r1', repo_id = '${repoId}', config_sha = 'x'`);
     await db.pool.query("update wip_policy set current_wip = 0");
     await override("requeue", id);
     await run();
-    const runs = (await db.pool.query("select run_number, ended_at is not null as ended, next_stage, branch from run where item_id = $1 order by run_number", [id])).rows;
-    assert.deepEqual(runs, [
-      { run_number: 1, ended: true, next_stage: null, branch: "factory/pbi-1-r1" },
-      { run_number: 2, ended: false, next_stage: "understand", branch: null },
-    ]);
+    const runs = (await db.pool.query("select run_number, ended_at is not null as ended, next_stage from run where item_id = $1 order by run_number", [id])).rows;
+    assert.deepEqual(runs, [{ run_number: 1, ended: true, next_stage: null }, { run_number: 2, ended: false, next_stage: "understand" }]);
     assert.equal((await state(id)).state, "Queued");
+  });
+
+  test("a re-queued merged item is Done only once CI passes on a main commit that still has its feature files (PBI 440)", async () => {
+    const id = await item("1", "Failed");
+    const files = ["features/pbi-1-a.feature", "features/pbi-2-b.feature"];
+    await openRun(id, `merge_sha = 'm1', run_number = 1, repo_id = '${repoId}', config_sha = 'x', locked_files = '{${files.join(",")}}'`);
+    repoHost.branches.set(`${REPO}@main`, ["m1", "r1", "s1"]);
+    // r1 reverted one of the files and is green; s1 brought it back and isn't green yet.
+    repoHost.files.set(`${REPO}@r1:${files[1]}`, "b");
+    repoHost.checks.set(`${REPO}@r1`, "success");
+    for (const f of files) repoHost.files.set(`${REPO}@s1:${f}`, "x");
+    await override("requeue", id);
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    assert.deepEqual((await db.pool.query("select features_missing from run where item_id = $1", [id])).rows[0].features_missing, [files[0]]);
+    await run(later(60_000));
+    assert.equal((await state(id)).state, "Accepted");
+    repoHost.checks.set(`${REPO}@s1`, "success");
+    await run(later(120_000));
+    assert.equal((await state(id)).state, "Done");
+    assert.equal((await db.pool.query("select features_missing from run where item_id = $1", [id])).rows[0].features_missing, null);
+  });
+
+  test("a re-queued merged item held back by missing feature files reads its green commit's files once, not every tick (PBI 440)", async () => {
+    const id = await item("1", "Failed");
+    const files = ["features/pbi-1-a.feature", "features/pbi-1-b.feature", "features/pbi-1-c.feature"];
+    await openRun(id, `merge_sha = 'm1', run_number = 1, repo_id = '${repoId}', config_sha = 'x', locked_files = '{${files.join(",")}}'`);
+    repoHost.branches.set(`${REPO}@main`, ["m1", "r1"]);
+    repoHost.checks.set(`${REPO}@r1`, "success");
+    let reads = 0;
+    const readFile = repoHost.readFile.bind(repoHost);
+    repoHost.readFile = async (...a) => { if (a[1] === "r1") reads++; return readFile(...a); };
+    await override("requeue", id);
+    const filesMemo: FilesMemo = new Map();
+    for (let i = 0; i < 10; i++) {
+      await tick({ pool: db.pool, launcher, now: later(i * 15_000), killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", filesMemo });
+    }
+    assert.equal((await state(id)).state, "Accepted");
+    assert.equal(reads, files.length);
   });
 
   test("re-queueing an Abandoned item whose PR a person closed resumes its run at open-pr", async () => {
@@ -374,8 +788,8 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(kills, [{ cleared_by: operator }]);
   });
 
-  // PBI 140: Prepare restart. A restart override starts nothing, and once its wrap-up runs out it stops every cell still
-  // running, records each open attempt stopped and sends the item back to Queued at the stage it was in.
+  // PBI 140: Prepare restart. A restart override starts nothing. PBI 300: it never stops a cell either, however long the
+  // cell runs, so each cell wraps up in its own time and its attempt stays open until the cell reports it.
   const prepared = async (minutesAgo: number) => {
     await override("restart");
     await db.pool.query("update override set created_at = $1 where kind = 'restart'", [ago(minutesAgo * 60_000)]);
@@ -387,7 +801,7 @@ describe("scheduler", dbTest, () => {
     return { id, runId };
   };
 
-  test("a restart being prepared starts nothing and stops no cell before its wrap-up runs out", async () => {
+  test("a restart being prepared starts nothing and stops no cell", async () => {
     await item("1", "Queued");
     await running("2", "cell-2");
     await prepared(14);
@@ -396,46 +810,29 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(stopped, []);
   });
 
-  test("when the wrap-up runs out, each cell still running is stopped, its attempt recorded stopped and its item queued at its stage", async () => {
+  test("hours after a restart was prepared, a running cell isn't stopped and its attempt stays open", async () => {
     const a = await running("2", "cell-2");
-    await prepared(15);
+    await prepared(180);
     await run();
-    assert.deepEqual(stopped, ["cell-2"]);
-    assert.equal((await state(a.id)).state, "Queued");
+    assert.deepEqual(stopped, []);
+    assert.equal((await state(a.id)).state, "InProgress");
     const attempt = (await db.pool.query("select status, ended_at from stage_run where run_id = $1", [a.runId])).rows[0];
-    assert.equal(attempt.status, "stopped");
-    assert.ok(attempt.ended_at);
-    assert.equal((await db.pool.query("select next_stage from run where id = $1", [a.runId])).rows[0].next_stage, "green");
+    assert.deepEqual(attempt, { status: "started", ended_at: null });
     assert.deepEqual(started, [], "the factory still starts nothing until it restarts");
   });
 
-  test("FACTORY_RESTART_WAIT_MINUTES sets the wrap-up", async () => {
+  test("FACTORY_RESTART_WAIT_MINUTES stops nothing", async () => {
     const before = process.env.FACTORY_RESTART_WAIT_MINUTES;
-    process.env.FACTORY_RESTART_WAIT_MINUTES = "5";
+    process.env.FACTORY_RESTART_WAIT_MINUTES = "0";
     try {
       await running("2", "cell-2");
       await prepared(5);
       await run();
-      assert.deepEqual(stopped, ["cell-2"]);
+      assert.deepEqual(stopped, []);
     } finally {
       if (before === undefined) delete process.env.FACTORY_RESTART_WAIT_MINUTES;
       else process.env.FACTORY_RESTART_WAIT_MINUTES = before;
     }
-  });
-
-  test("a restart's stop that fails leaves that item running and still stops the others", async () => {
-    const a = await running("2", "cell-2");
-    const b = await running("3", "cell-3");
-    const real = launcher.stop;
-    launcher.stop = async (name: string) => {
-      if (name === "cell-2") throw new Error("no such container");
-      return real(name);
-    };
-    await prepared(15);
-    await run();
-    assert.deepEqual(stopped, ["cell-3"]);
-    assert.equal((await state(a.id)).state, "InProgress");
-    assert.equal((await state(b.id)).state, "Queued");
   });
 
   test("clearRestartOnStart clears only the restart override, and resume clears one too", async () => {
@@ -448,14 +845,6 @@ describe("scheduler", dbTest, () => {
     await override("resume");
     const restarts = (await db.pool.query("select cleared_by from override where kind = 'restart' order by created_at")).rows;
     assert.equal(restarts.at(-1).cleared_by, operator);
-  });
-
-  test("restartWaitMs reads FACTORY_RESTART_WAIT_MINUTES and falls back to 15 minutes", () => {
-    assert.equal(restartWaitMs({}), 15 * 60_000);
-    assert.equal(restartWaitMs({ FACTORY_RESTART_WAIT_MINUTES: "5" }), 5 * 60_000);
-    assert.equal(restartWaitMs({ FACTORY_RESTART_WAIT_MINUTES: "soon" }), 15 * 60_000);
-    assert.equal(restartWaitMs({ FACTORY_RESTART_WAIT_MINUTES: "-1" }), 15 * 60_000);
-    assert.equal(restartWaitMs({ FACTORY_RESTART_WAIT_MINUTES: "0" }), 0);
   });
 
   test("an override with a blank reason is refused", async () => {

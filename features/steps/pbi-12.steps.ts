@@ -6,6 +6,7 @@ import type { BacklogAdapter, FactoryItem, RepoHost } from "../../src/adapters/t
 import type { SplitDeps } from "../../src/gate/split.ts";
 import type { Judge as GateJudge } from "./pbi-13.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
+import { resumesFrom as cellResumesFrom } from "./pbi-18.steps.ts";
 
 // Shares PBI 4's database. Each scenario starts with empty item, source, repo and user tables, a fake board, a fake
 // repo host holding one repo with valid readiness files, and a judge whose answer the steps set. The poller loads
@@ -37,6 +38,8 @@ export type Ctx = {
   asked: Map<string, number>;
   /** PBI 261: a judge that fails only the line with this text, with this reason. Only read while `judge` is "fail". */
   failText?: { text: string; reason: string };
+  /** PBI 414: a judge that fails each of these lines, with its reason. Read before failLine while `judge` is "fail". */
+  failLines?: { index: number; reason: string }[];
   /** PBI 261: every dor.md line the judge was asked about, by external id. */
   askedLines?: Map<string, string[]>;
   /** PBI 261: run before each poll, as the worker's fetch of `main` is. */
@@ -57,7 +60,30 @@ export type Ctx = {
    */
   metered?: GateJudge;
   polls: number;
+  /** PBI 258: webhook deliveries a scenario made, which act in place of a poll. */
+  deliveries?: number;
   error?: unknown;
+  /**
+   * PBI 255: what else each poll runs once the poller has, such as the scheduler's CI check on merged items. A throw
+   * counts as the poll's failure.
+   */
+  afterPoll?: () => Promise<void>;
+  /** PBI 255: what ran in place of a poll, such as the scheduler's claim, so a Then on the factory's state needn't follow one. */
+  ranOther?: string;
+  /** PBI 395: keys the judge's last line carries beside its flags, such as the factory rules it finds the item changes. */
+  lastLine?: Record<string, unknown>;
+  /** PBI 395: more dependencies each poll hands pollOnce, such as the factory's own repo. */
+  deps?: Record<string, unknown>;
+  /** PBI 439: the judge's whole reply, scripted per item text. Unset, the reply comes from `judge` and the fields above. */
+  judgeOverride?: Judge;
+  /** PBI 444: keys the judge's last line carries for this item, read on each ask, after `lastLine`. */
+  lastLineFor?: (item: FactoryItem, dor: { criteria: { index: number; text: string }[] }) => Record<string, unknown>;
+  /** PBI 440: the repo PBI 168's "the factory holds item <n> in state" puts its item in. Unset, it's REPO. */
+  holdRepo?: () => string;
+  /** PBI 440: run once PBI 168's "the factory holds item <n> in state" has put its item in place, with its row's id. */
+  onHold?: (extId: string, itemId: string) => Promise<void>;
+  /** PBI 470: the poll is meant to fail, so "When the poller runs once" leaves its error for a Then to read. */
+  failureExpected?: boolean;
 };
 
 export function ctx(world: object): Ctx {
@@ -71,12 +97,14 @@ const judge = (c: Ctx): Judge => async (item, dor, spent) => {
   if (c.askedLines) c.askedLines.set(item.externalId, [...(c.askedLines.get(item.externalId) ?? []), ...dor.criteria.map((cr) => cr.text)]);
   if (c.metered) await c.metered(item, dor as never, spent);
   if (c.judge === "throw") throw new Error("usage limit reached");
+  if (c.judgeOverride) return c.judgeOverride(item, dor, spent);
   const line = ({ index, text }: { index: number; text: string }) => {
-    const failed = c.judge === "fail" && (c.failText ? c.failText.text === text : !c.failLine || c.failLine.index === index);
-    const reason = failed ? (c.failText?.reason ?? c.failLine?.reason ?? "failed") : "passed";
+    const many = c.failLines?.find((f) => f.index === index);
+    const failed = c.judge === "fail" && (c.failLines ? !!many : c.failText ? c.failText.text === text : !c.failLine || c.failLine.index === index);
+    const reason = failed ? (many?.reason ?? c.failText?.reason ?? c.failLine?.reason ?? "failed") : "passed";
     return JSON.stringify({ index, status: failed ? "failed" : "passed", reason });
   };
-  const last = c.oversized === undefined ? { flags: [] } : { flags: [], oversized: c.oversized };
+  const last = { ...(c.oversized === undefined ? { flags: [] } : { flags: [], oversized: c.oversized }), ...c.lastLine, ...c.lastLineFor?.(item, dor) };
   return [...dor.criteria.map(line), JSON.stringify(last)].join("\n");
 };
 
@@ -111,7 +139,8 @@ export async function poll(c: Ctx): Promise<void> {
   await c.beforePoll?.();
   try {
     await poller.pollOnce({ pool: need().pool, adapter: c.fake.adapter, repoHost: c.host, judge: judge(c), sourceId: c.sourceId,
-      ...(c.logic ? { logic: c.logic } : {}), ...(c.split ? { split: c.split } : {}), ...(c.defaults ? { defaults: c.defaults } : {}) });
+      ...(c.logic ? { logic: c.logic } : {}), ...(c.split ? { split: c.split } : {}), ...(c.defaults ? { defaults: c.defaults } : {}), ...c.deps });
+    await c.afterPoll?.();
     c.polls++;
   } catch (e) {
     c.error = e;
@@ -138,7 +167,7 @@ export async function baseline(c: Ctx): Promise<Baseline> {
 
 export function polled(c: Ctx): void {
   assert.equal(c.error, undefined, `the poll failed: ${String(c.error)}`);
-  assert.ok(c.polls > 0, "the poller didn't run");
+  assert.ok(c.polls > 0 || (c.deliveries ?? 0) > 0 || c.ranOther, "the poller didn't run");
 }
 
 export async function stateOf(c: Ctx, extId: string): Promise<string | undefined> {
@@ -209,7 +238,13 @@ Given("the factory holds two items in state {string}, checked against the repo's
 });
 
 When("the poller runs once", long, async function () {
-  await poll(ctx(this));
+  const c = ctx(this);
+  const before = c.polls;
+  await poll(c);
+  if (c.failureExpected && c.error !== undefined) return;
+  // A poll that failed, its afterPoll hook included, fails here, so no Then reads the state a broken poll left.
+  polled(c);
+  assert.equal(c.polls, before + 1, "the poller didn't run");
 });
 
 When("a person removes the item's {string} label on the board", async function (label: string) {
@@ -293,6 +328,9 @@ Then("both items are in state {string}", long, async function (state: string) {
 });
 
 Then("the item's run resumes from {string}", long, async function (stage: string) {
+  // PBI 423: a scenario that ran a cell and no poller reads where the cell left the run instead.
+  const w = this as { pbi12?: Ctx; pbi18?: unknown };
+  if (!w.pbi12 && w.pbi18) return assert.equal(cellResumesFrom(this), stage);
   const c = ctx(this);
   polled(c);
   const r = await need().pool.query(

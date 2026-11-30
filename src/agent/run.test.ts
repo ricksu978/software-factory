@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, foldMessages, haikuJudge, judgePrompt, readinessLogic, type AgentResult } from "./run.ts";
+import { agentOptions, foldMessages, haikuJudge, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
+import { BRIEF_TYPE } from "./brief.ts";
 
 const ids = { uuid: "00000000-0000-0000-0000-000000000000", session_id: "s1" };
 
@@ -124,7 +125,29 @@ test("onMessage hears each message's transcript line as it arrives, before the c
   assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
 });
 
-const base = { prompt: "p", model: "claude-haiku-5-5", cwd: ".", signal: new AbortController().signal };
+const base = { prompt: "p", model: "claude-haiku-5-5", effort: "medium" as const, cwd: ".", signal: new AbortController().signal };
+
+test("a call's options name its model and its effort (PBI 319)", () => {
+  for (const mode of ["judge", "cell"] as const) {
+    const o = agentOptions({ ...base, effort: "xhigh", mode });
+    assert.equal(o.model, "claude-haiku-5-5");
+    assert.equal(o.effort, "xhigh");
+  }
+});
+
+test("a call with no model or no effort, or a blank one, fails naming it, and nothing goes to the model (PBI 319)", async () => {
+  let sent = 0;
+  const send: Send = () => { sent++; return stream(result("success", false, {})) as never; };
+  for (const [missing, args] of [
+    ["model", { ...base, model: undefined }], ["model", { ...base, model: " " }],
+    ["effort", { ...base, effort: undefined }], ["effort", { ...base, effort: "" }], ["effort", { ...base, effort: "lots" }],
+  ] as const) {
+    await assert.rejects(runAgent({ ...args, mode: "judge" } as unknown as AgentArgs, send), new RegExp(`names no ${missing}|${missing} "`), missing);
+  }
+  assert.equal(sent, 0);
+  assert.equal((await runAgent({ ...base, mode: "judge" }, send)).ok, true);
+  assert.equal(sent, 1);
+});
 
 test("judge options carry none of the cell's settings", () => {
   const judge = agentOptions({ ...base, mode: "judge" });
@@ -195,6 +218,22 @@ test("the judge prompt fences the item so its text can't close the fence", () =>
   assert.match(p, /\{"index":1,"criterion":"Has a Size of 5 or less"\}/);
   assert.match(p, /\{"flags":\[\],"oversized":false\}/);
   assert.match(p, /last line \{"flags":\[\.\.\.\],"oversized":true\|false\}/);
+  // PBI 395: the last line names each factory rule the item changes, whether its rules section lists it or not.
+  assert.match(p, /Add "rules":\[\.\.\.\] to that last line too/);
+  assert.match(p, /## Changes the factory's rules/);
+});
+
+test("the judge prompt flags a credential, CI change or outside access only when building or testing the item needs it (PBI 433)", () => {
+  const p = judgePrompt(item, dor);
+  assert.match(p, /flag a credential or secret, a change to CI or workflows, or access outside the item's repo only when a cell would need it to build or test the item\./);
+  assert.match(p, /A feature that stores or uses credentials, or reads and writes other repos, once it runs is not a flag when the item's tests use stand-ins\./);
+  assert.match(p, /Still flag an item whose text asks a person to change a workflow, or asks a cell to use a real credential, since the stand-in exception doesn't apply to it\./);
+  assert.doesNotMatch(p, /flag for each thing the item asks for/);
+});
+
+test("the judge prompt says a rule change still needing the owner's approval is never a flag, since the engine asks for it (PBI 444)", () => {
+  const p = judgePrompt(item, dor);
+  assert.match(p, /A change to the factory's rules that still needs the owner's approval is never a flag, since the engine asks the owner for that approval itself\./);
 });
 
 test("the readiness logic holds the judge prompt's own words, with no item or dor.md in it, and the readiness version", () => {
@@ -214,37 +253,50 @@ test("the readiness logic holds the split prompt's own words, with no item in it
   assert.ok(!splitPrompt.includes(item.title));
 });
 
+const effort = async () => "high" as const;
 const reply = (r: Partial<AgentResult>): AgentResult => ({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0,
   model: "claude-haiku-5-5", limit: null, usage: null, transcript: "", ...r });
 
 test("haikuJudge runs the triage model in judge mode for one turn and returns the raw reply", async () => {
   let seen: Parameters<typeof agentOptions>[0] | undefined;
-  const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async (a) => { seen = a; return reply({ text: "raw" }); });
+  const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async (a) => { seen = a; return reply({ text: "raw" }); }, effort);
   assert.equal(await judge(item, dor), "raw");
   assert.equal(seen?.mode, "judge");
   assert.equal(seen?.model, "claude-haiku-5-5");
   assert.equal(seen?.maxTurns, 1);
+  assert.equal(seen?.effort, "high");
+});
+
+test("haikuJudge reads the effort afresh for each call (PBI 319)", async () => {
+  let now: "low" | "max" = "low";
+  const seen: unknown[] = [];
+  const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async (a) => { seen.push(a.effort); return reply({ text: "raw" }); }, async () => now);
+  await judge(item, dor);
+  now = "max";
+  await judge(item, dor);
+  assert.deepEqual(seen, ["low", "max"]);
 });
 
 test("haikuJudge throws when the run fails, so a usage limit never reads as the item's fault", async () => {
-  const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async () => reply({ ok: false, text: "limit", limit: { resetsAt: 1 } }));
+  const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async () => reply({ ok: false, text: "limit", limit: { resetsAt: 1 } }), effort);
   await assert.rejects(judge(item, dor), /readiness judge failed/);
 });
 
 test("haikuJudge reports what a call spent, whether it answers or fails (PBI 132)", async () => {
   const spend = { model: "claude-haiku-5-5", tokensIn: 900, tokensOut: 40, costUsd: 0.0012 };
+  const said = { ...spend, effort: "high" };
   for (const r of [reply({ ...spend, text: "raw" }), reply({ ...spend, ok: false, text: "API Error: 500" }), reply({ ...spend, ok: false, limit: { resetsAt: 1 } })]) {
     const heard: unknown[] = [];
-    await haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async () => r)(item, dor, (s) => heard.push(s)).catch(() => {});
-    assert.deepEqual(heard, [spend]);
+    await haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async () => r, effort)(item, dor, (s) => heard.push(s)).catch(() => {});
+    assert.deepEqual(heard, [said]);
   }
 });
 
 test("haikuJudge reports a spend of nothing when the run itself throws, then throws", async () => {
   const heard: unknown[] = [];
-  const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async () => { throw new Error("spawn failed"); });
+  const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async () => { throw new Error("spawn failed"); }, effort);
   await assert.rejects(judge(item, dor, (s) => heard.push(s)), /spawn failed/);
-  assert.deepEqual(heard, [{ model: "claude-haiku-5-5", tokensIn: 0, tokensOut: 0, costUsd: 0 }]);
+  assert.deepEqual(heard, [{ model: "claude-haiku-5-5", effort: "high", tokensIn: 0, tokensOut: 0, costUsd: 0 }]);
 });
 
 test("a run's session id comes back, so a later call can resume it (PBI 190)", async () => {
@@ -255,4 +307,13 @@ test("a run's session id comes back, so a later call can resume it (PBI 190)", a
 test("a call that names a session resumes it, and one that names none starts fresh (PBI 190)", () => {
   assert.equal(agentOptions({ ...base, mode: "cell", agent: "factory-pr-reviewer", resume: "s-7" }).resume, "s-7");
   assert.equal("resume" in agentOptions({ ...base, mode: "cell" }), false);
+});
+
+test("a call's transcript starts with the brief it was given, which onMessage hears first (PBI 326)", async () => {
+  const msgs = [{ type: "assistant", n: 1 }, result("success", false, {})];
+  const heard: string[] = [];
+  const r = await runAgent({ ...base, prompt: "Write the <b>feature</b> files", mode: "cell", onMessage: (l) => heard.push(l) }, () => stream(...msgs) as never);
+  const lines = r.transcript.trimEnd().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(lines, [{ type: BRIEF_TYPE, prompt: "Write the <b>feature</b> files" }, ...msgs]);
+  assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
 });

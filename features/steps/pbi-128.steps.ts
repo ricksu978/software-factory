@@ -40,7 +40,9 @@ const MAX_REVIEWS = 15; // a safety stop, so an engine that never ends the stage
 type Finding = { path: string; line: number; body: string };
 type Verdict = { settled: boolean; reason: string };
 type ReviewSpec = { findings: Finding[]; verdicts: Map<string, Verdict>; clean: boolean };
-type Action = { kind: "fix" } | { kind: "reply"; body: string };
+/** `reported`: the addresser also writes a `fixed` line for the thread to the reply file, as the address prompt asks (PBI 258). */
+/** `reply`: the addresser also writes that reply for the thread to the reply file, besides its fix (PBI 328). */
+type Action = { kind: "fix"; reported?: boolean; reply?: string } | { kind: "reply"; body: string };
 type AddressSpec = { actions: Map<string, Action> };
 type Host = ReturnType<typeof fakeRepoHost>;
 type ThreadState = { threadId: string; resolved: boolean; bodies: string[] };
@@ -108,13 +110,13 @@ export function ctx(world: object): Ctx {
 }
 
 const ORDINALS: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5 };
-function ordinal(word: string): number {
+export function ordinal(word: string): number {
   const n = ORDINALS[word] ?? Number(/^(\d+)(st|nd|rd|th)$/.exec(word)?.[1]);
   assert.ok(Number.isInteger(n) && n > 0, `not an ordinal: ${word}`);
   return n;
 }
 
-function review(c: Ctx, n: number): ReviewSpec {
+export function review(c: Ctx, n: number): ReviewSpec {
   let r = c.reviews.get(n);
   if (!r) c.reviews.set(n, (r = { findings: [], verdicts: new Map(), clean: false }));
   return r;
@@ -151,10 +153,38 @@ function threadsNow(c: Ctx): Map<string, ThreadState> {
   return out;
 }
 
-/** The factory's open threads whose id the brief holds. */
+/** Every JSON array fenced in a brief, flattened to its objects. */
+export function briefEntries(prompt: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const m of prompt.matchAll(/(`{3,})json\n([\s\S]*?)\n\1/g)) {
+    try {
+      const data = JSON.parse(m[2]) as unknown;
+      if (Array.isArray(data)) for (const x of data) if (x && typeof x === "object") out.push(x as Record<string, unknown>);
+    } catch { /* not JSON the steps read */ }
+  }
+  return out;
+}
+
+/**
+ * The PR reviewer's findings the brief holds by an id with no thread on the PR behind it: a finding the factory put in
+ * a review's summary instead of a line comment (PBI 266). The scripted agents answer one by that id, as a thread.
+ */
+function summaryFindingsInBrief(c: Ctx, prompt: string) {
+  const known = new Set([...c.threads.map((t) => t.threadId), ...c.personThreads.map((t) => t.threadId)]);
+  const out: { threadId: string; body: string; path: string; line: number }[] = [];
+  for (const x of briefEntries(prompt)) {
+    const body = typeof x.finding === "string" ? x.finding : typeof x.body === "string" ? x.body : null;
+    if (typeof x.threadId !== "string" || known.has(x.threadId) || body === null || !c.raisedAt.has(body)) continue;
+    if (out.some((y) => y.threadId === x.threadId)) continue;
+    out.push({ threadId: x.threadId, body, path: String(x.path ?? ""), line: Number(x.line ?? 0) });
+  }
+  return out;
+}
+
+/** The factory's open threads whose id the brief holds, then the summary findings it holds (PBI 266). */
 export function threadsInBrief(c: Ctx, prompt: string) {
   const now = threadsNow(c);
-  return c.threads.filter((t) => !now.get(t.threadId)!.resolved && prompt.includes(t.threadId));
+  return [...c.threads.filter((t) => !now.get(t.threadId)!.resolved && prompt.includes(t.threadId)), ...summaryFindingsInBrief(c, prompt)];
 }
 
 function greenStarts(run: CellCtx): number {
@@ -273,12 +303,23 @@ function addresser(c: Ctx, rec: AgentRecord, cwd: string): string {
   for (const t of threadsInBrief(c, rec.prompt)) {
     const action: Action = spec?.actions.get(t.body)
       ?? (c.replyEachTime.has(t.body) ? { kind: "reply", body: c.replyEachTime.get(t.body)! } : { kind: "fix" });
-    if (action.kind === "fix") fixed.push(t.body);
+    if (action.kind === "fix") {
+      fixed.push(t.body);
+      if (action.reply && replyFile) appendFileSync(replyFile, JSON.stringify({ threadId: t.threadId, body: action.reply }) + "\n");
+    }
     else if (replyFile) appendFileSync(replyFile, JSON.stringify({ threadId: t.threadId, body: action.body }) + "\n");
   }
   // A person's thread in the brief, as the address stage hands it over (PBI 130), is fixed when the scenario says so.
+  // PBI 258: or answered with a reply, which goes to the reply file as for the factory's own threads. A fix the
+  // scenario says the addresser reported gets a `fixed` line there too, so the factory resolves the thread. An
+  // unreported fix leaves the thread to the person, as PBI 130's scenarios expect.
   for (const p of c.personThreads.filter((x) => rec.prompt.includes(x.threadId))) {
-    if (spec?.actions.get(p.body)?.kind === "fix" || c.fixPersonEachTime.has(p.body)) fixed.push(p.body);
+    const action = spec?.actions.get(p.body);
+    if (action?.kind === "fix" || c.fixPersonEachTime.has(p.body)) {
+      fixed.push(p.body);
+      if (action?.kind === "fix" && action.reported && replyFile) appendFileSync(replyFile, JSON.stringify({ threadId: p.threadId, fixed: true }) + "\n");
+    }
+    else if (action?.kind === "reply" && replyFile) appendFileSync(replyFile, JSON.stringify({ threadId: p.threadId, body: action.body }) + "\n");
   }
   if (fixed.length) {
     mkdirSync(join(cwd, "src"), { recursive: true });
@@ -293,6 +334,8 @@ function addresser(c: Ctx, rec: AgentRecord, cwd: string): string {
 // ---- Givens: CI ----
 
 Given("CI passes on every commit unless a scenario says otherwise", function () {
+  // PBI 292 says it in a Background before any run is set up. Its steps put these fakes on the run before it runs.
+  if (!(this as { pbi18?: unknown }).pbi18) { (this as { pbi128Later?: boolean }).pbi128Later = true; return; }
   ctx(this);
 });
 

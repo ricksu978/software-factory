@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
-import { botKey, loginKey, standingSummaries, type Review } from "../types.ts";
-import { cellRepoHost, githubRepoHost, ownersOf, type GitHubClient } from "./repo-host.ts";
+import { botKey, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
+import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, type GitHubClient } from "./repo-host.ts";
+import { githubFailed } from "./errors.ts";
 
 type Call = { route: string; params: Record<string, any> };
 
@@ -93,10 +94,14 @@ describe("githubRepoHost", () => {
       { id: 3, state: "CHANGES_REQUESTED", body: "Split it", submitted_at: "2026-11-06T04:00:00Z", user: { login: "stranger" } },
     ];
     const { host } = stubGitHub({
-      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ merged: false, merge_commit_sha: "tmp", state: "open", mergeable: true }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ merged: false, merge_commit_sha: "tmp", state: "open", mergeable: true, head: { sha: "h1" } }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => reviews,
     }, () => ({ repository: { pullRequest: { reviewThreads: { nodes: [] }, reviews: { nodes: [] } } } }));
-    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), { merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: "2026-11-06T01:00:00Z" });
+    // The head comes back too, so the poller reads CI on it with no second read of the PR (PBI 235).
+    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), {
+      merged: false, mergeSha: null, open: true, mergeable: true, headSha: "h1", lastChangesRequestedAt: "2026-11-06T01:00:00Z",
+      lastChangesRequested: { kind: "review", author: "Owner", body: "Split it", submittedAt: "2026-11-06T01:00:00Z" },
+    });
     assert.equal((await host.prState("o/r", 3, [])).lastChangesRequestedAt, null);
   });
 
@@ -139,8 +144,26 @@ describe("githubRepoHost", () => {
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [{ id: 2, state: "CHANGES_REQUESTED", body: null, submitted_at: "2026-11-06T03:00:00Z", user: { login: "owner" } }],
     }, () => ({ repository: { pullRequest: { reviewThreads: { nodes: threads }, reviews: { nodes: [] } } } }));
     assert.equal((await host.prState("o/r", 3, ["owner"], "factory[bot]")).lastChangesRequestedAt, null, "its only text is a reply in the factory's thread");
-    threads.push({ id: "pt", isResolved: true, path: "b.ts", line: 2, comments: { nodes: [comment("User", "owner", 2)] } });
+    threads.push({ id: "pt", isResolved: false, path: "b.ts", line: 2, comments: { nodes: [comment("User", "owner", 2)] } });
     assert.equal((await host.prState("o/r", 3, ["owner"], "factory[bot]")).lastChangesRequestedAt, "2026-11-06T03:00:00Z", "it also opened a thread of its own");
+  });
+
+  test("prState doesn't count a changes-requested review whose only text sits in a resolved thread (PBI 258)", async () => {
+    const comment = (login: string, databaseId: number, submittedAt: string, body: string) => ({ author: { __typename: "User", login }, body, pullRequestReview: { databaseId, submittedAt } });
+    const threads = [
+      { id: "done", isResolved: true, path: "a.ts", line: 1, comments: { nodes: [comment("owner", 1, "2026-11-06T01:00:00Z", "Use the table."), comment("owner", 2, "2026-11-06T03:00:00Z", "Verified, fixed.")] } },
+    ];
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ merged: false, merge_commit_sha: null, state: "open", mergeable: true }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [{ id: 2, state: "CHANGES_REQUESTED", body: "", submitted_at: "2026-11-06T03:00:00Z", user: { login: "owner" } }],
+    }, () => ({ repository: { pullRequest: { reviewThreads: { nodes: threads }, reviews: { nodes: [] } } } }));
+    const resolved = await host.prState("o/r", 3, ["owner"]);
+    assert.equal(resolved.lastChangesRequestedAt, null);
+    assert.equal(resolved.lastChangesRequested, null);
+    threads[0].isResolved = false;
+    assert.deepEqual((await host.prState("o/r", 3, ["owner"])).lastChangesRequested,
+      { kind: "thread_comment", threadId: "done", author: "owner", body: "Verified, fixed.", submittedAt: "2026-11-06T03:00:00Z" },
+      "unresolved, the reply is the cause, whatever it says");
   });
 
   test("prState reports a merge without reading threads, so a failing GraphQL call can't hide it", async () => {
@@ -148,7 +171,7 @@ describe("githubRepoHost", () => {
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ merged: true, merge_commit_sha: "m1", state: "closed", mergeable: null }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
     }, () => { throw new Error("502 Bad Gateway"); });
-    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), { merged: true, mergeSha: "m1", open: false, mergeable: null, lastChangesRequestedAt: null });
+    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), { merged: true, mergeSha: "m1", open: false, mergeable: null, headSha: null, lastChangesRequestedAt: null, lastChangesRequested: null });
   });
 
   test("openReviewComments returns every comment in unresolved threads and none from resolved ones", async () => {
@@ -239,6 +262,34 @@ describe("githubRepoHost", () => {
       comments: [{ path: "a.ts", line: 4, side: "RIGHT", body: "Name it" }] } }]);
   });
 
+  test("diffLines reads the PR's diff at the commit from the merge base, one range per hunk on its new side", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr,
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ files: [
+        { filename: "src/a.ts", changes: 4, patch: "@@ -1,3 +1,5 @@\n a\n+b\n+c\n d\n e\n@@ -40,2 +42,7 @@ f\n" },
+        { filename: "img.png", changes: 0 },
+      ] }),
+    });
+    assert.deepEqual(await host.diffLines("o/r", 3, "def"), [{ path: "src/a.ts", from: 1, to: 5 }, { path: "src/a.ts", from: 42, to: 48 }]);
+    assert.deepEqual(calls[1].params, { owner: "o", repo: "r", basehead: "main...def", per_page: 1 });
+  });
+
+  test("diffLines is null when GitHub can't give the whole diff", async () => {
+    const at = (files: unknown[]) => stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr, "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ files }) }).host;
+    assert.equal(await at(Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}`, changes: 1, patch: "@@ -1 +1 @@\n+x" }))).diffLines("o/r", 3, "def"), null);
+    assert.equal(await at([{ filename: "big.ts", changes: 9000 }]).diffLines("o/r", 3, "def"), null);
+  });
+
+  test("diffLines never reads a compare with no files list as a diff with no lines (PBI 334)", async () => {
+    const at = (compare: unknown) => stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr, "GET /repos/{owner}/{repo}/compare/{basehead}": () => compare }).host;
+    for (const compare of ["", {}, { files: "x" }]) await assert.rejects(at(compare).diffLines("o/r", 3, "def"), (e) => githubFailed(e), JSON.stringify(compare));
+    assert.deepEqual(await at({ files: [] }).diffLines("o/r", 3, "def"), []);
+  });
+
+  test("hunkRanges reads a one-line hunk and skips one that only deletes", () => {
+    assert.deepEqual(hunkRanges("a.ts", "@@ -3 +3 @@\n-x\n+y\n@@ -9,2 +9,0 @@\n-z\n-w"), [{ path: "a.ts", from: 3, to: 3 }]);
+  });
+
   test("postReview returns the threads its own line comments opened, by the review's id", async () => {
     const thread = (id: string, review: number, path: string, line: number, body: string) =>
       ({ id, path, line, comments: { nodes: [{ body, pullRequestReview: { databaseId: review } }] } });
@@ -260,7 +311,20 @@ describe("githubRepoHost", () => {
 
   test("the cell's repo host can post a review, resolve a thread and read the open threads", () => {
     const host = cellRepoHost(async () => "t");
-    for (const k of ["postReview", "resolveThread", "openReviewComments"] as const) assert.equal(typeof host[k], "function", k);
+    for (const k of ["postReview", "resolveThread", "openReviewComments", "prReviews"] as const) assert.equal(typeof host[k], "function", k);
+  });
+
+  test("prReviews lists the PR's submitted reviews oldest first, with each author's login and state (PBI 318)", async () => {
+    const { calls, host } = stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [
+      { id: 1, state: "COMMENTED", body: "The factory's PR review, round 1", user: { login: "factory[bot]" } },
+      { id: 2, state: "PENDING", body: "draft", user: { login: "owner" } },
+      { id: 3, state: "APPROVED", body: null, user: { login: "owner" } },
+    ] });
+    assert.deepEqual(await host.prReviews("o/r", 3), [
+      { id: "1", author: "factory[bot]", state: "commented", body: "The factory's PR review, round 1" },
+      { id: "3", author: "owner", state: "approved", body: "" },
+    ]);
+    assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 3, per_page: 100 });
   });
 
   test("postReview ignores an event a caller slips in", async () => {
@@ -297,6 +361,26 @@ describe("githubRepoHost", () => {
     assert.deepEqual((await fake.openReviewComments("o/r", number)).map((c) => [c.author, c.body, c.path]), [["lead", "Name the retry limit", null]]);
   });
 
+  test("commitFiles makes one commit of every file on the branch's head and moves the branch without force (PBI 365)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "head1" } }),
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": () => ({ tree: { sha: "tree1" } }),
+      "POST /repos/{owner}/{repo}/git/trees": () => ({ sha: "tree2" }),
+      "POST /repos/{owner}/{repo}/git/commits": () => ({ sha: "new1" }),
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+    });
+    const sha = await host.commitFiles({ repo: "o/r", branch: "factory/x-r1", message: "m", files: [{ path: "a.feature", text: "A" }, { path: "b.feature", text: "B" }] });
+    assert.equal(sha, "new1");
+    const by = (route: string) => calls.find((c) => c.route === route)!.params;
+    assert.equal(by("GET /repos/{owner}/{repo}/git/ref/{ref}").ref, "heads/factory/x-r1");
+    assert.equal(by("GET /repos/{owner}/{repo}/git/commits/{commit_sha}").commit_sha, "head1");
+    assert.deepEqual(by("POST /repos/{owner}/{repo}/git/trees").base_tree, "tree1");
+    assert.deepEqual(by("POST /repos/{owner}/{repo}/git/trees").tree, [
+      { path: "a.feature", mode: "100644", type: "blob", content: "A" }, { path: "b.feature", mode: "100644", type: "blob", content: "B" }]);
+    assert.deepEqual([by("POST /repos/{owner}/{repo}/git/commits").tree, by("POST /repos/{owner}/{repo}/git/commits").parents], ["tree2", ["head1"]]);
+    assert.deepEqual(by("PATCH /repos/{owner}/{repo}/git/refs/{ref}"), { owner: "o", repo: "r", ref: "heads/factory/x-r1", sha: "new1", force: false });
+  });
+
   test("readFile decodes a file and gives null for a missing one", async () => {
     const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/contents/{path}": (p) => (p.path === "a.txt" ? { type: "file", content: b64("hi") } : (() => { throw Object.assign(new Error("404"), { status: 404 }); })()) });
     assert.equal(await host.readFile("o/r", "main", "a.txt"), "hi");
@@ -311,6 +395,13 @@ describe("githubRepoHost", () => {
       [[], 1, "pending"],
       [[], 0, "none"],
       [[run("completed", "success"), run("completed", "skipped")], 0, "success"],
+      // PBI 423: a cancelled run neither fails nor passes the commit.
+      [[run("completed", "success"), run("completed", "cancelled")], 0, "cancelled"],
+      [[run("completed", "cancelled"), run("completed", "cancelled")], 0, "cancelled"],
+      [[run("completed", "failure"), run("completed", "cancelled")], 0, "failure"],
+      [[run("in_progress", null), run("completed", "cancelled")], 0, "pending"],
+      [[run("completed", "success"), run("completed", "timed_out")], 0, "failure"],
+      [[run("completed", "success"), run("completed", "action_required")], 0, "failure"],
     ];
     for (const [runs, statuses, want] of cases) {
       const { host } = stubGitHub({
@@ -319,6 +410,47 @@ describe("githubRepoHost", () => {
       });
       assert.equal(await host.checksOnSha("o/r", "abc"), want);
     }
+  });
+
+  test("failedChecksOnSha names each failed run with its URL and the last 100 lines of its job's log, or null when the log can't be read", async () => {
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`);
+    const runs = [
+      { id: 1, name: "build", status: "completed", conclusion: "success", html_url: "https://ci/1" },
+      { id: 2, name: "unit", status: "completed", conclusion: "failure", html_url: "https://ci/2" },
+      { id: 3, name: "lint", status: "completed", conclusion: "timed_out", html_url: null, details_url: "https://ci/3" },
+      { id: 4, name: "deploy", status: "completed", conclusion: "cancelled", html_url: "https://ci/4" },
+      { id: 5, name: "e2e", status: "in_progress", conclusion: null, html_url: "https://ci/5" },
+      { id: 6, name: "docs", status: "completed", conclusion: "neutral", html_url: "https://ci/6" },
+      { id: 7, name: "types", status: "completed", conclusion: "failure", html_url: "https://ci/7" },
+    ];
+    const logs: Record<number, string | ArrayBuffer | Uint8Array> = {
+      2: lines(250).join("\n") + "\n",
+      3: new TextEncoder().encode(lines(12).join("\r\n")).buffer as ArrayBuffer,
+      7: Buffer.from(lines(3).join("\n")),
+    };
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": (p) => logs[p.job_id] ?? (() => { throw Object.assign(new Error("404"), { status: 404 }); })(),
+    });
+    assert.deepEqual(await host.failedChecksOnSha("o/r", "abc"), [
+      { name: "unit", url: "https://ci/2", log: lines(250).slice(150).join("\n") },
+      { name: "lint", url: "https://ci/3", log: lines(12).join("\n") },
+      { name: "types", url: "https://ci/7", log: lines(3).join("\n") },
+    ]);
+  });
+
+  test("failedChecksOnSha reads the logs of the first LOGGED_CHECKS failed runs only, and gives the rest a null log", async () => {
+    const runs = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, name: `leg ${i}`, status: "completed", conclusion: "failure", html_url: `https://ci/${i}` }));
+    const read: number[] = [];
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": (p) => { read.push(p.job_id); return `log ${p.job_id}`; },
+    });
+    const failed = await host.failedChecksOnSha("o/r", "abc");
+    assert.equal(failed.length, 30);
+    assert.deepEqual(read.sort((a, b) => a - b), Array.from({ length: LOGGED_CHECKS }, (_, i) => i + 1));
+    assert.ok(failed.slice(0, LOGGED_CHECKS).every((c, i) => c.log === `log ${i + 1}`));
+    assert.ok(failed.slice(LOGGED_CHECKS).every((c) => c.log === null));
   });
 
   test("pendingChecksOnSha names each check run not yet completed and each pending commit status, and none that finished", async () => {
@@ -341,7 +473,7 @@ describe("githubRepoHost", () => {
     const { host, calls } = stubGitHub({
       "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
         run("ci", "completed", "success"), run("lint", "completed", "failure"), run("docs", "in_progress", null),
-        run("skip", "completed", "skipped"), run("slow", "completed", "timed_out"),
+        run("skip", "completed", "skipped"), run("slow", "completed", "timed_out"), run("e2e", "completed", "cancelled"),
       ] }),
     });
     assert.deepEqual(await host.ciChecksOnSha("o/r", "abc"), [
@@ -350,10 +482,98 @@ describe("githubRepoHost", () => {
       { name: "docs", conclusion: "pending", url: "https://github.com/o/r/runs/docs" },
       { name: "skip", conclusion: "success", url: "https://github.com/o/r/runs/skip" },
       { name: "slow", conclusion: "failure", url: "https://github.com/o/r/runs/slow" },
+      // PBI 423: a cancelled run neither failed nor passed.
+      { name: "e2e", conclusion: "cancelled", url: "https://github.com/o/r/runs/e2e" },
     ]);
     assert.equal(calls[0].params.ref, "abc");
     const none = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [] }) });
     assert.equal(await none.host.ciChecksOnSha("o/r", "abc"), null);
+  });
+
+  test("ciChecksOnSha names the tests a failed Actions job's log says failed, and none when the log can't be read (PBI 292)", async () => {
+    const run = (id: number, name: string, conclusion: string, slug = "github-actions") =>
+      ({ id, name, status: "completed", conclusion, html_url: `https://github.com/o/r/runs/${id}`, app: { slug } });
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        run(1, "lint", "success"), run(2, "ci", "failure"), run(3, "e2e", "failure"), run(4, "other", "failure", "circleci"),
+      ] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": (p) => {
+        if (p.job_id === 3) throw Object.assign(new Error("Resource not accessible by integration"), { status: 403 });
+        return "2026-11-15T01:02:03.4567890Z not ok 1 - parses the config\n2026-11-15T01:02:03.4567890Z ok 2 - reads\n";
+      },
+    });
+    assert.deepEqual(await host.ciChecksOnSha("o/r", "abc"), [
+      { name: "lint", conclusion: "success", url: "https://github.com/o/r/runs/1" },
+      { name: "ci", conclusion: "failure", url: "https://github.com/o/r/runs/2", failingTests: ["parses the config"] },
+      { name: "e2e", conclusion: "failure", url: "https://github.com/o/r/runs/3" },
+      { name: "other", conclusion: "failure", url: "https://github.com/o/r/runs/4" },
+    ]);
+    assert.deepEqual(calls.filter((c) => c.route.endsWith("/logs")).map((c) => c.params.job_id), [2, 3]);
+  });
+
+  test("rerunChecksOnSha re-runs the failed jobs of each workflow run once, re-requests another app's check, and leaves the rest (PBI 233)", async () => {
+    const run = (id: number, name: string, conclusion: string, slug = "github-actions") => ({ id, name, status: "completed", conclusion, app: { slug } });
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        run(1, "lint", "success"), run(2, "ci", "failure"), run(3, "e2e", "failure"), run(4, "other", "failure", "circleci"),
+      ] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": () => ({ run_id: 77 }),
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": () => ({}),
+      "POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest": () => ({}),
+    });
+    assert.deepEqual(await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e", "other"]), { rerun: ["other", "ci", "e2e"], refused: [] });
+    // "ci" and "e2e" share workflow run 77: one re-run of its failed jobs, not a job re-run each that GitHub would refuse.
+    assert.deepEqual(calls.filter((c) => c.route.startsWith("POST")).map((c) => [c.route, c.params.run_id ?? c.params.check_run_id]), [
+      ["POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest", 4],
+      ["POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs", 77],
+    ]);
+    assert.ok(!calls.some((c) => c.route.endsWith("/jobs/{job_id}/rerun")));
+  });
+
+  test("rerunChecksOnSha answers a partial re-run with the checks refused, and rejects only when none was re-run (PBI 233)", async () => {
+    const run = (id: number, name: string, slug = "github-actions") => ({ id, name, status: "completed", conclusion: "failure", app: { slug } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(2, "ci"), run(3, "e2e"), run(4, "other", "circleci")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": (p) => ({ run_id: p.job_id === 2 ? 77 : 78 }),
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": (p) => {
+        if (p.run_id === 78) throw Object.assign(new Error("This workflow run is not retryable"), { status: 403 });
+        return {};
+      },
+      "POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest": () => { throw new Error("Not Found"); },
+    });
+    assert.deepEqual(await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e", "other"]), {
+      rerun: ["ci"],
+      refused: [{ check: "other", reason: "Not Found" }, { check: "e2e", reason: "This workflow run is not retryable" }],
+    });
+    await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["e2e", "other"]), /e2e: This workflow run is not retryable/);
+  });
+
+  test("rerunChecksOnSha refuses a check that didn't fail on the sha, and re-runs nothing (PBI 233)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 1, name: "lint", status: "completed", conclusion: "success" }, { id: 2, name: "ci", status: "completed", conclusion: "failure" },
+      ] }),
+    });
+    await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["ci", "lint"]), /no failed check named lint/);
+    assert.ok(!calls.some((c) => c.route.startsWith("POST")));
+  });
+
+  test("rerunChecksOnSha refuses a check that was cancelled on the sha, since a cancelled run didn't fail (PBI 423)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 1, name: "e2e", status: "completed", conclusion: "cancelled" }, { id: 2, name: "ci", status: "completed", conclusion: "failure" },
+      ] }),
+    });
+    await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["e2e"]), /no failed check named e2e/);
+    assert.ok(!calls.some((c) => c.route.startsWith("POST")));
+  });
+
+  test("fakeRepoHost re-runs only checks that failed on the sha, and records each re-run", async () => {
+    const fake = fakeRepoHost();
+    fake.ciChecks.set("o/r@abc", [{ name: "ci", conclusion: "failure", url: "u" }, { name: "lint", conclusion: "success", url: "v" }]);
+    assert.deepEqual(await fake.rerunChecksOnSha!("o/r", "abc", ["ci"]), { rerun: ["ci"], refused: [] });
+    await assert.rejects(fake.rerunChecksOnSha!("o/r", "abc", ["lint"]));
+    assert.deepEqual(fake.reruns, [{ key: "o/r@abc", checks: ["ci"] }]);
   });
 
   test("fakeRepoHost gives the checks set on a sha, and null for a sha with none", async () => {
@@ -379,6 +599,48 @@ describe("githubRepoHost", () => {
       assert.equal(calls[0].params.basehead, "abc...factory/pbi-1-r1");
     }
     assert.equal(await stubGitHub({}).host.onBranch("o/r", "main", "abc"), false);
+  });
+
+  test("checkRuns reads each check run's outcome and page, and a skipped or neutral one passes, and a cancelled one reads as cancelled (PBI 255)", async () => {
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { name: "test", status: "completed", conclusion: "failure", html_url: "u1" },
+        { name: "lint", status: "completed", conclusion: "skipped", html_url: "u2" },
+        { name: "bdd", status: "in_progress", conclusion: null, html_url: "u3" },
+        { name: "build", status: "completed", conclusion: "timed_out", html_url: "u4" },
+        { name: "e2e", status: "completed", conclusion: "cancelled", html_url: "u5" },
+      ] }),
+    });
+    assert.deepEqual(await host.checkRuns("o/r", "abc"), [
+      { name: "test", status: "failure", url: "u1" }, { name: "lint", status: "success", url: "u2" },
+      { name: "bdd", status: "pending", url: "u3" }, { name: "build", status: "failure", url: "u4" },
+      { name: "e2e", status: "cancelled", url: "u5" },
+    ]);
+  });
+
+  test("checkLog reads the Actions job log of the named check run, and is null for an unknown check or a log that's gone (PBI 255)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 31, name: "test" }, { id: 32, name: "bdd" }] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": (p) => (p.job_id === 31 ? "not ok 1 - a" : (() => { throw Object.assign(new Error("gone"), { status: 410 }); })()),
+    });
+    assert.equal(await host.checkLog("o/r", "abc", "test"), "not ok 1 - a");
+    assert.equal(calls.find((c) => c.route.endsWith("/check-runs"))!.params.check_name, "test");
+    assert.equal(await host.checkLog("o/r", "abc", "bdd"), null);
+    assert.equal(await host.checkLog("o/r", "abc", "nope"), null);
+  });
+
+  test("checkLog throws a 403, an App without Actions: read, instead of reading it as no log (PBI 255)", async () => {
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 31, name: "test" }] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => { throw Object.assign(new Error("Resource not accessible by integration"), { status: 403 }); },
+    });
+    await assert.rejects(host.checkLog("o/r", "abc", "test"), (e: { status?: number }) => e.status === 403);
+  });
+
+  test("firstParent is the commit's first parent, and null for a root commit (PBI 255)", async () => {
+    const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}": (p) => ({ parents: p.ref === "m" ? [{ sha: "p1" }, { sha: "p2" }] : [] }) });
+    assert.equal(await host.firstParent("o/r", "m"), "p1");
+    assert.equal(await host.firstParent("o/r", "root"), null);
   });
 
   test("commitsAfter lists the branch's commits after the sha when it's ahead, and none when it's at, behind or off the sha", async () => {
@@ -490,5 +752,27 @@ describe("githubRepoHost merges (PBI 181)", () => {
       "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge": () => { throw Object.assign(new Error("boom"), { status: 500 }); },
     });
     await assert.rejects(host.mergePr("o/r", 3, { method: "squash", headSha: null }), /boom/);
+  });
+});
+
+describe("logTail", () => {
+  test("keeps the last 100 lines and a short log whole", () => {
+    const log = Array.from({ length: 250 }, (_, i) => `line ${i + 1}`).join("\r\n") + "\r\n";
+    assert.equal(logTail(log), Array.from({ length: 100 }, (_, i) => `line ${i + 151}`).join("\n"));
+    assert.equal(logTail("a\nb\n"), "a\nb");
+  });
+
+  test("cuts a long line and marks the cut", () => {
+    const tail = logTail(`ok\n${"x".repeat(5_000_000)}\nend`);
+    assert.deepEqual(tail.split("\n"), ["ok", `${"x".repeat(FAILED_LOG_LINE_CHARS)}…`, "end"]);
+  });
+
+  test("drops the oldest lines when 100 long lines outgrow the whole-tail cap", () => {
+    const log = Array.from({ length: 100 }, (_, i) => `${i + 1} ${"y".repeat(1000)}`).join("\n");
+    const tail = logTail(log);
+    assert.ok(tail.length <= FAILED_LOG_CHARS);
+    const lines = tail.split("\n");
+    assert.ok(lines.at(-1)!.startsWith("100 "));
+    assert.ok(lines.length < 100 && lines.length > 1);
   });
 });
