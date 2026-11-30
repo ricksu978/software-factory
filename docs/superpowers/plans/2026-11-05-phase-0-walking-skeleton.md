@@ -1572,8 +1572,9 @@ Azure comes in Task 19.
     §10 and §12,
     PBI 288),
     that runs `src/bff/main.ts` after `migrate` exits.
-    It has `withNpm({ install: false })` and `withHttpEndpoint({ port: 7403, env: "PORT" })`,
-    and floats under `FACTORY_FLOAT_PORTS=1` like `control`.
+    It has `withNpm({ install: false })` and `withHttpEndpoint({ port: 7400, env: "PORT" })`,
+    on 7403 until step 9a (PBI 281) moved it to 7400,
+    and floats under `FACTORY_FLOAT_PORTS=1` like the other services.
     It gets `FACTORY_DB_URI`,
     `OIDC_CLIENT_ID` as `dashboard`,
     `OIDC_SCOPES` as `openid`,
@@ -6710,7 +6711,8 @@ from spec §6 rows 1 to 7:
   and exits 1 with a log line naming the setting when `BFF_SESSION_KEY`,
   `OIDC_ISSUER` or `OIDC_CLIENT_ID` is missing or malformed.
   It listens on `PORT`,
-  or 7403 without it.
+  or 7400 without it,
+  which was 7403 until step 9a (PBI 281).
   Every database connection runs `set role factory_bff` before its first query,
   in pg-pool's `onConnect` hook through `rolePool(url)` in `src/bff/session.ts`.
   The pool waits for the switch before it hands the connection out,
@@ -7056,9 +7058,46 @@ from spec §6 rows 1 to 7:
   a call that needs the repo host fails naming that.
   The `@local` scenarios of PBI 6 and PBI 89 run against these resources,
   and the owner records their run on the PR.
+- Since step 9a (2026-11-07 design,
+  §05,
+  §10,
+  §11 and §12,
+  PBI 281),
+  the BFF answers on 7400,
+  the factory's address,
+  and `aspire-apphost/apphost.mts` starts no `control` resource and names no port 7403.
+  `BFF_PORT` in `src/bff/settings.ts` is 7400.
+  GitHub's `POST /webhooks/github` reaches the BFF on 7400,
+  which passes each delivery's bytes and headers to the API untouched,
+  with no session and no `Origin` needed,
+  so the API's signature check and de-duplication by delivery id decide as before.
+  Sign-in goes through Keycloak at `http://localhost:7400/auth/login`,
+  with the callback on 7400.
+  `src/main.ts`,
+  `src/http/routes.ts`,
+  `src/http/views.ts`,
+  their tests,
+  the dev token and `/dev-login` are gone,
+  and `package.json` has no `start:control`.
+  `githubSources`,
+  `missing`,
+  `sop` and `blobReader` moved to `src/sources.ts`,
+  which the API,
+  the cell API and the worker import.
+  The API's reads moved to `src/api/reads.ts`,
+  and the shapes they answer in to `src/api/shapes.ts`.
+  `src/http/auth.ts` keeps only `Role` and `requireRole`.
+  `serveSpa` in `src/bff/spa.ts` sends the SPA's page only for an address `routeOf` in `web/src/routes.ts` knows,
+  and answers 404 for any other address,
+  so the old sign-in link signs nobody in.
+  `appHostResources()` in `src/apphost/start.ts` lists `api` and `cell-api` where it listed `control`.
+  The `Dockerfile`'s command is the migrate job.
+  The README tells the owner to open `http://localhost:7400` and sign in with Keycloak.
+  The dev owner and the `provider` column stay until a later step.
+  `features/pbi-281-bff-cut-over.feature` covers it.
 - Modify:
   `Dockerfile`,
-  which also copies `src/` for `main.ts` and `migrate-cli.ts`,
+  which also copies `src/` for `migrate-cli.ts`,
   `db/` into `/app/db` for the migrate job's SQL files,
   `policy/` into `/app/policy` for the readiness gate's defaults,
   and `config/` into `/app/config` for the migrate job's sources file.

@@ -17,7 +17,7 @@ import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
-import { githubSources, missing, sop, type Source } from "../main.ts";
+import { githubSources, missing, sop, type Source } from "../sources.ts";
 import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo } from "../scheduler/scheduler.ts";
 import { createPool } from "../store/db.ts";

@@ -1,4 +1,4 @@
-// Where an item's issue lives on GitHub, for today's dashboard (src/http/views.ts) and the SPA's pages (web/src/pages).
+// Where an item's issue lives on GitHub, for the SPA's pages (web/src/pages).
 
 /**
  * The issue's address on GitHub, or null when its repo isn't known or its number isn't one, since a link to the wrong

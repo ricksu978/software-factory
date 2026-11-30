@@ -11,9 +11,9 @@
 //                             it names. The BFF serves these files.
 // "The SPA has been built" runs `npm run build` in the repo, once per test run. The suite's parallel workers are threads
 // of one process (PBI 390), so the first worker to get there builds, under a mark in the temp directory named for the
-// process, and the others wait for its result, so no two builds write web/dist at once. "The BFF is running on 7403" runs
-// `node src/bff/main.ts` as PBI 288's steps do (features/steps/pbi-288.steps.ts), on a free port rather than 7403 so a
-// running factory doesn't get in the way, after checking 7403 is the BFF's own port. No scenario signs in, so the BFF
+// process, and the others wait for its result, so no two builds write web/dist at once. "The BFF is running on 7400" runs
+// `node src/bff/main.ts` as PBI 288's steps do (features/steps/pbi-288.steps.ts), on a free port rather than 7400 so a
+// running factory doesn't get in the way, after checking 7400 is the BFF's own port. No scenario signs in, so the BFF
 // gets a database address nothing answers on. "A browser opens {string}" is PBI 288's step, which opens a path on that
 // BFF with no session and records the answer, "the command exits {int}" is PBI 5's, and "the page says {string}" is
 // PBI 19's, given the text of the no-access page the shell shows.

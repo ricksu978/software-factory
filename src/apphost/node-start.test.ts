@@ -51,7 +51,7 @@ function realCheckout(t: { after(fn: () => void): void }) {
     git(seed, "push", "-q", "-u", "origin", "main");
   };
   commit("aspire-apphost/apphost.mts");
-  commit("src/main.ts");
+  commit("src/bff/main.ts");
   git(root, "clone", "-q", origin, checkout);
   return { checkout, commit };
 }
@@ -72,7 +72,7 @@ test("with the real git, a pull that changes aspire-apphost/ asks for aspire run
 
 test("with the real git, a pull that changes only src/ asks for no restart", async (t) => {
   const r = realCheckout(t);
-  r.commit("src/main.ts");
+  r.commit("src/bff/main.ts");
   assert.deepEqual(await startIn(r.checkout), []);
 });
 

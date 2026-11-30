@@ -505,10 +505,12 @@ When("I read the list of state that `fakeRepoHost` in {string} returns", functio
   c.entries = found ? entries(src, found.index + found[0].length - 1, true) : [];
 });
 
-When("I read the parameter type of the Floor page in {string}", function (path: string) {
+// The Floor page's parameter type was src/http/views.ts's floorPage's until the cut-over (PBI 281) removed that page.
+// The SPA's Floor draws from FloorData in web/src/api.ts, which PRs extend as they extended the page's type.
+When("I read the Floor's data type in {string}", function (path: string) {
   const c = ctx(this);
   const src = source(path);
-  const start = src.indexOf("export function floorPage(");
+  const start = src.indexOf("export type FloorData =");
   c.entries = start < 0 ? [] : entries(src, src.indexOf("{", start));
   c.declared = undefined;
 });

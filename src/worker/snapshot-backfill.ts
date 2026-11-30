@@ -12,7 +12,7 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import { githubRepoHost } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
-import { githubSources, missing } from "../main.ts";
+import { githubSources, missing } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { readSnapshot, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName } from "../store/runs.ts";

@@ -1,4 +1,4 @@
-// The SPA's sentences (redesign step 8b): the words today's pages in src/http/views.ts put together, kept free of React
+// The SPA's sentences (redesign step 8b): the words the retired server-rendered pages put together, kept free of React
 // so Node's tests read them directly. Numbers and times come from src/http/format.ts, as today's pages format them.
 import { localTime } from "../../src/http/format.ts";
 import type { ActivityData, ClaimKey, MainBreak } from "./api.ts";

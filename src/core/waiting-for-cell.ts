@@ -1,7 +1,7 @@
 // PBI 329: how Floor and the item page read a SignOff or NeedsInput item whose question has been answered, with no newer
 // open question. It waits for a cell to claim it, not on a person, so both say so. Its state stays SignOff or
 // NeedsInput everywhere else: in the event log, on the board, in GET /v1/floor and in every filter by state.
-// Today's dashboard (src/http/views.ts) and the SPA's pages (web/src/pages) both read it from here.
+// The SPA's pages (web/src/pages) read it from here.
 
 /**
  * "Approved, waiting for a cell, resumes at red" for a SignOff item whose scenarios were approved, "Sent back for

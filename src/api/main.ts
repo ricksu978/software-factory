@@ -18,8 +18,8 @@ import { decide, decideFeatureChange, type DecisionKind } from "../control/decis
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
-import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "../http/routes.ts";
-import { blobReader, githubSources, missing } from "../main.ts";
+import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
+import { blobReader, githubSources, missing } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
 import { setOverride, type OverrideKind } from "../store/overrides.ts";

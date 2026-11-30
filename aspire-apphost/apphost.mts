@@ -6,8 +6,8 @@ import { createBuilder, EndpointProperty, refExpr } from './.aspire/modules/aspi
 const builder = await createBuilder();
 const runMode = await builder.executionContext().isRunMode();
 const repo = '..';
-// The factory pins control to 7400 and Azurite's blobs to 7410, so the egress proxy's allowlisted ports and its label
-// survive restarts (Task 13). Pinned ports are machine-wide, though, and `aspire start --isolated` doesn't move them,
+// The factory pins its ports, the BFF on 7400 and Azurite's blobs on 7410 among them, so the egress proxy's allowlisted
+// ports and its label survive restarts (Task 13). Pinned ports are machine-wide, though, and `aspire start --isolated` doesn't move them,
 // so a test run sets FACTORY_FLOAT_PORTS=1 to let Aspire pick both, and AppHosts in different worktrees then never
 // clash. Two from the same worktree still share its named data volumes.
 const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
@@ -82,27 +82,8 @@ const migrate = await builder.addNodeApp('migrate', repo, 'src/store/migrate-cli
   .waitFor(db);
 
 // Every app shares the repo root, so only migrate installs packages. Two installers in one node_modules collide on Windows (EBUSY).
-// The control plane (plan Task 15): the webhook and the dashboard. Its console shows this start's dashboard sign-in
-// link, built from DASHBOARD_ORIGIN, the endpoint's proxied port.
-const control = await builder.addNodeApp('control', repo, 'src/main.ts')
-  .withNpm({ install: false })
-  .withHttpEndpoint(floatPorts ? { env: 'PORT' } : { port: 7400, env: 'PORT' })
-  .withEnvironment('FACTORY_DB_URI', dbUri)
-  .withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken)
-  .withEnvironment('GITHUB_APP_KEY_FILE', appKeyFile)
-  .withEnvironment('GITHUB_PROJECT_TOKEN', projectToken)
-  .withEnvironment('CELL_SECRET', cellSecret)
-  .withEnvironment('GITHUB_WEBHOOK_SECRET', webhookSecret)
-  .withEnvironment('GITHUB_APP_ID', appId)
-  .withEnvironment('CLAUDE_TOKEN_CREATED_AT', tokenCreatedAt)
-  .withEnvironment('FACTORY_POLICY_DIR', './policy')
-  .withEnvironment('CELL_BLOB_HOST', 'host.docker.internal')
-  // Nothing reads it until the API takes it over in redesign step 6.
-  .withEnvironment('API_AUDIENCE', apiAudience)
-  .waitForCompletion(migrate, { exitCode: 0 });
-
-// The cell API (redesign step 4a, src/cell-api/main.ts): the cell routes and the model gateway, which control no longer
-// serves. It is pinned to 7401 beside control's 7400, and floats with it under FACTORY_FLOAT_PORTS.
+// The cell API (redesign step 4a, src/cell-api/main.ts): the cell routes and the model gateway. It is pinned to 7401
+// beside the BFF's 7400, and floats with the others under FACTORY_FLOAT_PORTS.
 const cellApi = await builder.addNodeApp('cell-api', repo, 'src/cell-api/main.ts')
   .withNpm({ install: false })
   .withHttpEndpoint(floatPorts ? { env: 'PORT' } : { port: 7401, env: 'PORT' })
@@ -114,16 +95,10 @@ const cellApi = await builder.addNodeApp('cell-api', repo, 'src/cell-api/main.ts
   .withEnvironment('GITHUB_APP_ID', appId)
   .withEnvironment('CELL_BLOB_HOST', 'host.docker.internal')
   .waitForCompletion(migrate, { exitCode: 0 });
-// Cells reach the cell API, not control. Built from the cell API's own endpoint, so it follows the port whether pinned
+// Cells reach the cell API. Built from the cell API's own endpoint, so it follows the port whether pinned
 // or picked by Aspire. The worker hands it to each cell and lets its port through the egress proxy.
 const cellApiPort = await cellApi.getEndpoint('http').property(EndpointProperty.Port);
 const cellControlUrl = refExpr`http://host.docker.internal:${cellApiPort}`;
-// Control listens on PORT, so it only shows this on its Configuration page.
-await control.withEnvironment('CELL_CONTROL_URL', cellControlUrl);
-// The browser reaches control through Aspire's proxy, on the endpoint's port, while PORT is the port behind the proxy.
-// Control checks every dashboard POST's Origin against this, so it must be the address the browser uses.
-const controlPort = await control.getEndpoint('http').property(EndpointProperty.Port);
-await control.withEnvironment('DASHBOARD_ORIGIN', refExpr`http://localhost:${controlPort}`);
 
 // The cell image (PBI 206): the egress proxy and every cell run factory-cell:local, so under `aspire run` the AppHost
 // builds it from this checkout, with the checkout's cell/Dockerfile, as a resource of its own that the worker waits for.
@@ -153,14 +128,14 @@ const worker = await builder.addNodeApp('worker', repo, 'src/worker/main.ts')
 if (cellImage) await worker.waitForCompletion(cellImage, { exitCode: 0 });
 // FACTORY_BLOB: Azurite's own key under `aspire run`, as above, and Aspire's blobs connection once published.
 const runBlob = azuriteKey ? await blobConnection(azuriteKey) : null;
-for (const app of [control, cellApi, worker]) {
+for (const app of [cellApi, worker]) {
   if (runBlob) await app.withEnvironment('FACTORY_BLOB', runBlob);
   else await app.withEnvironment('FACTORY_BLOB', blobs);
 }
 
-// The BFF (redesign step 7a, src/bff/main.ts): signs people in and keeps sessions in Postgres as factory_bff. It runs
-// on 7403 beside today's dashboard on 7400 until the cut-over moves it, and floats with the others under
-// FACTORY_FLOAT_PORTS. Under `aspire run` it signs in at the local Keycloak realm on 7430 through the realm's public
+// The BFF (redesign step 7a, src/bff/main.ts): signs people in and keeps sessions in Postgres as factory_bff. Since the
+// cut-over (step 9a) it answers on 7400, the factory's address, and takes GitHub's webhook there, and it floats with
+// the others under FACTORY_FLOAT_PORTS. Under `aspire run` it signs in at the local Keycloak realm on 7430 through the realm's public
 // `dashboard` client, so it has no client secret there. Published, the issuer and the secret are parameters (§04).
 // The session key encrypts refresh tokens at rest: 32 random bytes in base64, such as `openssl rand -base64 32`.
 const bffSessionKey = await secret('bff-session-key');
@@ -191,7 +166,7 @@ const apiPort = await api.getEndpoint('http').property(EndpointProperty.Port);
 
 // The SPA (redesign step 8a): the BFF serves web/dist, which `npm run build` (scripts/build-spa.ts) type-checks and
 // builds with Vite. Under `aspire run` a resource of its own builds it from this checkout, after the start checks' pull,
-// and the BFF waits for it to exit with 0, so 7403 never serves a missing or stale build. A type error exits non-zero,
+// and the BFF waits for it to exit with 0, so 7400 never serves a missing or stale build. A type error exits non-zero,
 // so the dashboard shows it as failed with tsc's output in its console, and the BFF never starts. `aspire publish` runs
 // the same script through withBuildScript. The build needs the devDependencies (Vite, React, Tailwind).
 const spaBuild = runMode
@@ -200,7 +175,7 @@ const spaBuild = runMode
 const bff = await builder.addNodeApp('bff', repo, 'src/bff/main.ts')
   .withNpm({ install: false })
   .withBuildScript('build')
-  .withHttpEndpoint(floatPorts ? { env: 'PORT' } : { port: 7403, env: 'PORT' })
+  .withHttpEndpoint(floatPorts ? { env: 'PORT' } : { port: 7400, env: 'PORT' })
   .withEnvironment('FACTORY_DB_URI', dbUri)
   .withEnvironment('OIDC_ISSUER', bffIssuer)
   .withEnvironment('OIDC_CLIENT_ID', 'dashboard')
@@ -218,12 +193,11 @@ if (keycloak) await bff.waitFor(keycloak);
 
 // The dev identity exists only under `aspire run`, so nothing published from this AppHost carries it.
 if (runMode) {
-  for (const app of [migrate, control]) {
-    await app.withEnvironment('FACTORY_ENV', 'local').withEnvironment('FACTORY_DEV_LOGIN', devLogin);
-  }
+  // Migrate still seeds the dev owner. Nothing signs in as it since the cut-over (step 9a), and a later step removes it.
+  await migrate.withEnvironment('FACTORY_ENV', 'local').withEnvironment('FACTORY_DEV_LOGIN', devLogin);
   // Migrate seeds the realm's test owner, keyed on the realm's issuer. Under floating ports it reads that issuer from
   // the running Keycloak, which withReference() points it at through services__keycloak__http__0. With pinned ports
-  // migrate never asks Keycloak, so it doesn't wait for it, and control and the worker don't wait on it through migrate.
+  // migrate never asks Keycloak, so it doesn't wait for it, and the worker doesn't wait on it through migrate.
   if (keycloak) {
     await migrate.withEnvironment('FACTORY_FLOAT_PORTS', floatPorts ? '1' : '0');
     if (floatPorts) await migrate.withReference(keycloak).waitFor(keycloak);
@@ -234,7 +208,7 @@ if (runMode) {
 }
 
 // Before any resource starts, the AppHost pulls main fast-forward-only and brings Docker up (PBI 205,
-// src/apphost/start.ts), so `aspire run` is the one start command (PBI 208) and control, the worker and migrate run the
+// src/apphost/start.ts), so `aspire run` is the one start command (PBI 208) and the services, the worker and migrate run the
 // pulled code. A test run (FACTORY_FLOAT_PORTS=1) pulls nothing. A check that fails shows why and exits before anything
 // starts. A pull that changes this file takes effect on the next start.
 // `aspire publish` starts nothing, so it skips them. The path is a variable so this project's tsc, rooted here, doesn't

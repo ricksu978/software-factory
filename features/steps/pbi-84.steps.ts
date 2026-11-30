@@ -181,7 +181,8 @@ function givenKey(w: Wiring): { account: string; key: string } {
   return k;
 }
 
-const RESOURCE = { control: "control", "cell API": "cell-api", worker: "worker" } as const;
+// The API holds the blob credential that the control resource held until the cut-over (PBI 281) removed it.
+const RESOURCE = { API: "api", "cell API": "cell-api", worker: "worker" } as const;
 
 function factoryBlob(w: Wiring, resource: string): { account: string; key: string } {
   const r = w.resources.find((x) => x.name === resource);
@@ -231,17 +232,17 @@ Then("the Azurite container is given an account key that is not the published de
   assert.notEqual(givenKey(wiring(this)).key, PUBLISHED_KEY, "the Azurite container is given the published development key");
 });
 
-Then("the control resource's {string} carries the same account key as the Azurite container", function (variable: string) {
+Then("the API resource's {string} carries the same account key as the Azurite container", function (variable: string) {
   assert.equal(variable, "FACTORY_BLOB");
-  carriesAzuriteKey(wiring(this), "control");
+  carriesAzuriteKey(wiring(this), "api");
 });
 
-Then("the account key in the control resource's {string} is not the published development key", function (variable: string) {
+Then("the account key in the API resource's {string} is not the published development key", function (variable: string) {
   assert.equal(variable, "FACTORY_BLOB");
-  assert.notEqual(factoryBlob(wiring(this), "control").key, PUBLISHED_KEY, "the control resource's FACTORY_BLOB carries the published development key");
+  assert.notEqual(factoryBlob(wiring(this), "api").key, PUBLISHED_KEY, "the API resource's FACTORY_BLOB carries the published development key");
 });
 
-Then("the {string} of the control, cell API and worker resources all carry the Azurite container's account key", function (variable: string) {
+Then("the {string} of the API, cell API and worker resources all carry the Azurite container's account key", function (variable: string) {
   assert.equal(variable, "FACTORY_BLOB");
   const w = wiring(this);
   for (const resource of Object.values(RESOURCE)) carriesAzuriteKey(w, resource);
@@ -314,7 +315,7 @@ function envOf(resource: string, name: string): string | undefined {
 
 function controlBlob(world: object): string | undefined {
   const l = local(world);
-  l.blob ??= envOf("control", "FACTORY_BLOB");
+  l.blob ??= envOf("api", "FACTORY_BLOB");
   return l.blob;
 }
 
@@ -357,7 +358,7 @@ function curlInCell(args: string[]): { status: number | null; body: string } {
 
 function service(world: object): BlobServiceClient {
   const blob = controlBlob(world);
-  assert.ok(blob, "Aspire gave the control resource no FACTORY_BLOB");
+  assert.ok(blob, "Aspire gave the API resource no FACTORY_BLOB");
   return BlobServiceClient.fromConnectionString(blob);
 }
 
@@ -367,7 +368,7 @@ const soon = () => new Date(Date.now() + 15 * 60_000);
 /** A blob SAS URL a cell could sign for itself with the published key, as the cell container reaches Azurite. */
 function forgedBlobSas(world: object, container: string, path: string, permissions: string): string {
   const endpoint = cellBlobEndpoint(world);
-  assert.ok(endpoint, "couldn't read Azurite's blob endpoint from the control resource's FACTORY_BLOB in `aspire describe`");
+  assert.ok(endpoint, "couldn't read Azurite's blob endpoint from the API resource's FACTORY_BLOB in `aspire describe`");
   const sas = generateBlobSASQueryParameters(
     { containerName: container, blobName: path, permissions: BlobSASPermissions.parse(permissions), expiresOn: soon() }, published,
   ).toString();
@@ -385,7 +386,7 @@ Given("a run's log has been uploaded to Azurite", long, async function () {
   const l = local(this);
   const runId = randomUUID();
   l.log = { container: "transcripts", path: `${runId}/red-1.jsonl`, text: `{"pbi-84":"the log of run ${runId}"}\n` };
-  assert.ok(controlBlob(this), "couldn't read the control resource's FACTORY_BLOB from `aspire describe`");
+  assert.ok(controlBlob(this), "couldn't read the API resource's FACTORY_BLOB from `aspire describe`");
   const client = service(this).getContainerClient(l.log.container);
   await client.createIfNotExists();
   await client.getBlockBlobClient(l.log.path).upload(l.log.text, Buffer.byteLength(l.log.text));
@@ -409,7 +410,7 @@ Given("a {string} container has signed its own write SAS for that log, with the 
 Given("a {string} container has signed its own account SAS that allows listing, with the published development key", function (_image: string) {
   const l = local(this);
   const endpoint = cellBlobEndpoint(this);
-  assert.ok(endpoint, "couldn't read Azurite's blob endpoint from the control resource's FACTORY_BLOB in `aspire describe`");
+  assert.ok(endpoint, "couldn't read Azurite's blob endpoint from the API resource's FACTORY_BLOB in `aspire describe`");
   const sas = generateAccountSASQueryParameters({
     services: AccountSASServices.parse("b").toString(),
     resourceTypes: AccountSASResourceTypes.parse("s").toString(),

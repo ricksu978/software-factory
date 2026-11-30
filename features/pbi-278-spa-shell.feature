@@ -1,8 +1,8 @@
 @pbi-278
 Feature: The SPA shell: a Vite build the BFF serves, shadcn/ui components, dark mode, session handling and a build script
   Step 8a of the control plane redesign (2026-11-07 design, §04 and §10) starts the React SPA that will replace
-  today's dashboard. It is built with Vite, and the BFF serves the built files on 7403, beside today's
-  dashboard on 7400 until step 9 moves it. The SPA talks to nothing but the BFF: its data comes from /bff/v1/*,
+  today's dashboard. It is built with Vite, and the BFF serves the built files on 7400, where step 9a
+  (PBI 281) moved it from 7403. The SPA talks to nothing but the BFF: its data comes from /bff/v1/*,
   and signing in and out goes through /auth/*.
   Its tables, badges, buttons, inputs, text areas and banners are shadcn/ui components kept in the repo and
   themed through shadcn's CSS variables. Like today's dashboard, it turns dark when the operating system is
@@ -12,12 +12,12 @@ Feature: The SPA shell: a Vite build the BFF serves, shadcn/ui components, dark 
   `npm run build` builds the SPA, and a type error in its code fails the build.
   This step is the shell. The floor, run detail and the Phase 0 pages move into the SPA in later steps.
 
-  Rule: The BFF on 7403 serves the SPA's built files
+  Rule: The BFF on 7400 serves the SPA's built files
 
     @ac-1
     Scenario: The BFF's home page is the SPA
       Given the SPA has been built
-      And the BFF is running on 7403
+      And the BFF is running on 7400
       When a browser with no session opens "/"
       Then the BFF answers 200 with the SPA's page
       And the page loads the SPA's built script and stylesheet
@@ -25,21 +25,21 @@ Feature: The SPA shell: a Vite build the BFF serves, shadcn/ui components, dark 
     @ac-1
     Scenario: The SPA's built script and stylesheet are served to a browser with no session
       Given the SPA has been built
-      And the BFF is running on 7403
+      And the BFF is running on 7400
       When a browser with no session opens each script and stylesheet the SPA's page names
       Then the BFF answers 200 for each, with the file's built contents
 
     @ac-1
     Scenario: A deep link to one of the SPA's pages gets the SPA's page
       Given the SPA has been built
-      And the BFF is running on 7403
+      And the BFF is running on 7400
       When a browser opens "/runs/482"
       Then the BFF answers 200 with the SPA's page
 
     @ac-1
     Scenario: A missing built file gets 404, not the SPA's page
       Given the SPA has been built
-      And the BFF is running on 7403
+      And the BFF is running on 7400
       When a browser opens "/"
       And a browser opens a script under the SPA's built files that the build didn't write
       Then the BFF answers 200 with the SPA's page for "/"
@@ -48,7 +48,7 @@ Feature: The SPA shell: a Vite build the BFF serves, shadcn/ui components, dark 
     @ac-1
     Scenario: Serving the SPA doesn't take over the BFF's own addresses
       Given the SPA has been built
-      And the BFF is running on 7403
+      And the BFF is running on 7400
       When a browser with no session opens "/"
       And the same browser calls GET "/bff/v1/no-such-thing"
       And the same browser calls GET "/auth/session"
@@ -59,7 +59,7 @@ Feature: The SPA shell: a Vite build the BFF serves, shadcn/ui components, dark 
     @ac-1
     Scenario: The BFF serves only the built files, not the SPA's source or the repo
       Given the SPA has been built
-      And the BFF is running on 7403
+      And the BFF is running on 7400
       When a browser opens "/"
       And a browser opens the address of one of the SPA's source files
       And a browser opens "/package.json"

@@ -153,8 +153,8 @@ Feature: The spec and the Phase 0 plan keep one sentence per line, so PRs that c
         | prs | checks | failedChecks | pendingChecks | ciChecks | files | heads | branches | reviewComments | postedReviews | resolvedThreads | diffs | mergeCalls | runs | logs | parents | permissionsMissing |
 
     @ac-4
-    Scenario: The Floor page's parameter type puts one entry per line
-      When I read the parameter type of the Floor page in "src/http/views.ts"
+    Scenario: The Floor's data type puts one entry per line
+      When I read the Floor's data type in "web/src/api.ts"
       Then each entry sits on a line of its own
       And the type holds at least these entries:
-        | waitingOnYou | productionLine | productionMore | waitingCount | capacity | factory | canOperate | restart | running | cellImage | baseFails | mainBreaks | keys | zone |
+        | waitingOnYou | productionLine | productionMore | waitingCount | capacity | factory | canOperate | restart | running | cellImage | baseFails | mainBreaks | keys |
