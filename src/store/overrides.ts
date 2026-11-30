@@ -4,9 +4,11 @@ import type pg from "pg";
 
 // start_now, move_up and move_down are PBI 265's selection overrides (spec §8): Start now takes the next free slot ahead
 // of every other item, and Move up and Move down change an item's place in the factory queue, never the board's.
+// unlock_scenarios is PBI 358's: it clears the open run's lock and sends the item back to Specify and sign-off. The API
+// doesn't take it yet.
 export type OverrideKind =
   | "pause" | "resume" | "drain" | "hold" | "unhold" | "stop_run" | "requeue" | "kill" | "restart"
-  | "start_now" | "move_up" | "move_down" | "wip";
+  | "start_now" | "move_up" | "move_down" | "wip" | "unlock_scenarios";
 export type Override = {
   id: string; scope: "factory" | "backlog" | "item"; targetId: string | null; kind: OverrideKind;
   reason: string; createdBy: string | null; createdAt: Date; expiresAt: Date | null;

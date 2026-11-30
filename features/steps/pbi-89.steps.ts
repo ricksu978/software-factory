@@ -206,6 +206,8 @@ export async function startControlPlane(world: object): Promise<void> {
     pool: pool(), webhookSecret: WEBHOOK_SECRET, repoHost: c.host, readBlob: async (path) => blobs.get(path) ?? null,
     // The API's environment, which a feature that sets one (PBI 430's Claude token age) hands over as `controlEnv`.
     env: (world as { controlEnv?: Record<string, string | undefined> }).controlEnv,
+    // The API's clock, which a feature that sets the time (PBI 358) hands over as `apiNow`.
+    now: (world as { apiNow?: () => Date }).apiNow,
     cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl }),
   });
   running = c.dash;

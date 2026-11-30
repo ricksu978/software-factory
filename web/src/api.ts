@@ -175,8 +175,11 @@ export type ItemData = {
   answered?: boolean;
   /** PBI 329: the decision on an answered item's last question, approve, changes or answer, or null. */
   decision?: string | null;
-  /** An operator's override buttons for this item, or null for anyone else. */
-  controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean } | null;
+  /**
+   * An operator's override buttons for this item, or null for anyone else. PBI 358: `unlockable` says whether the item
+   * offers Unlock scenarios, true when its open run has a lock. Not filled in yet.
+   */
+  controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean; unlockable?: boolean } | null;
   startNow?: { reason: string; by: string | null } | null;
   moveEnded?: { control: "Move up" | "Move down"; at: string } | null;
   claim?: ClaimKey | null;

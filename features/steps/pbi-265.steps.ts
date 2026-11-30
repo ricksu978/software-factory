@@ -111,7 +111,7 @@ After({ tags: "@pbi-265", ...long }, async function () {
 
 // ---- people ----
 
-async function user(login: string, role: string): Promise<string> {
+export async function user(login: string, role: string): Promise<string> {
   return (await pool().query<{ id: string }>(
     `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, $2)
      on conflict (provider, subject) do update set role = excluded.role returning id`,
@@ -349,10 +349,10 @@ function section(page: string, title: string): string {
 }
 
 /** The page's Controls section, from its heading to the next one. */
-const controls = (page: string) => section(page, "Controls");
+export const controls = (page: string) => section(page, "Controls");
 
 /** Each form on the page holding a button labelled `label`, and whether that form has a box for the reason. */
-function buttons(html: string, label: string): { reason: boolean }[] {
+export function buttons(html: string, label: string): { reason: boolean }[] {
   return [...html.matchAll(/<form\b[\s\S]*?<\/form>/gi)].flatMap((f) => {
     const has = [...f[0].matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/gi)].filter((b) => text(b[1]) === label);
     const reason = /<(input|textarea)\b[^>]*\bname="reason"/i.test(f[0]);

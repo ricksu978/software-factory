@@ -62,6 +62,8 @@ export type DashboardDeps = {
   repoHost?: RepoHost;
   readBlob?: (path: string) => Promise<string | null>;
   env?: Record<string, string | undefined>;
+  /** The API's clock, when a feature sets one (PBI 358's "the time is"). Unset, the system clock. */
+  now?: () => Date;
   /** The cell API's handler, which the front server tries before the API. */
   cell?: CellHandler;
 };
@@ -85,7 +87,7 @@ export async function startDashboard(d: DashboardDeps): Promise<Dashboard> {
   const jwks = await discoverJwks(provider.issuer);
   const api = apiApp({
     pool: d.pool, issuer: provider.issuer, audience: AUDIENCE, webhookSecret: d.webhookSecret ?? "pbi-19-webhook-secret",
-    repoHost: d.repoHost, readBlob: d.readBlob ?? (async () => null), env: d.env ?? {},
+    repoHost: d.repoHost, readBlob: d.readBlob ?? (async () => null), env: d.env ?? {}, now: d.now,
     verify: keying(d.pool, bearerVerifier({ issuer: provider.issuer, audience: AUDIENCE, jwks })),
   });
   const toApi = getRequestListener(api.app.fetch);
