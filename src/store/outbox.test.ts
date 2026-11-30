@@ -4,7 +4,7 @@ import { decide } from "../control/decisions.ts";
 import { withTx } from "./db.ts";
 import { appendEvent } from "./events.ts";
 import { overrideItem, transitionItem, upsertItem } from "./items.ts";
-import { CONSUMER, writeOutboxRows } from "./outbox.ts";
+import { commentIntakeOpen, CONSUMER, writeOutboxRows } from "./outbox.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const system = { actor: "system" as const, actorId: "test" };
@@ -42,6 +42,22 @@ describe("outbox", dbTest, () => {
       await writeOutboxRows(c, CONSUMER.commentCommands, eventId, []);
     });
     for (const id of [a, b]) assert.deepEqual(await rows(id), [{ consumer: CONSUMER.commentCommands, kind: "outbox-probe", attempts: 0, failed_at: null }]);
+  });
+
+  test("PBI 353: an item's comment intake is open while a transaction that wrote its comment command row is, and for no other item", async () => {
+    const [a, b] = [await item("SignOff"), await item("SignOff")];
+    const c = await db.pool.connect();
+    try {
+      await c.query("begin");
+      const eventId = await appendEvent(c, { ...system, itemId: null, kind: "outbox-probe", payload: {} });
+      await writeOutboxRows(c, CONSUMER.commentCommands, eventId, [a]);
+      assert.equal(await commentIntakeOpen(db.pool, a), true);
+      assert.equal(await commentIntakeOpen(db.pool, b), false);
+      await c.query("commit");
+    } finally {
+      c.release();
+    }
+    assert.equal(await commentIntakeOpen(db.pool, a), false);
   });
 
   test("a transition and an override each write a board mirror row for their event", async () => {

@@ -3,12 +3,13 @@
 // command and posts each decision's announcement, and removes a row once every effect of it has succeeded. A row
 // whose effect fails stays in the outbox, is tried again with backoff, and holds back no other item. After its tenth
 // failed attempt it's marked failed and set aside (PBI 221).
+import type pg from "pg";
 import type { FactoryWebhookEvent } from "../adapters/types.ts";
 import { mirror, type BoardDeps } from "../control/board.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import { announcement, applyComment, type DecisionKind } from "../control/decisions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
-import { CONSUMER, type Consumer } from "../store/outbox.ts";
+import { commentIntakeOpen, CONSUMER, type Consumer } from "../store/outbox.ts";
 import { acceptedComment } from "../store/rewrites.ts";
 
 export type OutboxDeps = BoardDeps;
@@ -35,7 +36,9 @@ export const MAX_ATTEMPTS = 10;
  * run. A row written while it works, such as the announcement of a decision a comment command made, is handled in the
  * same pass. Each row is taken with `for no key update skip locked`, so another worker skips it, and recording its
  * effects in `outbox_effect` from another connection doesn't wait on the lock. A row whose seq isn't in
- * `outbox_worker_row` came from a pre-219 process that already acted on it, and is deleted unhandled.
+ * `outbox_worker_row` came from a pre-219 process that already acted on it, and is deleted unhandled. A comment command
+ * row also waits, until a later pass, while a delivery for its item is still open, since that delivery's row may be
+ * ahead of it (PBI 353).
  */
 export async function workOutbox(deps: OutboxDeps): Promise<void> {
   // A row a pre-219 process wrote, as one still running while old and new revisions overlap in a swap (§07), was
@@ -59,6 +62,10 @@ export async function workOutbox(deps: OutboxDeps): Promise<void> {
       if (found) {
         handled = true;
         tried.push(found.seq);
+      }
+      // An earlier comment command for the item may be in a delivery still open, so this one waits for a later pass.
+      const waits = found?.consumer === CONSUMER.commentCommands && found.item_id !== null && (await earlierMayBeOpen(c, found.seq, found.item_id));
+      if (found && !waits) {
         const row: OutboxRow = { seq: found.seq, consumer: found.consumer, eventId: found.event_id, itemId: found.item_id };
         try {
           await runRowEffects(deps, row);
@@ -84,6 +91,23 @@ export async function workOutbox(deps: OutboxDeps): Promise<void> {
     }
     if (!handled) return;
   }
+}
+
+/**
+ * PBI 353: whether a comment command row for the item with a seq before `seq` may still be in a delivery that hasn't
+ * ended. A row shows up only once its delivery commits, and webhook intake takes no lock that orders one item's
+ * deliveries, so a later row can commit first. While a delivery for the item is open, it holds the item's intake lock,
+ * and the row waits. With the lock free, a delivery that committed after the row was picked is looked for again on a
+ * fresh snapshot. Any delivery that starts after the lock was seen free takes its seq after this row's, so can't be
+ * ahead of it.
+ */
+async function earlierMayBeOpen(c: pg.ClientBase, seq: string, itemId: string): Promise<boolean> {
+  if (await commentIntakeOpen(c, itemId)) return true;
+  const r = await c.query(
+    "select from outbox where item_id = $1 and consumer = $2 and seq < $3 and failed_at is null limit 1",
+    [itemId, CONSUMER.commentCommands, seq],
+  );
+  return (r.rowCount ?? 0) > 0;
 }
 
 type Event = { kind: string; payload: Record<string, unknown>; at: Date };
