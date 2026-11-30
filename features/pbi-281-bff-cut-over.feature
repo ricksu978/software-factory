@@ -7,9 +7,7 @@ Feature: The BFF takes over port 7400 and the GitHub webhook, and today's dashbo
   People sign in through Keycloak at the new address: the dashboard client already accepts redirects to 7400.
   Today's combined control plane goes: src/main.ts, the server-rendered pages in src/http/routes.ts and
   src/http/views.ts, the dev token and its /dev-login link. Nothing starts or imports them any more, and the
-  owner's docs say to sign in at 7400 rather than open a link from the control console. PBI 208 retired
-  scripts/factory.ps1, so the README is where the owner reads how to sign in, and the script is read only while
-  it exists.
+  owner's docs say to sign in at 7400 rather than open a link from the control console.
   Removing the dev owner and the provider column is not part of this step.
   Scenarios without a tag read the repo, so CI and cells run them. Scenarios tagged @db need Postgres, which
   each test starts for itself, and run the BFF and the API against a fake identity provider. The scenarios
