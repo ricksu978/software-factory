@@ -2107,6 +2107,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     It takes each row with `for no key update skip locked`.
     A row waits while an earlier row for the same item and consumer is still in the outbox and not set aside,
     so one item's rows run in the order they were written and a failed one holds back only that item.
+    A `comment_commands` row also waits while a delivery for its item is still open (PBI 353).
+    `writeOutboxRows` takes a shared advisory lock per item (class `COMMENT_INTAKE_LOCK`, 353) before such a row takes its `seq`,
+    and `commentIntakeOpen` tries for it without waiting.
+    With the lock free,
+    the worker looks again for an earlier row of the item's on a fresh snapshot,
+    so a later row that commits first still runs after the earlier one.
     A row written during the pass,
     such as the announcement of a decision a comment command made,
     is handled in the same pass.
