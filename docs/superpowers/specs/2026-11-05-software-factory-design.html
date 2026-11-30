@@ -1665,9 +1665,29 @@ stateDiagram-v2
 
       the line's spacing decides:
 
-      text right before it and a blank line after it closes the wrapper,
+      a line spaced as a closing fence,
 
-      and a blank line before it and text right after it,
+      with text right before it and a blank line, or nothing, after it,
+
+      closes the wrapper only when the bare code block it would open ends at a fence spaced as an opening fence,
+
+      with a blank line, or nothing, before it and text right after it,
+
+      as a note's code block would open,
+
+      so a note after the wrapper is left out.
+
+      When that bare code block ends at a fence spaced any other way,
+
+      a line spaced as a closing fence gives the finding that it's not clear where the PR body ends,
+
+      since a bare code block that starts with a blank line,
+
+      with text after it in the body's last section,
+
+      reads the same there (PBI 335).
+
+      A line with a blank line before it and text right after it,
 
       with its block's closing fence spaced as one,
 
