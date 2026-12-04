@@ -22,7 +22,7 @@ describe("unlockScenarios", dbTest, () => {
     await db.pool.query('truncate item, backlog_source, override, "user" cascade');
     sourceId = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
     const person = async (login: string, role: string) => (await db.pool.query<{ id: string }>(
-      `insert into "user" (provider, subject, role, github_login) values ('dev', $1, $2, $1) returning id`, [login, role],
+      `insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', $1, $2, $1) returning id`, [login, role],
     )).rows[0].id;
     operator = await person("octo", "operator");
     owner = await person("pia", "viewer");

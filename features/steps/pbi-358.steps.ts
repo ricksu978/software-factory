@@ -122,7 +122,7 @@ Before({ tags: "@pbi-358", ...long }, async function () {
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = 1, review_capacity = 3, usage_paused_until = null");
-  await d.pool.query(`insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', $1, $1, 'viewer', true)`, [OWNER]);
+  await d.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://login.microsoftonline.com/test/v2.0', $1, $1, 'viewer', true)`, [OWNER]);
   const w = this as Record<string, unknown>;
   ctx(this);
   // PBI 265 names an item "358" issue #358 on the board.

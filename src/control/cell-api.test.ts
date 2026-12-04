@@ -745,7 +745,7 @@ describe("cell API", dbTest, () => {
   // gets the operator's reason instead, and a new /approve after it is the decision again.
   test("context hands the Specify claim after an unlock the operator's reason, until a later decision (PBI 358)", async () => {
     const cell = await claimed("green");
-    const op = (await db.pool.query<{ id: string }>(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'operator', 'octo') returning id`)).rows[0].id;
+    const op = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'operator', 'octo') returning id`)).rows[0].id;
     const started: Date = (await runRow(cell.runId)).started_at;
     const signed = new Date(started.getTime() + 60_000);
     await db.pool.query("insert into question (item_id, kind, body, answer, decision, asked_at, answered_at) values ($1, 'sign_off', 'Scenarios for sign-off', '', 'approve', $2, $2)", [cell.itemId, signed]);
