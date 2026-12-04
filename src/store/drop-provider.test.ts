@@ -109,6 +109,21 @@ describe("migration 025 drops provider", dbTest, () => {
     assert.equal((await pool.query(`select to_regprocedure('factory_rekey_user(text, text, text)') as fn`)).rows[0].fn, null);
   });
 
+  test("seed-owner's replaces= folds a provider-only user into a user already seeded with the new issuer", async () => {
+    const old = await oldUser("google", "g-1", "ann");
+    const kept = (await pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, role) values ('https://id.test', 'ann', 'viewer') returning id`,
+    )).rows[0].id;
+    await pool.query(`insert into override (scope, kind, value, reason, created_by) values ('factory', 'pause', 'true', 'r', $1)`, [old]);
+    const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;
+    assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=ann", "replaces=google:g-1"], env), 0);
+    assert.equal((await pool.query(`select 1 from schema_migrations where name like '025%'`)).rowCount, 1);
+    assert.deepEqual((await pool.query(`select id, github_login, role, product_owner from "user"`)).rows, [
+      { id: kept, github_login: "ann", role: "owner", product_owner: true },
+    ]);
+    assert.deepEqual((await pool.query(`select created_by from override`)).rows, [{ created_by: kept }]);
+  });
+
   test("seed-owner's replaces= refuses a user it doesn't know and seeds nothing", async () => {
     await oldUser("google", "g-1", null);
     const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;

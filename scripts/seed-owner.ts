@@ -20,7 +20,7 @@ function isIssuerUrl(issuer: string): boolean {
  *
  * `replaces=<kind>:<subject>` names a user seeded before step 9 and known only by that sign-in kind and subject, such
  * as `google:1234`. That user takes the issuer and subject in place, so all it did stays its own, and then is seeded
- * as the owner. It works only until migration 025, which refuses to run while such a user remains.
+ * as the owner. If a user with that issuer and subject already exists, the old user is folded into it instead. It works only until migration 025, which refuses to run while such a user remains.
  */
 export async function seedOwner(pool: pg.Pool, words: string[]): Promise<void> {
   const v: Record<string, string> = {};
