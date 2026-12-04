@@ -5,8 +5,8 @@
 --
 -- Since step 5, seed-owner issuer= may already have seeded a user with the new issuer and subject beside the old one.
 -- Then the old user is folded into that user, as 025 folds the dev owner: every reference to the old user names the
--- existing one instead, the existing one takes the old one's email and GitHub login where it has none, and the old
--- user is deleted. Otherwise the old user takes the issuer and subject in place. Migration 025 drops the function
+-- existing one instead, the existing one takes the old one's email and GitHub login where it has none, keeps the
+-- higher of the two roles and is a product owner if either was, and the old user is deleted. Otherwise the old user takes the issuer and subject in place. Migration 025 drops the function
 -- with provider.
 create function factory_rekey_user(old text, new_issuer text, new_subject text) returns void language plpgsql as $$
 declare
@@ -14,7 +14,7 @@ declare
   target uuid;
   fk record;
 begin
-  select id, email, github_login, product_owner into src from "user"
+  select id, email, github_login, role, product_owner into src from "user"
     where issuer is null and provider || ':' || subject = old;
   if not found then
     raise exception 'replaces=% names no user known only by a provider', old;
@@ -36,6 +36,8 @@ begin
   -- The old user goes first, since github_login is unique.
   delete from "user" where id = src.id;
   update "user" set email = coalesce(email, src.email), github_login = coalesce(github_login, src.github_login),
-    product_owner = product_owner or src.product_owner
+    product_owner = product_owner or src.product_owner,
+    role = (array['viewer', 'operator', 'owner'])[greatest(array_position(array['viewer', 'operator', 'owner'], role),
+      array_position(array['viewer', 'operator', 'owner'], src.role))]
     where id = target;
 end $$;

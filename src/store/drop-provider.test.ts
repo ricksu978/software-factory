@@ -124,6 +124,19 @@ describe("migration 025 drops provider", dbTest, () => {
     assert.deepEqual((await pool.query(`select created_by from override`)).rows, [{ created_by: kept }]);
   });
 
+  test("seed-owner's replaces= keeps a viewer a viewer, and a fold keeps the higher role", async () => {
+    await pool.query(`insert into "user" (provider, subject, email, role) values ('google', 'g-1', 'ann@example.com', 'viewer')`);
+    await pool.query(`insert into "user" (provider, subject, role) values ('google', 'g-2', 'operator')`);
+    await pool.query(`insert into "user" (issuer, subject, role) values ('https://id.test', 'bo', 'viewer')`);
+    const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;
+    assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=ann", "replaces=google:g-1"], env), 1);
+    assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=bo", "replaces=google:g-2"], env), 0);
+    assert.deepEqual((await pool.query(`select subject, role, product_owner from "user" order by subject`)).rows, [
+      { subject: "ann", role: "viewer", product_owner: false },
+      { subject: "bo", role: "operator", product_owner: false },
+    ]);
+  });
+
   test("seed-owner's replaces= refuses a user it doesn't know and seeds nothing", async () => {
     await oldUser("google", "g-1", null);
     const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;

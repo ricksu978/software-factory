@@ -42,7 +42,7 @@ begin
   -- seed-owner's replaces= gives each such user an issuer in place (024_user_rekey.sql) and commits before this runs.
   select string_agg(provider || ':' || subject, ', ' order by added_at) into remaining from "user" where issuer is null;
   if remaining is not null then
-    raise exception 'users known only by a provider remain (%): give each an issuer with seed-owner issuer=<url> subject=<id> replaces=<provider>:<subject>', remaining;
+    raise exception 'users known only by a provider remain (%): give each an issuer with seed-owner issuer=<url> subject=<id> replaces=<provider>:<subject>, which keeps each user''s role', remaining;
   end if;
 end $$;
 
