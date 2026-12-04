@@ -5949,7 +5949,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and it needs a reason.
 
-      The unlock clears the run's lock and its sign-off,
+      The unlock clears the run's lock,
+
+      the files it locked and its sign-off,
 
       sets the run's next stage to Specify,
 
@@ -5960,6 +5962,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       An open question on the item closes,
 
       with a note saying the scenarios were unlocked.
+
+      An attempt the unlock stopped is never resumed,
+
+      so the next claim at its stage starts the stage afresh.
 
       Specify rewrites the scenarios from the branch as it stands,
 

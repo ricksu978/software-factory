@@ -464,6 +464,11 @@ A task that touches one of them follows this section and does not restate it.
      as PBI 140 has it.
      A later claim's `lease_expired` says nothing about the attempt,
      since that claim's cell may have opened no attempt at the stage.
+     An attempt an unlock stopped,
+     whose message is `UNLOCK_STOPPED` (PBI 358),
+     gets no `resume` either:
+     it worked against the scenarios the unlock threw away,
+     so the next claim at that stage starts it afresh.
    - `retry`,
      which is `{ stageId, tried, findings }` when the last attempt at `nextStage` is `failed` with a `retry_carry`,
      and null otherwise (PBI 393).
@@ -5351,10 +5356,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and `/overrides` answers 409.
     It logs the override at the API's time,
     clears the run's `features_lock_sha`,
+    `locked_files`,
     `signed_off_by` and `signed_off_at`,
-    and sets `next_stage` to `specify`.
-    It stops a started attempt,
-    closes an open question with a `closed_note` saying the scenarios were unlocked,
+    and sets `next_stage` to `specify`,
+    so no cell is told a file is locked until the Product Owner signs the scenarios off again.
+    It stops a started attempt with the message `UNLOCK_STOPPED`,
+    and `GET /context` offers no `resume` for that attempt,
+    so the next claim at its stage starts the stage afresh.
+    It closes an open question with a `closed_note` saying the scenarios were unlocked,
     and moves the item to Queued through `overrideItem`,
     whose override event names the kind in its payload.
     The run keeps its branch and its PR.
