@@ -462,14 +462,34 @@ describe("claim keys (PBI 320)", dbTest, () => {
     assert.equal((await claimKeys(db.pool, [b])).get(b)?.bug, true);
   });
 
-  test("outside the group, bug items come first at claim priority 1 only, and before answered items", async () => {
+  test("outside the group, bug items come first at every claim priority, and before answered items", async () => {
     const n = await item("N", "NeedsInput", 1, 1);
     await answered(n);
     await item("A", "Queued", 2, 1);
     await bug(await item("B", "Queued", 3, 1));
-    await item("P", "Queued", 4, 2);
-    await bug(await item("Q", "Queued", 5, 2));
-    assert.deepEqual(await order(), ["B", "N", "A", "P", "Q"]);
+    const m = await item("M", "NeedsInput", 4, 2);
+    await answered(m);
+    await item("P", "Queued", 5, 2);
+    await bug(await item("Q", "Queued", 6, 2));
+    assert.deepEqual(await order(), ["B", "N", "A", "Q", "M", "P"]);
+  });
+
+  test("PBI 491: at priorities 3 to 5 too, a bug item comes first within its priority and after every higher one", async () => {
+    for (const p of [3, 4, 5]) {
+      await item(`A${p}`, "Queued", p * 10, p);
+      await bug(await item(`B${p}`, "Queued", p * 10 + 1, p));
+    }
+    assert.deepEqual(await order(), ["B3", "A3", "B4", "A4", "B5", "A5"]);
+  });
+
+  test("PBI 491: Move up doesn't take an item past a bug item at priority 3", async () => {
+    await bug(await item("B", "Queued", 1, 3));
+    const a = await item("A", "Queued", 2, 3);
+    const op = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'op', 'op', 'operator') returning id`,
+    )).rows[0].id;
+    await withTx(db.pool, (tx) => moveInQueue(tx, a, "up", { reason: "unit", createdBy: op }));
+    assert.deepEqual(await order(), ["B", "A"]);
   });
 
   test("an item doesn't take the bug label of an item that depends on it, but its own counts at an inherited priority", async () => {
