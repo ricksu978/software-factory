@@ -2175,7 +2175,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     releases,
     closes and comments once (PBI 220).
     A record that can't be written fails no call:
-    `mirror` logs it as `board mirroring: recording <call> failed for item <id>`
+    `mirror` logs it as `board mirroring: recording <call> failed for item <id>, row <seq>`
     and counts the call as done,
     so a row whose calls all succeeded is deleted
     and none is made again (PBI 362).
@@ -4542,7 +4542,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   it throws if any failed,
   so the row is kept and retried.
   Each effect that succeeds is recorded against the row's `seq` and skipped when the row is handled again (PBI 220).
-  A record that fails after its call succeeded is logged as `board mirroring: recording <call> failed for item <id>`,
+  A record that fails after its call succeeded is logged as `board mirroring: recording <call> failed for item <id>, row <seq>`,
   not as a failed call,
   and doesn't make `mirror` throw (PBI 362).
   The waiting comment is keyed `waiting:<event id>`,

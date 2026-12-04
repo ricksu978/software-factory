@@ -78,7 +78,7 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
     try {
       await recordEffect(deps.pool, e.seq, what);
     } catch (err) {
-      console.error(`board mirroring: recording ${what} failed for item ${itemId}, though the call itself took place:`, err);
+      console.error(`board mirroring: recording ${what} failed for item ${itemId}, row ${e.seq}, though the call itself took place:`, err);
     }
   };
   const status = to === "Split" ? splitStatus(row.field_map) : row.field_map?.statusFor?.[to];

@@ -183,13 +183,14 @@ describe("workOutbox", dbTest, () => {
     try {
       const logged = mock.method(console, "error", () => {});
       await withTx(db.pool, (c) => transitionItem(c, id, "scenarios_written", system));
+      const [{ seq }] = (await db.pool.query<{ seq: string }>("select seq::text from outbox where item_id = $1", [id])).rows;
       const setStatus = mock.method(board.adapter, "setStatus");
       await workOutbox(deps());
       assert.equal(await statuses("1"), "Sign-off");
       assert.equal(setStatus.mock.callCount(), 1);
       assert.deepEqual(await outbox(), []);
       const lines = logged.mock.calls.map((c) => c.arguments.map(String).join(" "));
-      assert.ok(lines.some((l) => l.includes(`recording setStatus failed for item ${id}`)), lines.join("\n"));
+      assert.ok(lines.some((l) => l.includes(`recording setStatus failed for item ${id}, row ${seq},`)), lines.join("\n"));
       assert.ok(!lines.some((l) => /setStatus/.test(l) && !/record/.test(l)), lines.join("\n"));
     } finally {
       await db.pool.query("drop trigger refuse_set_status_record on outbox_effect; drop function refuse_set_status_record()");
