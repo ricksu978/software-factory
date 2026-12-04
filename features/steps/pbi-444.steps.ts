@@ -479,7 +479,7 @@ async function api(world: object): Promise<NonNullable<Ctx["api"]>> {
   if (k.api) return k.api;
   k.api = apiApp({ pool: pool(), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-444", readBlob: async () => null, env: {}, verify: testBearer });
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, 'owner') on conflict (provider, subject) do nothing`, [OWNER]);
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, 'owner') on conflict (issuer, subject) do nothing`, [OWNER]);
   return k.api;
 }
 

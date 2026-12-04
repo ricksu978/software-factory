@@ -56,8 +56,8 @@ function ctx(world: object): Ctx {
 
 Given(re(`a product owner "([^"]+)" is signed in`), async function (login: string) {
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', $1, $1, 'viewer', true)
-     on conflict (provider, subject) do update set product_owner = true`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/microsoft', $1, $1, 'viewer', true)
+     on conflict (issuer, subject) do update set product_owner = true`,
     [login],
   );
   ctx(this).people.add(login);

@@ -124,7 +124,6 @@ Feature: Scenarios and docs sign in through Keycloak and use the split services
       Examples:
         | pbi | retired            |
         | 105 | src/http/routes.ts |
-        | 117 | src/http/routes.ts |
         | 131 | src/http/routes.ts |
         | 132 | src/http/routes.ts |
         | 146 | src/http/routes.ts |

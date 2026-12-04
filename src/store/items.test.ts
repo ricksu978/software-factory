@@ -8,8 +8,10 @@ import type pg from "pg";
 import type { ItemState } from "../core/states.ts";
 import { withTx } from "./db.ts";
 import { IllegalTransition, transitionItem, upsertItem } from "./items.ts";
+import { PINNED_KEYCLOAK, readRealm, realmTestOwner } from "./keycloak-owner.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
+const KEYCLOAK_ISSUER = `${PINNED_KEYCLOAK}/realms/${readRealm().realm}`;
 const system = { actor: "system" as const, actorId: "test" };
 
 describe("store", dbTest, () => {
@@ -137,18 +139,18 @@ describe("store", dbTest, () => {
   test("seed-owner adds a first owner through migrate-cli, and refuses a word it doesn't know", async () => {
     const seed = (...words: string[]) =>
       spawnSync(process.execPath, ["src/store/migrate-cli.ts", "seed-owner", ...words], { env: { ...process.env, FACTORY_DB_URI: db.url }, encoding: "utf8" });
-    const bad = seed("provider=microsoft", "subject=s-2", "role=viewer");
+    const issuer = "issuer=https://id.example.com/realms/factory";
+    const bad = seed(issuer, "subject=s-2", "role=viewer");
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /role=viewer/);
-    assert.equal(seed("provider=github", "subject=s-3").status, 1, "an unknown provider");
-    assert.equal(seed("provider=microsoft").status, 1, "no subject");
-    const ok = seed("provider=microsoft", "subject=s-1", "email=me@example.com", "github-login=Octo", "product-owner");
+    assert.equal(seed(issuer).status, 1, "no subject");
+    const ok = seed(issuer, "subject=s-1", "email=me@example.com", "github-login=Octo", "product-owner");
     assert.equal(ok.status, 0, ok.stderr);
-    const rows = (await db.pool.query(`select provider, subject, email, github_login, role, product_owner from "user" where subject like 's-%'`)).rows;
-    assert.deepEqual(rows, [{ provider: "microsoft", subject: "s-1", email: "me@example.com", github_login: "Octo", role: "owner", product_owner: true }]);
+    const rows = (await db.pool.query(`select issuer, subject, email, github_login, role, product_owner from "user" where subject like 's-%'`)).rows;
+    assert.deepEqual(rows, [{ issuer: "https://id.example.com/realms/factory", subject: "s-1", email: "me@example.com", github_login: "Octo", role: "owner", product_owner: true }]);
     // Promoting the same person again with only their sign-in keeps what they already had.
     await db.pool.query(`update "user" set role = 'viewer' where subject = 's-1'`);
-    assert.equal(seed("provider=microsoft", "subject=s-1").status, 0);
+    assert.equal(seed(issuer, "subject=s-1").status, 0);
     const again = (await db.pool.query(`select email, github_login, role, product_owner from "user" where subject = 's-1'`)).rows;
     assert.deepEqual(again, [{ email: "me@example.com", github_login: "Octo", role: "owner", product_owner: true }]);
     await db.pool.query(`delete from "user" where subject like 's-%'`);
@@ -159,44 +161,43 @@ describe("store", dbTest, () => {
       spawnSync(process.execPath, ["src/store/migrate-cli.ts", "seed-owner", ...words], { env: { ...process.env, FACTORY_DB_URI: db.url }, encoding: "utf8" });
     const none = seed("subject=i-0");
     assert.equal(none.status, 1);
-    assert.match(none.stderr, /provider=/);
     assert.match(none.stderr, /issuer=/);
     for (const issuer of ["issuer=keycloak", "issuer=", "issuer=ftp://id.example.com"]) {
       const r = seed(issuer, "subject=i-0");
       assert.equal(r.status, 1, issuer);
       assert.match(r.stderr, /issuer.*must be a URL/i, issuer);
     }
-    assert.equal(seed("issuer=https://id.example.com", "provider=google", "subject=i-0").status, 1, "both a provider and an issuer");
     assert.match(seed("issuer=https://id.example.com").stderr, /subject=/);
     const ok = seed("issuer=https://id.example.com", "subject=i-1", "email=me@example.com", "product-owner");
     assert.equal(ok.status, 0, ok.stderr);
     await db.pool.query(`update "user" set role = 'viewer' where subject = 'i-1'`);
     assert.equal(seed("issuer=https://id.example.com", "subject=i-1").status, 0);
     assert.equal(seed("issuer=http://localhost:7430/realms/factory", "subject=i-1").status, 0);
-    const rows = (await db.pool.query(`select issuer, provider, email, role, product_owner from "user" where subject like 'i-%' order by issuer`)).rows;
+    const rows = (await db.pool.query(`select issuer, email, role, product_owner from "user" where subject like 'i-%' order by issuer`)).rows;
     assert.deepEqual(rows, [
-      { issuer: "http://localhost:7430/realms/factory", provider: null, email: null, role: "owner", product_owner: false },
-      { issuer: "https://id.example.com", provider: null, email: "me@example.com", role: "owner", product_owner: true },
+      { issuer: "http://localhost:7430/realms/factory", email: null, role: "owner", product_owner: false },
+      { issuer: "https://id.example.com", email: "me@example.com", role: "owner", product_owner: true },
     ]);
     await db.pool.query(`delete from "user" where subject like 'i-%'`);
   });
 
-  test("migrate-cli seeds sources and the local dev owner, idempotently", async () => {
+  test("migrate-cli seeds sources and the local Keycloak owner with the dev login, idempotently", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sources-"));
     try {
       const sources = join(dir, "sources.yml");
       writeFileSync(sources, "- repo: octo/repo\n  installationId: 1\n  owner: { type: user, login: octo }\n  projectNumber: 4\n  fieldMap: {}\n");
       const run = (env: Record<string, string>) =>
         spawnSync(process.execPath, ["src/store/migrate-cli.ts"], { env: { ...process.env, FACTORY_DB_URI: db.url, FACTORY_SOURCES: sources, ...env }, encoding: "utf8" });
-      for (let i = 0; i < 2; i++) assert.equal(run({ FACTORY_ENV: "local", FACTORY_DEV_LOGIN: "octo" }).status, 0);
+      for (let i = 0; i < 2; i++) assert.equal(run({ FACTORY_ENV: "local", FACTORY_DEV_LOGIN: "octo", FACTORY_FLOAT_PORTS: "" }).status, 0);
       const count = async (sql: string) => Number((await db.pool.query(sql)).rows[0].count);
       assert.equal(await count("select count(*) from repo where url = 'https://github.com/octo/repo'"), 1);
       assert.equal(await count("select count(*) from backlog_source where url = 'https://github.com/users/octo/projects/4'"), 1);
-      const owner = (await db.pool.query(`select role, product_owner, github_login from "user" where provider = 'dev' and subject = 'octo'`)).rows;
+      const subject = realmTestOwner(readRealm()).subject;
+      const owner = (await db.pool.query(`select role, product_owner, github_login from "user" where issuer = $1 and subject = $2`, [KEYCLOAK_ISSUER, subject])).rows;
       assert.deepEqual(owner, [{ role: "owner", product_owner: true, github_login: "octo" }]);
-      await db.pool.query(`delete from "user" where provider = 'dev'`);
+      await db.pool.query(`delete from "user" where issuer = $1`, [KEYCLOAK_ISSUER]);
       assert.equal(run({ FACTORY_ENV: "" }).status, 0);
-      assert.equal(await count(`select count(*) from "user" where provider = 'dev'`), 0);
+      assert.equal(Number((await db.pool.query(`select count(*) from "user" where issuer = $1`, [KEYCLOAK_ISSUER])).rows[0].count), 0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

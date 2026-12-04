@@ -87,7 +87,7 @@ function review(world: object, pr: number, r: Omit<Review, "submittedAt">) {
 }
 
 async function allowlist(login: string) {
-  await need().pool.query(`insert into "user" (provider, subject, github_login, role) values ('dev', $1, $1, 'owner')`, [login]);
+  await need().pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/dev', $1, $1, 'owner')`, [login]);
 }
 
 Given("{string}, an allowlisted user, requested changes on PR {int} with only the summary {string}", long, async function (login: string, pr: number, summary: string) {

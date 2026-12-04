@@ -98,10 +98,10 @@ async function eventAt(itemId: string, kind: string, payload: object, hhmm: stri
 }
 
 async function user(login: string, role: string): Promise<void> {
-  // Keyed by a provider as the steps that share these users key them. callApi puts them under the test issuer.
+  // Under an UNSIGNED issuer, as the steps that share these users add them. callApi puts them under the test issuer.
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, $2)
-     on conflict (provider, subject) do update set role = excluded.role`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, $2)
+     on conflict (issuer, subject) do update set role = excluded.role`,
     [login, role],
   );
 }

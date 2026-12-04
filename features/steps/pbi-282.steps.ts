@@ -32,6 +32,7 @@ import { join, relative, sep } from "node:path";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import type { FactoryWebhookEvent } from "../../src/adapters/types.ts";
+import { PINNED_KEYCLOAK } from "../../src/store/keycloak-owner.ts";
 import { handleWebhook } from "../../src/watcher/webhook.ts";
 import { workOutbox } from "../../src/worker/outbox.ts";
 import { ctx as p171, fakeKeycloak, realm, testOwner } from "./pbi-171.steps.ts";
@@ -84,7 +85,7 @@ function ctx(world: object): Ctx {
 }
 
 const poolOf = (world: object) => ownDb(world)?.pool ?? need().pool;
-const localIssuer = () => `http://localhost:7430/realms/${realm().realm}`;
+const localIssuer = () => `${PINNED_KEYCLOAK}/realms/${realm().realm}`;
 
 /** A new, empty database in the shared test server, which the scenario's migrate steps and Thens use from here on. */
 async function freshDatabase(world: object): Promise<OwnDb> {

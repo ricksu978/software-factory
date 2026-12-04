@@ -78,13 +78,13 @@ Feature: Dashboard wiring, overrides and the rest of Task 15
 
   @ac-7 @db
   Scenario: seed-owner adds a first owner through the migrate job
-    When the migrate job runs seed-owner with "provider=microsoft subject=s-1 email=me@example.com github-login=octo product-owner"
+    When the migrate job runs seed-owner with "issuer=https://id.example.com/realms/factory subject=s-1 email=me@example.com github-login=octo product-owner"
     Then it exits 0
     And the user "s-1" is an owner and a product owner
 
   @ac-7 @db
   Scenario: seed-owner refuses a word it doesn't know
-    When the migrate job runs seed-owner with "provider=microsoft subject=s-2 role=viewer"
+    When the migrate job runs seed-owner with "issuer=https://id.example.com/realms/factory subject=s-2 role=viewer"
     Then it exits 1 naming "role=viewer"
     And no user "s-2" exists
 

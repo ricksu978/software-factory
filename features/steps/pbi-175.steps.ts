@@ -120,10 +120,12 @@ export async function dashboard(c: Ctx): Promise<ReturnType<typeof apiApp>> {
 }
 
 export async function user(login: string, role: string): Promise<void> {
-  // Keyed by a provider as the steps that share these users key them. callApi puts them under the test issuer.
+  // Under an UNSIGNED issuer, as the steps that share these users add them. callApi puts them under the test issuer.
+  // Someone a step already added, and who may have signed in since, is known by their login, and only their role changes.
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, $2)
-     on conflict (provider, subject) do update set role = excluded.role`,
+    `with known as (update "user" set role = $2 where lower(github_login) = lower($1) returning id)
+     insert into "user" (issuer, subject, github_login, role) select 'https://unsigned.test/microsoft', $1, $1, $2
+     where not exists (select 1 from known)`,
     [login, role],
   );
 }
@@ -251,7 +253,7 @@ Given("the factory runs locally for {string}", function (login: string) {
 Given("{string} is signed in to the dashboard", long, async function (login: string) {
   ctx(this).signedIn = login;
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, 'viewer') on conflict (provider, subject) do nothing`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, 'viewer') on conflict do nothing`,
     [login],
   );
 });

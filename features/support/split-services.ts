@@ -4,8 +4,8 @@
 // A step file builds the orchestrator API itself, from src/api/main.ts's apiApp, with `verify: testBearer`, and calls
 // it with callApi as the person it names. The test bearer token is the person's name, and testBearer reads it back as
 // that subject at TEST_ISSUER, so no issuer has to run. PBI 284's steps check the real JWT checks; these steps check
-// what the API answers. A person these steps' Givens add the way today's dashboard knew them, by a provider and their
-// name as subject, is put under TEST_ISSUER before each call, as signing in at the provider would key them.
+// what the API answers. A person these steps' Givens add as no one has signed in yet, under an UNSIGNED issuer with
+// their name as subject, is put under TEST_ISSUER before each call, as signing in at the provider would key them.
 //
 // The pages a person sees are the SPA's own, web/src/pages/*.tsx, rendered by renderPage from what the API answered,
 // as the browser renders them. Node can't strip JSX, so Vite's SSR loader loads the pages with the SPA's own config,
@@ -34,21 +34,28 @@ export type ApiApp = { request(path: string, init?: RequestInit): Response | Pro
 
 export type Answer = { status: number; text: string; json?: unknown };
 
-/** Puts the person known by `subject` under `issuer`, when they're known only by a provider so far. */
+/**
+ * The issuers a step gives a person who hasn't signed in yet, as https://unsigned.test/<name>. Since step 9 (PBI 282)
+ * every user needs an issuer, so these stand in for the issuer they'll be known by once they sign in.
+ */
+export const UNSIGNED = "https://unsigned.test/";
+
+/** Puts the person known by `subject` under `issuer`, when they haven't signed in yet (UNSIGNED). */
 export async function underIssuer(pool: pg.Pool, issuer: string, subject: string): Promise<void> {
   await pool.query(
-    `update "user" set issuer = $1 where issuer is null and subject = $2
+    `update "user" set issuer = $1
+     where id = (select id from "user" where starts_with(issuer, $3) and subject = $2 order by added_at limit 1)
        and not exists (select 1 from "user" u where u.issuer = $1 and u.subject = $2)`,
-    [issuer, subject],
+    [issuer, subject, UNSIGNED],
   );
 }
 
-/** Puts the person known by `subject` under TEST_ISSUER, when they're known only by a provider so far. */
+/** Puts the person known by `subject` under TEST_ISSUER, when they haven't signed in yet. */
 export const underTestIssuer = (pool: pg.Pool, subject: string) => underIssuer(pool, TEST_ISSUER, subject);
 
 /**
- * `verify`, which then puts the caller it proves under their issuer when they're known only by a provider so far, so
- * a step that adds people as today's dashboard knew them can call the API with a plain fetch.
+ * `verify`, which then puts the caller it proves under their issuer when they haven't signed in yet, so a step that
+ * adds people before they sign in can call the API with a plain fetch.
  */
 export function keying(pool: pg.Pool, verify: VerifyBearer): VerifyBearer {
   return async (authorization) => {
@@ -60,7 +67,7 @@ export function keying(pool: pg.Pool, verify: VerifyBearer): VerifyBearer {
 
 /**
  * Calls the API as `person`, or with no token when `person` is null, and reads its answer. A body goes as JSON. Every
- * person known only by a provider is put under TEST_ISSUER first.
+ * person who hasn't signed in yet is put under TEST_ISSUER first.
  */
 export async function callApi(app: ApiApp, pool: pg.Pool, person: string | null, method: string, path: string, body?: unknown): Promise<Answer> {
   if (person !== null) await underTestIssuer(pool, person);

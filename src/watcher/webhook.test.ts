@@ -85,7 +85,7 @@ describe("handleWebhook", dbTest, () => {
     /** An InReview item whose open run holds PR 7 in o/r, with reviews counted from `seen`. */
     async function inReview(seen: string | null, itemState = "InReview") {
       await db.pool.query(`insert into repo (host_adapter, url, trusted_bot) values ('github', 'https://github.com/o/r', 'factory[bot]') on conflict (url) do nothing`);
-      await db.pool.query(`insert into "user" (provider, subject, github_login, role) values ('dev', 'rev', 'Reviewer', 'owner') on conflict do nothing`);
+      await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'rev', 'Reviewer', 'owner') on conflict do nothing`);
       const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'test:' || gen_random_uuid()) returning id")).rows[0].id;
       const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, gen_random_uuid()::text, 't', $2) returning id", [source, itemState])).rows[0].id;
       // PR numbers are per repo, so each item gets its own.

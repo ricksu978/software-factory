@@ -599,7 +599,7 @@ Given("the factory holds an item in state {string} whose open run has PR {int} i
   // An approval here is a person's the factory trusts: whoever approved the PR is an allowlisted user by the poll.
   c.beforePoll = async () => {
     for (const r of prOf(this, n).reviews.filter((x) => x.state === "approved")) {
-      await need().pool.query(`insert into "user" (provider, subject, role, github_login) select 'dev', $1::text, 'owner', $1::text where not exists (select 1 from "user" where github_login = $1::text)`, [r.author]);
+      await need().pool.query(`insert into "user" (issuer, subject, role, github_login) select 'https://unsigned.test/dev', $1::text, 'owner', $1::text where not exists (select 1 from "user" where github_login = $1::text)`, [r.author]);
     }
   };
 });

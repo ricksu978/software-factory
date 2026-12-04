@@ -114,7 +114,7 @@ Given("{string} and {string} are allowlisted users", long, async function (a: st
   const c = pollCtx(this);
   assert.ok(await setup(c), "the poller's fakes or database aren't available");
   for (const login of [a, b]) {
-    await need().pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', $1, 'owner', $1)`, [login]);
+    await need().pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://unsigned.test/dev', $1, 'owner', $1)`, [login]);
   }
 });
 

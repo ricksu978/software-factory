@@ -1,20 +1,14 @@
 import { After, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
-import { apiApp } from "../../src/api/main.ts";
-import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 
-// PBI 117. Each scenario gets its own database inside the shared test server, so a scenario can start from today's
-// schema or from nothing and migrate it itself. Roles are cluster-wide, so principal scenarios reset the memberships
+// PBI 117. Each scenario gets its own database inside the shared test server, so a scenario can start from nothing
+// and migrate it itself. Roles are cluster-wide, so principal scenarios reset the memberships
 // they check. Every SQL step records its error instead of throwing, so a missing table or role fails the Then.
 const repo = process.cwd();
-const migrationsDir = join(repo, "db", "migrations");
-// Today's schema: the migrations that exist before this item's.
-const TODAY = "007";
-const ISSUER_ERR = "a user needs a provider or an issuer";
+const ISSUER_ERR = "a user needs an issuer";
 
 type Outcome = { ok: boolean; error?: { code?: string; message: string }; rows?: Record<string, unknown>[] };
 type Ctx = {
@@ -27,15 +21,7 @@ type Ctx = {
   attempts: { what: string; outcome: Outcome }[];
   runId?: string;
   criteria?: string[];
-  seeded?: Record<string, string>[];
   heartbeat?: Outcome;
-  /** The orchestrator API on the scenario's database, and the person who opens the dashboard. */
-  api?: ReturnType<typeof apiApp>;
-  login?: string;
-  /** The user the last request was signed in as, by the provider and subject they had before the migration. */
-  identity?: { provider: string | null; subject: string } | null;
-  status?: number;
-  page?: string;
 };
 
 function ctx(world: object): Ctx {
@@ -79,17 +65,6 @@ async function freshDatabase(c: Ctx): Promise<pg.Pool> {
 function pool(c: Ctx): pg.Pool {
   assert.ok(c.pool, "no database was set up");
   return c.pool;
-}
-
-/** Applies the migrations from before this item, recording them as migrate does, so migrate later adds only the new ones. */
-async function todaysSchema(c: Ctx): Promise<pg.Pool> {
-  const p = await freshDatabase(c);
-  await p.query("create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())");
-  for (const name of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql") && f < TODAY).sort()) {
-    await p.query(readFileSync(join(migrationsDir, name), "utf8"));
-    await p.query("insert into schema_migrations (name) values ($1)", [name]);
-  }
-  return p;
 }
 
 type MigrateCli = { main: (args: string[], env: NodeJS.ProcessEnv) => Promise<number> };
@@ -154,7 +129,6 @@ async function storeCriteria(c: Ctx, role: string | null): Promise<void> {
 
 After({ tags: "@pbi-117", ...long }, async function () {
   const c = ctx(this);
-  await c.api?.close().catch(() => undefined);
   await c.pool?.end().catch(() => undefined);
   if (c.name) await (await testDb())?.pool.query(`drop database if exists ${c.name} with (force)`);
 });
@@ -171,10 +145,6 @@ async function addUser(c: Ctx, cols: Record<string, string | null>): Promise<Out
   return o;
 }
 
-When("someone adds the user {string} from the issuer {string}, with no provider", long, async function (subject: string, issuer: string) {
-  await addUser(ctx(this), { issuer, subject });
-});
-
 When("someone adds the user {string} from the issuer {string}", long, async function (subject: string, issuer: string) {
   await addUser(ctx(this), { issuer, subject });
 });
@@ -185,7 +155,7 @@ When("someone adds the user {string} from the issuer {string} twice", long, asyn
   await addUser(c, { issuer, subject });
 });
 
-When("someone adds the user {string} with neither a provider nor an issuer", long, async function (subject: string) {
+When("someone adds the user {string} with no issuer", long, async function (subject: string) {
   await addUser(ctx(this), { subject });
 });
 
@@ -205,20 +175,19 @@ Then("both users are added", function () {
   assert.ok(b?.ok, `adding the second user ${describe(b)}`);
 });
 
-Then("the user {string} loads with the issuer {string} and no provider", async function (subject: string, issuer: string) {
+Then("the user {string} loads with the issuer {string}", async function (subject: string, issuer: string) {
   // PBI 170's scenarios use it too, on the shared test database, as they have no database of their own.
   const own = ctx(this).pool;
   const r = await (own ?? need().pool).query(`select * from "user" where subject = $1`, [subject]);
   assert.equal(r.rowCount, 1, `${r.rowCount} users "${subject}" exist`);
   assert.equal(r.rows[0].issuer, issuer);
-  assert.equal(r.rows[0].provider, null);
 });
 
-Then("the user is refused because a user needs a provider or an issuer", function () {
+Then("the user is refused because a user needs an issuer", function () {
   const o = ctx(this).adds[0];
   assert.ok(o && !o.ok, `adding the user ${describe(o)}`);
-  // A check constraint, rather than today's not-null on provider.
-  assert.equal(o.error?.code, "23514", `the user was refused, but not because ${ISSUER_ERR}: ${o.error?.message}`);
+  // Since step 9 (PBI 282), issuer is not null.
+  assert.equal(o.error?.code, "23502", `the user was refused, but not because ${ISSUER_ERR}: ${o.error?.message}`);
 });
 
 // "no user {string} exists" is PBI 89's step, which reads this scenario's own database.
@@ -238,77 +207,9 @@ Then("each loads with its own issuer", async function () {
   assert.deepEqual(r.rows.map((x) => x.issuer), ["https://id.example.com/realms/factory", "https://login.example.org"]);
 });
 
-// AC-2
-
-const blank = (v: string) => (v === "" ? null : v);
-
-Given("a database at today's schema holding these users:", long, async function (table: DataTable) {
-  const c = ctx(this);
-  const p = await todaysSchema(c);
-  c.seeded = table.hashes();
-  for (const u of c.seeded) {
-    await p.query(
-      `insert into "user" (provider, subject, tenant_id, email, github_login, role, product_owner) values ($1, $2, $3, $4, $5, $6, $7)`,
-      [u.provider, u.subject, blank(u.tenant), blank(u.email), blank(u["GitHub login"]), u.role, u["product owner"] === "yes"],
-    );
-  }
-});
-
+// PBI 239's scenarios set up a database of their own at an earlier schema and migrate it with this step.
 When("the factory migrates that database", long, async function () {
   await runMigrate(ctx(this));
-});
-
-Then("every one of those users still loads with the provider, subject, tenant, email, GitHub login, role and product owner flag it had", async function () {
-  const c = ctx(this);
-  const r = await pool(c).query(`select provider, subject, tenant_id, email, github_login, role, product_owner from "user" order by subject`);
-  const want = [...c.seeded!]
-    .sort((a, b) => (a.subject < b.subject ? -1 : 1))
-    .map((u) => ({ provider: u.provider, subject: u.subject, tenant_id: blank(u.tenant), email: blank(u.email), github_login: blank(u["GitHub login"]), role: u.role, product_owner: u["product owner"] === "yes" }));
-  assert.deepEqual(r.rows, want);
-});
-
-Given("a database at today's schema whose owner is {string}", long, async function (login: string) {
-  const p = await todaysSchema(ctx(this));
-  await p.query(`insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', $1, $1, 'owner', true)`, [login]);
-});
-
-// The owner from before the migration opens the dashboard through the orchestrator API. They sign in at the sign-in
-// provider, which keys them by their subject, so callApi puts their row from before the migration under the test issuer.
-Given("the dashboard runs locally for {string} on that database", long, async function (login: string) {
-  const c = ctx(this);
-  c.login = login;
-  c.api = apiApp({
-    pool: pool(c), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-117", readBlob: async () => null, env: {}, verify: testBearer,
-  });
-});
-
-When("someone opens this start's sign-in link and opens Floor", long, async function () {
-  const c = ctx(this);
-  if (!c.api || !c.login) return;
-  const p = pool(c);
-  const r = await callApi(c.api.app, p, c.login, "GET", "/v1/floor");
-  c.status = r.status;
-  c.page = r.status === 200 ? await renderPage("floor", r.json) : r.text;
-  // The identity this request carried is the user row the API let in, read by the issuer and subject the token named.
-  const row = r.status === 200
-    ? (await p.query<{ provider: string | null; subject: string }>(`select provider, subject from "user" where issuer = $1 and subject = $2`, [TEST_ISSUER, c.login])).rows[0]
-    : undefined;
-  c.identity = row ? { provider: row.provider, subject: row.subject } : null;
-});
-
-// PBI 19's steps once defined this step. Since they moved to the sign-in provider, only this feature asks it.
-Then("the request is signed in as {string}", function (login: string) {
-  const c = ctx(this);
-  assert.ok(c.identity !== undefined, "no request was made");
-  assert.deepEqual(c.identity, { provider: "dev", subject: login }, "the request isn't signed in as the owner from before the migration");
-});
-
-Then("Floor opens for {string} rather than the no-access page", function (_login: string) {
-  const c = ctx(this);
-  assert.ok(c.page !== undefined, "Floor was never opened");
-  assert.ok(!c.page.includes("No access"), "the no-access page opened");
-  assert.equal(c.status, 200, c.page);
-  assert.match(c.page, /<h1\b[^>]*>Floor<\/h1>/, "Floor didn't open");
 });
 
 // AC-3

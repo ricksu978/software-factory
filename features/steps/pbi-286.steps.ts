@@ -479,7 +479,7 @@ Then("the claim's row names item {string} in the repo {string}", function (ext: 
 
 Given("{string} changed review capacity from {string} to {string} because {string}", long, async function (login: string, from: string, to: string, reason: string) {
   const id = (await pool().query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, 'operator') returning id`, [login])).rows[0].id;
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, 'operator') returning id`, [login])).rows[0].id;
   await withTx(pool(), (tx) => appendEvent(tx, { actor: "human", actorId: id, itemId: null, kind: "setting", payload: { setting: "review capacity", from, to, reason } }));
 });
 

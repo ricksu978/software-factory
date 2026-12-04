@@ -14,7 +14,7 @@ describe("the rewrites proposed for an item a person wrote (PBI 439)", dbTest, (
     const s = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', gen_random_uuid()::text) returning id")).rows[0].id;
     return (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'NotReady') returning id", [s])).rows[0].id;
   };
-  const owner = async () => (await db.pool.query<{ id: string }>(`insert into "user" (provider, subject, github_login, role) values ('dev', gen_random_uuid()::text, 'olive-' || gen_random_uuid()::text, 'owner') returning id`)).rows[0].id;
+  const owner = async () => (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', gen_random_uuid()::text, 'olive-' || gen_random_uuid()::text, 'owner') returning id`)).rows[0].id;
   const at = new Date("2026-11-27T10:00:00Z");
   const rules = (after: string) => `\n\n## Changes the factory's rules\n\n### Spec §6\n\n**Before**\n> A lease lasts ten minutes.\n\n**After**\n> ${after}\n`;
 

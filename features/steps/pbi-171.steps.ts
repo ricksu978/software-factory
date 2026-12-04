@@ -191,19 +191,14 @@ Then("the realm's test owner is an owner from the issuer Keycloak named", async 
   await assertTestOwner(this, issuer);
 });
 
-Then("the realm's test owner has the subject the realm import gives it, and no provider", async function () {
-  const rows = (await poolOf(this).query(`select subject, provider from "user" where issuer is not null`)).rows;
-  assert.deepEqual(rows, [{ subject: testOwner().id, provider: null }]);
+Then("the realm's test owner has the subject the realm import gives it", async function () {
+  const rows = (await poolOf(this).query(`select subject from "user"`)).rows;
+  assert.deepEqual(rows, [{ subject: testOwner().id }]);
 });
 
 Then("the realm's test owner has no GitHub login", async function () {
   const rows = (await poolOf(this).query(`select github_login from "user" where issuer is not null and subject = $1`, [testOwner().id])).rows;
   assert.deepEqual(rows, [{ github_login: null }]);
-});
-
-Then("the dev login {string} is still an owner and a product owner", async function (login: string) {
-  const rows = (await poolOf(this).query(`select github_login, role, product_owner from "user" where provider = 'dev' and subject = $1`, [login])).rows;
-  assert.deepEqual(rows, [{ github_login: login, role: "owner", product_owner: true }]);
 });
 
 Then("exactly one user from the issuer {string} exists", async function (issuer: string) {
