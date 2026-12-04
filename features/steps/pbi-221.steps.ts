@@ -227,7 +227,7 @@ async function moveOn(world: object, ms: number, until?: () => Promise<boolean>)
 
 const WITH_WORKER = ", with the worker working through the outbox whenever a row falls due";
 
-for (const [phrase, ms] of [["three hours", 3 * HOUR], ["two hours", 2 * HOUR], ["another hour", HOUR], ["a day", 24 * HOUR]] as const) {
+for (const [phrase, ms] of [["three hours", 3 * HOUR], ["two hours", 2 * HOUR], ["another hour", HOUR], ["an hour", HOUR], ["a day", 24 * HOUR]] as const) {
   When(`time moves on for ${phrase}${WITH_WORKER}`, long, async function () {
     await moveOn(this, ms);
   });
