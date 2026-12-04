@@ -18,7 +18,7 @@ import { closeStartedAttempts, LEASE_RAN_OUT, renewLease, transitionItem } from 
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
-import { UNLOCK_STOPPED } from "./unlock.ts";
+import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 
@@ -297,12 +297,24 @@ const routes: Record<string, Route> = {
   "GET context": async (deps, { c, run }) => {
     const repo = repoOf(run);
     const item = await deps.backlogFor(run.source_id).getItem(run.external_id);
-    const decision = await c.query<{ decision: "approve" | "changes" | "answer"; answer: string | null }>(
+    const decided = await c.query<{ decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null }>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
-      `select decision, answer from question where item_id = $1 and decision is not null and asked_at >= $2
+      `select decision, answer, answered_at from question where item_id = $1 and decision is not null and asked_at >= $2
        order by answered_at desc nulls last limit 1`,
       [run.item_id, run.started_at],
     );
+    // PBI 358: an unlock newer than the last decision is what Specify must answer, so it gets the operator's reason in
+    // place of the old sign-off's approve, and must change a feature file as it must after /changes.
+    const unlocked = await c.query<{ reason: string; created_at: Date }>(
+      `select reason, created_at from override where scope = 'item' and target_id = $1 and kind = $2 and created_at >= $3
+       order by created_at desc, id desc limit 1`,
+      [run.item_id, UNLOCK_KIND, run.started_at],
+    );
+    const lastDecided = decided.rows[0];
+    const unlock = unlocked.rows[0];
+    const decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string } | null =
+      unlock && (!lastDecided?.answered_at || unlock.created_at > lastDecided.answered_at) ? { kind: "unlocked", text: unlock.reason }
+        : lastDecided ? { kind: lastDecided.decision, text: lastDecided.answer ?? "" } : null;
     const dod = await c.query<{ criterion_index: number; criterion: string; status: string; reason: string | null; checked_sha: string | null }>(
       `select criterion_index, criterion, status, reason, checked_sha from policy_result
        where run_id = $1 and file = 'dod' and at = (select max(at) from policy_result where run_id = $1 and file = 'dod')
@@ -391,7 +403,7 @@ const routes: Record<string, Route> = {
     return {
       externalId: run.external_id, title: item?.title ?? run.title, acceptanceCriteria: item?.acceptanceCriteria ?? [],
       nextStage: run.next_stage,
-      decision: decision.rows[0] ? { kind: decision.rows[0].decision, text: decision.rows[0].answer ?? "" } : null,
+      decision,
       lockSha: run.features_lock_sha, lockedFiles: run.locked_files ?? [], prNumber: run.pr_number, repo,
       base: BASE,
       branch: runBranch({ branch: run.branch, externalId: run.external_id, runNumber: run.run_number }),

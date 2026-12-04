@@ -45,6 +45,9 @@ export async function unlockable(c: pg.Pool | pg.PoolClient, itemId: string): Pr
 export async function unlockScenarios(
   c: pg.PoolClient, u: { itemId: string; userId: string; reason: string; at: Date },
 ): Promise<"unlocked" | "no_lock"> {
+  // Lock the item before its run, in the order transitionItem, decide and the merge handlers take them, so an unlock
+  // racing a merge waits instead of deadlocking, and the state lockedRun reads can't move under it.
+  await c.query("select from item where id = $1 for update", [u.itemId]);
   const runId = await lockedRun(c, u.itemId, true);
   if (!runId) return "no_lock";
   await setOverride(c, { scope: "item", targetId: u.itemId, kind: UNLOCK_KIND, reason: u.reason, createdBy: u.userId, expiresAt: null, createdAt: u.at });

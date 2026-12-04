@@ -101,4 +101,23 @@ describe("unlockScenarios", dbTest, () => {
     assert.equal((await db.pool.query("select count(*)::int as n from override")).rows[0].n, 0);
     assert.equal((await db.pool.query("select count(*)::int as n from event where kind = 'override'")).rows[0].n, 0);
   });
+  // A merge webhook locks the item, then the run. The unlock takes them in the same order, so it waits for the merge
+  // instead of deadlocking with it, and then finds the item Accepted and nothing to unlock.
+  test("an unlock racing a merge waits for it, then finds nothing to unlock", async () => {
+    const { id, run } = await item("InReview", "pr-review");
+    const merge = await db.pool.connect();
+    try {
+      await merge.query("begin");
+      await merge.query("select state from item where id = $1 for update", [id]);
+      await merge.query("update item set state = 'Accepted' where id = $1", [id]);
+      const unlocking = unlock(id);
+      await new Promise((r) => setTimeout(r, 300));
+      await merge.query("update run set merge_sha = 'm1' where id = $1", [run]);
+      await merge.query("commit");
+      assert.equal(await unlocking, "no_lock");
+    } finally {
+      merge.release();
+    }
+    assert.equal((await db.pool.query("select features_lock_sha from run where id = $1", [run])).rows[0].features_lock_sha, "abc123");
+  });
 });
