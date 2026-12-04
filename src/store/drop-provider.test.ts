@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import { migrate } from "./db.ts";
+import { main } from "./migrate-cli.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 // Migration 025 (redesign step 9, PBI 282): the dev owner moves onto the local Keycloak owner, and provider goes.
@@ -14,6 +15,7 @@ describe("migration 025 drops provider", dbTest, () => {
   let server: Awaited<ReturnType<typeof startTestDb>>;
   let pool: pg.Pool;
   let name: string;
+  let url: string;
 
   before(async () => {
     server = await startTestDb();
@@ -27,7 +29,8 @@ describe("migration 025 drops provider", dbTest, () => {
     name = `drop_provider_${Math.random().toString(36).slice(2, 10)}`;
     await server.pool.query(`create database ${name}`);
     const [path, query] = server.url.split("?");
-    pool = new pg.Pool({ connectionString: `${path.slice(0, path.lastIndexOf("/"))}/${name}${query ? `?${query}` : ""}` });
+    url = `${path.slice(0, path.lastIndexOf("/"))}/${name}${query ? `?${query}` : ""}`;
+    pool = new pg.Pool({ connectionString: url });
     // The forced drop can reach a client pool.end() hasn't closed yet (issue #88); that admin shutdown is expected.
     pool.on("error", (e: Error & { code?: string }) => {
       if (e.code !== "57P01") throw e;
@@ -85,5 +88,38 @@ describe("migration 025 drops provider", dbTest, () => {
     await pool.query(`insert into "user" (issuer, subject, role) values ('https://id.test', 'u-1', 'viewer')`);
     await migrate(pool, LOCAL);
     assert.deepEqual((await pool.query(`select subject from "user"`)).rows, [{ subject: "u-1" }]);
+  });
+
+  test("seed-owner's replaces= gives each provider-only user an issuer in its own run, so 025 then applies", async () => {
+    const a = await oldUser("google", "g-1", "ann");
+    const b = await oldUser("microsoft", "m-1", null);
+    await pool.query(`insert into override (scope, kind, value, reason, created_by) values ('factory', 'pause', 'true', 'r', $1)`, [a]);
+    const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;
+    // The first run commits its seed, though m-1 still stops 025.
+    assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=ann", "replaces=google:g-1"], env), 1);
+    assert.equal((await pool.query(`select 1 from schema_migrations where name like '025%'`)).rowCount, 0);
+    assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=bo", "replaces=microsoft:m-1"], env), 0);
+    assert.equal((await pool.query(`select 1 from schema_migrations where name like '025%'`)).rowCount, 1);
+    const users = (await pool.query(`select id, issuer, subject, github_login, role from "user" order by subject`)).rows;
+    assert.deepEqual(users, [
+      { id: a, issuer: "https://id.test", subject: "ann", github_login: "ann", role: "owner" },
+      { id: b, issuer: "https://id.test", subject: "bo", github_login: null, role: "owner" },
+    ]);
+    assert.deepEqual((await pool.query(`select created_by from override`)).rows, [{ created_by: a }]);
+    assert.equal((await pool.query(`select to_regprocedure('factory_rekey_user(text, text, text)') as fn`)).rows[0].fn, null);
+  });
+
+  test("seed-owner's replaces= refuses a user it doesn't know and seeds nothing", async () => {
+    await oldUser("google", "g-1", null);
+    const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;
+    assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=x", "replaces=google:nobody"], env), 1);
+    assert.equal((await pool.query(`select 1 from "user" where subject = 'x'`)).rowCount, 0);
+  });
+
+  test("after 025, seed-owner's replaces= says there is nothing left to replace", async () => {
+    await migrate(pool, LOCAL);
+    const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;
+    assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=x", "replaces=google:g-1"], env), 1);
+    assert.equal((await pool.query(`select 1 from "user" where subject = 'x'`)).rowCount, 0);
   });
 });

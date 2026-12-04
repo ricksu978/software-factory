@@ -59,14 +59,16 @@ function azurePool(opts: PoolOptions): pg.Pool {
  * Applies db/migrations/*.sql in name order, each once, under a session advisory lock so two migrators can't race.
  * The connection is destroyed on release, which drops the lock, so a dropped connection can't hide the real error.
  * Each migration's transaction sees `settings` through current_setting(), as 025 reads the local Keycloak owner.
+ * With `before`, it stops at the first migration whose name doesn't sort before it, as seed-owner stops short of 025.
  */
-export async function migrate(pool: pg.Pool, settings: Record<string, string> = {}): Promise<void> {
+export async function migrate(pool: pg.Pool, settings: Record<string, string> = {}, before?: string): Promise<void> {
   const c = await pool.connect();
   try {
     await c.query("select pg_advisory_lock(7400)");
     await c.query("create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())");
     const done = new Set((await c.query<{ name: string }>("select name from schema_migrations")).rows.map((r) => r.name));
     for (const name of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
+      if (before !== undefined && name >= before) break;
       if (done.has(name)) continue;
       await c.query("begin");
       try {

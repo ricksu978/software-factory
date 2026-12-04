@@ -72,8 +72,11 @@ export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<numb
   if (args[0] === "seed-owner") {
     const pool = createPool(env.FACTORY_DB_URI);
     try {
-      await migrate(pool);
+      // The seed goes in before 025 and commits, so its replaces= can give a user known only by a provider an issuer
+      // that 025 needs to find before it drops provider. Then the rest of the migrations run.
+      await migrate(pool, {}, "025");
       await seedOwner(pool, args.slice(1));
+      await migrate(pool);
       return 0;
     } catch (e) {
       console.error((e as Error).message);
