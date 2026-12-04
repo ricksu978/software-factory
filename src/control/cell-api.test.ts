@@ -9,6 +9,7 @@ import { claimNext, expireLeases, LEASE_RAN_OUT, transitionItem } from "../store
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
 import { cellApi, runToken } from "./cell-api.ts";
+import { UNLOCK_STOPPED } from "./unlock.ts";
 
 const secret = "cell-secret";
 const repo = "ricksu978/software-factory";
@@ -727,6 +728,17 @@ describe("cell API", dbTest, () => {
     assert.equal(body.stageAttempts.green, 1);
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 2, 'stopped', 'work in progress')", [cell.runId]);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 2 });
+  });
+
+  test("context offers no resume for an attempt an unlock stopped, whose work was for the scenarios it threw away (PBI 358)", async () => {
+    const cell = await claimed("red");
+    await db.pool.query(
+      "insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 1, 'stopped', $2), ($1, 'specify', 1, 'passed', null)",
+      [cell.runId, UNLOCK_STOPPED],
+    );
+    const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(body.resume, null);
+    assert.equal(body.stageAttempts.red, 1);
   });
 
   test("context still resumes a lease-message attempt whose cell a restart's wrap-up stopped (PBI 140, PBI 239)", async () => {

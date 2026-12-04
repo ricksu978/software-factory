@@ -18,6 +18,7 @@ import { closeStartedAttempts, LEASE_RAN_OUT, renewLease, transitionItem } from 
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
+import { UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 
@@ -333,6 +334,8 @@ const routes: Record<string, Route> = {
     // event.at and stage_run.started_at both come from the database's clock, so they compare.
     // PBI 423: an attempt a later push superseded, cancelling CI on its commit, was stopped with nothing left in
     // progress: the commit it waited on is pushed and the branch moved on. The next claim starts the stage afresh.
+    // PBI 358: an attempt an unlock stopped worked against the scenarios the unlock threw away. Specify rewrote them and
+    // the Product Owner signed them off again, so the next claim at that stage starts it afresh too.
     const last = await c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
          coalesce((select e.payload->>'reason' = 'restart' from event e
@@ -345,7 +348,8 @@ const routes: Record<string, Route> = {
       [run.run_id, run.next_stage, run.item_id],
     );
     const l = last.rows[0];
-    const stopped = l?.status === "stopped" && !l.superseded && (l.message !== LEASE_RAN_OUT || l.restarted);
+    const stopped = l?.status === "stopped" && !l.superseded && l.message !== UNLOCK_STOPPED
+      && (l.message !== LEASE_RAN_OUT || l.restarted);
     const resume = stopped ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first

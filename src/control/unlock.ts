@@ -1,6 +1,6 @@
 // PBI 358: an operator unlocks an item's signed-off scenarios (spec §8's item override "unlock signed-off scenarios").
-// The unlock clears the open run's lock and its record of who signed the scenarios off, and sets the run's next stage
-// back to Specify. The item goes to Queued on the same run, keeping its branch and its PR. When a cell next claims it,
+// The unlock clears the open run's lock, the files it locked and its record of who signed the scenarios off, and sets
+// the run's next stage back to Specify. The item goes to Queued on the same run, keeping its branch and its PR. When a cell next claims it,
 // Specify rewrites the scenarios from the branch as it stands and asks the Product Owner for sign-off again, so Red and
 // every later stage wait for a new /approve. An open question on the item closes, with a note saying the scenarios
 // were unlocked. The unlock is an item override of kind unlock_scenarios, and the move to Queued an override event
@@ -49,7 +49,7 @@ export async function unlockScenarios(
   if (!runId) return "no_lock";
   await setOverride(c, { scope: "item", targetId: u.itemId, kind: UNLOCK_KIND, reason: u.reason, createdBy: u.userId, expiresAt: null, createdAt: u.at });
   await c.query(
-    `update run set features_lock_sha = null, signed_off_by = null, signed_off_at = null, next_stage = 'specify' where id = $1`,
+    `update run set features_lock_sha = null, locked_files = null, signed_off_by = null, signed_off_at = null, next_stage = 'specify' where id = $1`,
     [runId],
   );
   await c.query("update stage_run set status = 'stopped', ended_at = $2, message = $3 where run_id = $1 and status = 'started'", [runId, u.at, UNLOCK_STOPPED]);

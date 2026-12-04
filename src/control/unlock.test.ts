@@ -35,9 +35,9 @@ describe("unlockScenarios", dbTest, () => {
       "insert into item (source_id, external_id, title, state) values ($1, $2, 't', $3) returning id", [sourceId, String(n++), state],
     )).rows[0].id;
     const run = (await db.pool.query<{ id: string }>(
-      `insert into run (item_id, run_number, next_stage, branch, pr_number, scenarios_sha, features_lock_sha, signed_off_by, signed_off_at)
-       values ($1, 1, $2, 'factory/pbi-358-r1', 57, 'abc123', $3, $4, $5) returning id`,
-      [id, stage, locked ? "abc123" : null, locked ? owner : null, locked ? at : null],
+      `insert into run (item_id, run_number, next_stage, branch, pr_number, scenarios_sha, features_lock_sha, locked_files, signed_off_by, signed_off_at)
+       values ($1, 1, $2, 'factory/pbi-358-r1', 57, 'abc123', $3, $4, $5, $6) returning id`,
+      [id, stage, locked ? "abc123" : null, locked ? ["features/pbi-358.feature"] : null, locked ? owner : null, locked ? at : null],
     )).rows[0].id;
     return { id, run };
   }
@@ -48,8 +48,8 @@ describe("unlockScenarios", dbTest, () => {
     const { id, run } = await item("InReview", "pr-review");
     assert.equal(await unlockable(db.pool, id), true);
     assert.equal(await unlock(id), "unlocked");
-    const r = (await db.pool.query("select id, next_stage, branch, pr_number, features_lock_sha, signed_off_by, signed_off_at from run where item_id = $1", [id])).rows;
-    assert.deepEqual(r, [{ id: run, next_stage: "specify", branch: "factory/pbi-358-r1", pr_number: 57, features_lock_sha: null, signed_off_by: null, signed_off_at: null }]);
+    const r = (await db.pool.query("select id, next_stage, branch, pr_number, features_lock_sha, locked_files, signed_off_by, signed_off_at from run where item_id = $1", [id])).rows;
+    assert.deepEqual(r, [{ id: run, next_stage: "specify", branch: "factory/pbi-358-r1", pr_number: 57, features_lock_sha: null, locked_files: null, signed_off_by: null, signed_off_at: null }]);
     assert.equal((await db.pool.query("select state from item where id = $1", [id])).rows[0].state, "Queued");
     assert.equal(await unlockable(db.pool, id), false);
   });

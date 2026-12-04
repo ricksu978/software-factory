@@ -684,7 +684,7 @@ Then(re(`that cell starts from commit "([^"]+)" of the branch "([^"]+)"`), long,
 Then(re(`that cell is told no feature file is locked`), long, async function () {
   const told = await toldCell(this);
   assert.equal(told.lockSha, null, "the cell is told a lock commit");
-  assert.deepEqual(told.lockSha ? told.lockedFiles : [], [], "the cell is told feature files are locked");
+  assert.deepEqual(told.lockedFiles, [], "the cell is told feature files are locked");
 });
 
 // ---- overrides ----
