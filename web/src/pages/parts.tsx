@@ -8,7 +8,7 @@ import { TableCell } from "@/components/ui/table";
 import { issueUrl } from "../../../src/core/links.ts";
 import { cost, localTime } from "../../../src/http/format.ts";
 import type { ClaimKey, Issue, OpenPr } from "../api.ts";
-import { standing } from "../lines.ts";
+import { bugFirstLine, standing } from "../lines.ts";
 import { runPath } from "../routes.ts";
 
 /**
@@ -39,12 +39,16 @@ export function PrLink({ r }: { r: OpenPr & { state: string } }) {
   return <> <A href={r.pr_url}>PR #{r.pr_number}</A></>;
 }
 
-/** Floor's note on an item's claim key: a "bug" badge for a bug item (PBI 378), then its priority and group (PBI 320). */
-export function Standing({ k }: { k: ClaimKey | undefined }) {
+/**
+ * Floor's note on an item's claim key: a "bug" badge for a bug item (PBI 378), then its priority and group (PBI 320).
+ * With `waiting`, for an item the claim can take next (a Production Line row with `claimable`), a bug item is also marked as coming first (PBI 491).
+ */
+export function Standing({ k, waiting = false }: { k: ClaimKey | undefined; waiting?: boolean }) {
   if (!k) return null;
+  const first = waiting ? bugFirstLine(k) : null;
   return (
     <>
-      {k.bug && <> <Badge variant="destructive">bug</Badge></>} <span className="text-muted-foreground">{standing(k)}</span>
+      {k.bug && <> <Badge variant="destructive">bug</Badge></>} <span className="text-muted-foreground">{standing(k)}{first && `, ${first}`}</span>
     </>
   );
 }

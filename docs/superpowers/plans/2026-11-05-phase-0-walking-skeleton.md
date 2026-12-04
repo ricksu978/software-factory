@@ -2495,8 +2495,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and within each group by claim priority,
     1 first (PBI 320).
     Within one claim priority,
-    in the final-stage group or at claim priority 1,
-    it picks an item whose own `bug_label` is set first (PBI 378).
+    at every priority and in the final-stage group or out of it,
+    it picks an item whose own `bug_label` is set first (PBI 378, PBI 491).
     Then it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
     Then it picks highest `priority`,
     then lowest queue rank:
@@ -7872,6 +7872,7 @@ from spec §6 rows 1 to 7:
       or `final-stage because of #E`,
       when it's in the group,
       after a `bug` badge when the item itself carries the `bug` label (PBI 378),
+      and, in "Production Line" for an item still to be claimed, `first as a bug item` after that (PBI 491),
       and "part of #N" linking to the parent's Run detail for a split child.
       A Split parent shows in neither list,
       since its work goes on in its children;

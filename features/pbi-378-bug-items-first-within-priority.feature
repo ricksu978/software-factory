@@ -6,7 +6,7 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
   With this item, the factory reads on every poll whether each item carries the "bug" label, as it reads the
   board's Priority, and keeps it with the item. In the final-stage group, within each priority, the bug items come
   before the rest. Outside that group, among the items at claim priority 1, the bug items come before the rest.
-  Priorities 2 to 5 outside the group are ordered as today. After the bug items, the order is as today: answered
+  PBI 491 has since put the bug items first at priorities 2 to 5 outside the group too. After the bug items, the order is as today: answered
   items, then the factory queue's order. Only an item's own label counts: an item that takes a priority or the
   final-stage group from an item that depends on it doesn't take that item's label. Floor's "Production Line" shows the new
   order, and Floor and Run detail mark a bug item.
@@ -118,7 +118,7 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
       And the operator opens Floor before the scheduler ticks
       Then Floor's "Production Line" lists "E", "B", "D" to claim, in that order
 
-  Rule: Outside the final-stage group, among the items at claim priority 1, the bug items come first; priorities 2 to 5 are ordered as today
+  Rule: Outside the final-stage group, among the items at claim priority 1, the bug items come first; PBI 491 extends this to priorities 2 to 5
 
     @ac-3
     Scenario: Among priority-1 items outside the final-stage group, a bug item is claimed ahead of a higher board place
@@ -179,23 +179,8 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
       When the operator presses "Move up" on item "C" with the reason "smaller, so it goes first"
       Then Floor's "Production Line" lists "B", "C" to claim, in that order
 
-    @ac-3 @regression
-    Scenario Outline: At priority <p> outside the final-stage group, a bug item keeps its place in the order as today
-      Given items "A" and "B" are Queued, in that board order, with priority <p>
-      And item "B" carries the "bug" label
-      When the poller reads the board
-      And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "A", "B" to claim, in that order
-      When the scheduler ticks once
-      Then item "A" is "InProgress"
-      And item "B" is "Queued"
-
-      Examples:
-        | p |
-        | 2 |
-        | 3 |
-        | 4 |
-        | 5 |
+    # PBI 491 puts a bug item first at priorities 2 to 5 outside the final-stage group too, so the scenario that kept
+    # it in its board place there is gone. features/pbi-491-bug-items-first-at-every-priority.feature covers it now.
 
     @ac-3 @regression
     Scenario: Outside the final-stage group, a priority-1 item still comes before a priority-2 bug item

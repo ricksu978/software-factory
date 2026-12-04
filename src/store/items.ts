@@ -194,11 +194,11 @@ export async function claimKeys(c: pg.Pool | pg.PoolClient, ids?: string[]): Pro
   }]));
 }
 
-// PBI 378: an item that carries the "bug" label itself comes first within its priority in the final-stage group, and
-// outside the group only at claim priority 1. At priorities 2 to 5 outside the group the label doesn't order the claim.
-const BUG_FIRST = `((k.fs or k.p = 1) and k.bug)`;
+// PBI 378, PBI 491: an item that carries the "bug" label itself comes first within its claim priority, at every
+// priority from 1 to 5, in the final-stage group and outside it alike. It never comes from another item.
+const BUG_FIRST = `k.bug`;
 // PBI 320: the final-stage group comes after Start now and before everything else, then the claim priority, 1 first.
-// Within one priority, the bug items where BUG_FIRST puts them first (PBI 378), then today's order holds: answered
+// Within one priority, the bug items first (PBI 378, PBI 491), then today's order holds: answered
 // items, the older priority column, then the queue rank.
 const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, k.fs desc, k.p asc, ${BUG_FIRST} desc, i.state = 'Queued', i.priority desc, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
 
@@ -434,8 +434,8 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
 /**
  * Claims the next item for `owner` and leases it until now + LEASE_EXPIRY_MS. The bug item of a standing break on main
  * comes first (PBI 255), then an item marked Start now, then the final-stage group, then by claim priority, 1 first
- * (PBI 320, see CLAIM_KEYS), then, in the final-stage group or at claim priority 1, an item carrying the "bug" label
- * itself (PBI 378), then answered SignOff and NeedsInput items before Queued ones, then highest priority
+ * (PBI 320, see CLAIM_KEYS), then, within each claim priority, an item carrying the "bug" label itself (PBI 378,
+ * PBI 491), then answered SignOff and NeedsInput items before Queued ones, then highest priority
  * column, then lowest queue rank: the latest Move up or Move down's, or else the backlog rank (PBI 265). Held items and
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.

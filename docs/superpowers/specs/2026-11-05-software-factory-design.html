@@ -1027,19 +1027,19 @@ stateDiagram-v2
 
     read on each poll beside the priority,
 
-    comes before the rest within its priority in the final-stage group,
+    comes before the rest within its priority,
 
-    and before the rest at priority 1 outside it,
+    in the final-stage group and outside it,
 
-    ahead of answered items;
-
-    at priorities 2 to 5 outside the group the label doesn't change the order.
+    ahead of answered items.
 
     Only the item's own label counts:
 
     an item that takes its priority or group from a bug item doesn't take its label,
 
     and Floor and Run detail mark only the item that carries it (PBI 378).
+
+    Floor's "Production Line" marks each waiting bug item as coming first as a bug item (PBI 491).
 
     An item that a final-stage item depends on,
 

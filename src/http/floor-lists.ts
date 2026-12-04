@@ -53,6 +53,8 @@ export type ProductionLineRow = Issue & OpenPr & {
   resumes_at?: string | null;
   /** PBI 329: an answered row's last decision, approve, changes or answer, which words its label. Null for a Queued row. */
   decision?: string | null;
+  /** PBI 491: true on a row from the claim's own list, one the claim can take next. Only such a row is marked first as a bug item. */
+  claimable?: boolean;
 };
 
 /** PBI 337: a row of "Failed", every Failed item, with its last move to Failed and that move's event. */
@@ -80,7 +82,7 @@ function once<T extends { id: string }>(rows: T[], taken: Set<string>): T[] {
 /**
  * Puts the rows in their lists, each item once. "Waiting on you" takes every waiting row, oldest first, with any whose
  * time isn't known last. "Production Line" takes every InProgress row, then the queued rows: `claimable` in the claim's
- * own order, then the rest of `queue` that waits on no open dependency, such as a held item, then the rest that waits on
+ * own order, each with `claimable` set, then the rest of `queue` that waits on no open dependency, such as a held item, then the rest that waits on
  * one, each in queue order. The queued rows fill what's left of PRODUCTION_LINE_ROWS, and `productionMore` counts the
  * ones that didn't fit. An item already in "Waiting on you" is left out of "Production Line".
  */
@@ -90,7 +92,7 @@ export function twoLists(input: { waiting: WaitingOnYouRow[]; inProgress: Produc
   const waitingOnYou = once(input.waiting, taken).sort((a, b) => time(a) - time(b));
   const inProgress = once(input.inProgress, taken);
   const queued = once([
-    ...input.claimable,
+    ...input.claimable.map((r) => ({ ...r, claimable: true })),
     ...input.queue.filter((r) => r.waitsOn.length === 0),
     ...input.queue.filter((r) => r.waitsOn.length > 0),
   ], taken);
