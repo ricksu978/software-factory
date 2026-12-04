@@ -40,6 +40,16 @@ export function ctx(world: object): Ctx {
   return w.pbi8;
 }
 
+/**
+ * A database of the scenario's own in the shared test server, when a step made one (PBI 282). PBI 171's migrate steps
+ * and its Thens run on it in place of the shared database.
+ */
+export type OwnDb = { name: string; url: string; pool: pg.Pool };
+
+export function ownDb(world: object): OwnDb | undefined {
+  return (world as { ownDb?: OwnDb }).ownDb;
+}
+
 export function need(): TestDb {
   assert.ok(db, "src/store/test-db.ts doesn't exist");
   return db;
