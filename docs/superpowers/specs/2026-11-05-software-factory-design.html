@@ -5969,7 +5969,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Specify rewrites the scenarios from the branch as it stands,
 
-      and Red and every later stage wait for a new <code>/approve</code>.
+      and its brief carries the operator's reason.
+
+      As after <code>/changes</code>, it must change or delete a feature file,
+
+      or the attempt fails with "an operator unlocked the scenarios, and no feature file changed".
+
+      Red and every later stage wait for a new <code>/approve</code>.
 
       Only the Product Owner signs off scenarios,
 
