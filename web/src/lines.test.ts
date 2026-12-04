@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, bugFirstLine, claimableRow, claimLines, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, bugFirstLine, claimLines, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
   sentence, standing, summary,
 } from "./lines.ts";
 
@@ -44,15 +44,6 @@ test("PBI 491: a bug item's own label puts it first at every priority, in the gr
   }
   assert.equal(bugFirstLine({ ...key, priority: 2, finalStage: true, bug: true }), "first as a bug item");
   assert.equal(bugFirstLine(key), null);
-});
-
-test("PBI 491: only a row the claim can take next is marked as coming first", () => {
-  const row = { state: "Queued", waitsOn: [] as string[], badges: [] as string[] };
-  assert.equal(claimableRow(row), true);
-  assert.equal(claimableRow({ ...row, waitsOn: ["12"] }), false);
-  assert.equal(claimableRow({ ...row, badges: ["held"] }), false);
-  assert.equal(claimableRow({ ...row, badges: ["override"] }), true);
-  assert.equal(claimableRow({ ...row, state: "InProgress" }), false);
 });
 
 test("a drain counts its cells, or gives its reason alone without a count", () => {

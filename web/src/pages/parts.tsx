@@ -41,7 +41,7 @@ export function PrLink({ r }: { r: OpenPr & { state: string } }) {
 
 /**
  * Floor's note on an item's claim key: a "bug" badge for a bug item (PBI 378), then its priority and group (PBI 320).
- * With `waiting`, for an item the claim can take next (`claimableRow`), a bug item is also marked as coming first (PBI 491).
+ * With `waiting`, for an item the claim can take next (a Production Line row with `claimable`), a bug item is also marked as coming first (PBI 491).
  */
 export function Standing({ k, waiting = false }: { k: ClaimKey | undefined; waiting?: boolean }) {
   if (!k) return null;

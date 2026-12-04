@@ -70,15 +70,6 @@ export function bugFirstLine(k: ClaimKey): string | null {
   return k.bug ? "first as a bug item" : null;
 }
 
-/**
- * PBI 491: whether a row of "Production Line" is one the claim can take next, and so may carry `bugFirstLine`'s mark. Not
- * an InProgress row, which is already claimed, nor a held one or one that waits on an open dependency, since the claim
- * skips those and Floor lists them after the claimable rows.
- */
-export function claimableRow(r: { state: string; waitsOn: string[]; badges: string[] }): boolean {
-  return r.state !== "InProgress" && r.waitsOn.length === 0 && !r.badges.includes("held");
-}
-
 /** The banner for a drain (PBI 316): the cells still running, then that it's done. With no count, its reason alone. */
 export function drainLine(reason: string, running: number | undefined): string {
   if (running === undefined) return `Draining: ${reason}`;
