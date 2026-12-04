@@ -113,8 +113,8 @@ After({ tags: "@pbi-265", ...long }, async function () {
 
 async function user(login: string, role: string): Promise<string> {
   return (await pool().query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, $2)
-     on conflict (provider, subject) do update set role = excluded.role returning id`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, $2)
+     on conflict (issuer, subject) do update set role = excluded.role returning id`,
     [login, role],
   )).rows[0].id;
 }

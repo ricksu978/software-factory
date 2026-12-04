@@ -438,8 +438,8 @@ When("the owner answers item {int}'s question", long, async function (n: number)
   const item = db(this).items.get(n);
   assert.ok(item, `no item ${n} was set up`);
   const owner = (await pool().query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', 'pbi-215-owner', 'pbi-215-owner', 'owner', true)
-     on conflict (provider, subject) do update set role = excluded.role returning id`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/microsoft', 'pbi-215-owner', 'pbi-215-owner', 'owner', true)
+     on conflict (issuer, subject) do update set role = excluded.role returning id`,
   )).rows[0].id;
   const outcome = await withTx(pool(), (c) => decide(c, { itemId: item, userId: owner, kind: "answer", text: "I've fixed main.", via: "dashboard" }));
   assert.equal(outcome, "applied");

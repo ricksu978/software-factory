@@ -5,22 +5,22 @@ Feature: Additive schema for sessions, the outbox, the heartbeat and run snapsho
   only by one of today's three providers. New tables hold the BFF's sessions, the worker's outbox and
   heartbeat, and each run's locked scenario files, and a run keeps its acceptance criteria. A new
   BFF role reaches sessions and nothing else, and in Azure each service's own principal gets its
-  role. Everything that works today keeps working: every existing user still loads and the owner
-  still signs in to today's dashboard. Scenarios tagged @db need Postgres, which each test run
-  starts for itself.
+  role. Step 9 (PBI 282) finished what step 1 started: a user is known only by an issuer, the
+  provider column is gone, and the scenarios that kept users from before step 1 loading by their
+  provider went with it. Scenarios tagged @db need Postgres, which each test run starts for itself.
 
-  Rule: A user is known by a provider or an issuer, and an issuer never holds the same subject twice
+  Rule: A user is known by an issuer, and an issuer never holds the same subject twice
 
     @ac-1
-    Scenario: A user with an issuer and no provider is accepted
-      When someone adds the user "alice" from the issuer "https://id.example.com/realms/factory", with no provider
+    Scenario: A user with an issuer is accepted
+      When someone adds the user "alice" from the issuer "https://id.example.com/realms/factory"
       Then the user is added
-      And the user "alice" loads with the issuer "https://id.example.com/realms/factory" and no provider
+      And the user "alice" loads with the issuer "https://id.example.com/realms/factory"
 
     @ac-1
-    Scenario: A user with neither a provider nor an issuer is refused, because a user needs one of them
-      When someone adds the user "nobody" with neither a provider nor an issuer
-      Then the user is refused because a user needs a provider or an issuer
+    Scenario: A user with no issuer is refused, because a user needs one
+      When someone adds the user "nobody" with no issuer
+      Then the user is refused because a user needs an issuer
       And no user "nobody" exists
 
     @ac-1
@@ -36,27 +36,6 @@ Feature: Additive schema for sessions, the outbox, the heartbeat and run snapsho
       And someone adds the user "alice" from the issuer "https://login.example.org"
       Then both users are added
       And each loads with its own issuer
-
-  Rule: Users from before the migration keep working as they do today
-
-    @ac-2 @regression
-    Scenario: Every user from before the migration still loads as it was
-      Given a database at today's schema holding these users:
-        | provider  | subject | tenant    | email           | GitHub login | role     | product owner |
-        | dev       | octo    |           |                 | octo         | owner    | yes           |
-        | google    | g-1001  |           | ada@example.com |              | viewer   | no            |
-        | microsoft | m-2002  | t-contoso | bo@contoso.com  | bo-gh        | operator | no            |
-      When the factory migrates that database
-      Then every one of those users still loads with the provider, subject, tenant, email, GitHub login, role and product owner flag it had
-
-    @ac-2 @regression
-    Scenario: The owner from before the migration still signs in to today's dashboard
-      Given a database at today's schema whose owner is "octo"
-      And the factory migrates that database
-      And the dashboard runs locally for "octo" on that database
-      When someone opens this start's sign-in link and opens Floor
-      Then the request is signed in as "octo"
-      And Floor opens for "octo" rather than the no-access page
 
   Rule: The new tables and the run's criteria column exist with the columns §08 lists
 

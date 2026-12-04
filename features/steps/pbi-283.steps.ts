@@ -44,7 +44,8 @@ RENAMED["19: Floor shows the next five items the factory would take"] = "Floor s
 // with LF line ends. PBI 19's and PBI 89's change, so they aren't here.
 Object.assign(ON_MAIN, {
   105: { file: "features/pbi-105-activity-log.feature", sha256: "64c13fc2652db59cd7aea64da35e07c667155ea0a7c7abc147b4db9f95d7510f" },
-  117: { file: "features/pbi-117-additive-schema.feature", sha256: "d127dbb242ae3f4962fae8e6aabd853e0a43cc5f8a57a7fb05cd28b843aa8bee" },
+  // PBI 282 (step 9) dropped provider, and with it PBI 117's scenarios about users known by a provider.
+  117: { file: "features/pbi-117-additive-schema.feature", sha256: "55840c6cdd7fcef6a06adc76eacb62ed52800204dcfaf77422de84a697ec471b" },
   131: { file: "features/pbi-131-issue-links.feature", sha256: "a46b276c15473419222fff866b8ca99676b2f9d06785bd69080dc57e9ffcc802" },
   132: { file: "features/pbi-132-readiness-cost.feature", sha256: "5f49234943ace12b6d1c6790415e614c52d383ef80a3ef806c082f8ef4d5d9f3" },
   146: { file: "features/pbi-146-signoff-scope.feature", sha256: "d0f001f5c7b78e72acf346490f8297c1b1a79d45285e1a5fe249592a45899d0d" },

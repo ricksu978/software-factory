@@ -103,7 +103,7 @@ export async function user(name: string): Promise<string> {
 
 async function newUser(name: string, role: "viewer" | "operator", productOwner: boolean): Promise<void> {
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', $1, $1, $2, $3)`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/dev', $1, $1, $2, $3)`,
     [name, role, productOwner],
   );
 }

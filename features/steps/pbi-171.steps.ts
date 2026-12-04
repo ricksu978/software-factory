@@ -8,6 +8,8 @@
 // names the fake's own port.
 // Given and When only set up and record. Every assertion is in a Then, so missing behaviour shows as a failed Then.
 // "it exits {int}" is PBI 89's step and "no user from the issuer {string} exists" is PBI 170's.
+// PBI 282's scenarios reuse these steps, some on a database of their own (ownDb), which migrate runs on and the Thens
+// read when the scenario made one.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -17,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import pg from "pg";
 import { ctx as migrateCtx } from "./pbi-89.steps.ts";
-import { long, need, testDb } from "./pbi-8.steps.ts";
+import { long, need, ownDb, testDb } from "./pbi-8.steps.ts";
 
 const repo = process.cwd();
 const REALM_FILE = join(repo, "aspire-apphost", "keycloak", "factory-realm.json");
@@ -26,7 +28,7 @@ const longer = { timeout: 600_000 };
 
 type Json = Record<string, any>;
 
-type Ctx = {
+export type Ctx = {
   keycloak?: string;
   fake?: Server;
   namedIssuer?: string;
@@ -36,20 +38,21 @@ type Ctx = {
   liveDbUri?: string | null;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi171?: Ctx };
   w.pbi171 ??= {};
   return w.pbi171;
 }
 
-const pool = () => need().pool;
+/** The scenario's own database when it made one (PBI 282), or else the shared one. */
+const poolOf = (world: object) => ownDb(world)?.pool ?? need().pool;
 
-function realm(): Json {
+export function realm(): Json {
   return JSON.parse(readFileSync(REALM_FILE, "utf8")) as Json;
 }
 
 /** The realm import's test owner: the user with a password credential. */
-function testOwner(r: Json = realm()): { id: string; username: string; password: string } {
+export function testOwner(r: Json = realm()): { id: string; username: string; password: string } {
   const users = Array.isArray(r.users) ? (r.users as Json[]) : [];
   for (const u of users) {
     const cred = (Array.isArray(u.credentials) ? (u.credentials as Json[]) : []).find((c) => c.type === "password");
@@ -68,7 +71,9 @@ async function deadUrl(): Promise<string> {
 }
 
 /** A fake Keycloak on a free port. Its realm's discovery document names an issuer on that port. */
-async function fakeKeycloak(c: Ctx): Promise<void> {
+export async function fakeKeycloak(c: Ctx): Promise<void> {
+  // PBI 282 starts it before setting up a database, so a later step that asks for it again keeps the one running.
+  if (c.fake) return;
   const name = realm().realm as string;
   const server = createServer((req, res) => {
     const port = (server.address() as AddressInfo).port;
@@ -89,7 +94,7 @@ async function fakeKeycloak(c: Ctx): Promise<void> {
 
 async function runMigrate(world: object, devLogin: string | null, ports: "pinned" | "floating"): Promise<void> {
   const c = ctx(world);
-  const db = (await testDb()) as unknown as { url: string };
+  const db = ownDb(world) ?? ((await testDb()) as unknown as { url: string });
   c.keycloak ??= await deadUrl();
   // Only PATH and SystemRoot from this process, so nothing else on the runner's environment changes the outcome.
   const env: Record<string, string> = {
@@ -152,7 +157,7 @@ Given("migrate has run locally with the dev login {string} and pinned ports", lo
 });
 
 Given("the realm's test owner from the issuer {string} is a viewer", async function (issuer: string) {
-  await pool().query(`insert into "user" (issuer, subject, role) values ($1, $2, 'viewer')`, [issuer, testOwner().id]);
+  await poolOf(this).query(`insert into "user" (issuer, subject, role) values ($1, $2, 'viewer')`, [issuer, testOwner().id]);
 });
 
 // ---- When ----
@@ -171,38 +176,33 @@ When("migrate runs locally with the dev login {string} and floating ports", long
 
 // ---- Then ----
 
-async function assertTestOwner(issuer: string): Promise<void> {
-  const rows = (await pool().query(`select role from "user" where issuer = $1 and subject = $2`, [issuer, testOwner().id])).rows;
+async function assertTestOwner(world: object, issuer: string): Promise<void> {
+  const rows = (await poolOf(world).query(`select role from "user" where issuer = $1 and subject = $2`, [issuer, testOwner().id])).rows;
   assert.deepEqual(rows, [{ role: "owner" }], `the realm's test owner from ${issuer} is ${JSON.stringify(rows)}`);
 }
 
 Then("the realm's test owner is an owner from the issuer {string}", async function (issuer: string) {
-  await assertTestOwner(issuer);
+  await assertTestOwner(this, issuer);
 });
 
 Then("the realm's test owner is an owner from the issuer Keycloak named", async function () {
   const issuer = ctx(this).namedIssuer;
   assert.ok(issuer, "no Keycloak named an issuer");
-  await assertTestOwner(issuer);
+  await assertTestOwner(this, issuer);
 });
 
-Then("the realm's test owner has the subject the realm import gives it, and no provider", async function () {
-  const rows = (await pool().query(`select subject, provider from "user" where issuer is not null`)).rows;
-  assert.deepEqual(rows, [{ subject: testOwner().id, provider: null }]);
+Then("the realm's test owner has the subject the realm import gives it", async function () {
+  const rows = (await poolOf(this).query(`select subject from "user"`)).rows;
+  assert.deepEqual(rows, [{ subject: testOwner().id }]);
 });
 
 Then("the realm's test owner has no GitHub login", async function () {
-  const rows = (await pool().query(`select github_login from "user" where issuer is not null and subject = $1`, [testOwner().id])).rows;
+  const rows = (await poolOf(this).query(`select github_login from "user" where issuer is not null and subject = $1`, [testOwner().id])).rows;
   assert.deepEqual(rows, [{ github_login: null }]);
 });
 
-Then("the dev login {string} is still an owner and a product owner", async function (login: string) {
-  const rows = (await pool().query(`select github_login, role, product_owner from "user" where provider = 'dev' and subject = $1`, [login])).rows;
-  assert.deepEqual(rows, [{ github_login: login, role: "owner", product_owner: true }]);
-});
-
 Then("exactly one user from the issuer {string} exists", async function (issuer: string) {
-  const r = await pool().query(`select subject from "user" where issuer = $1`, [issuer]);
+  const r = await poolOf(this).query(`select subject from "user" where issuer = $1`, [issuer]);
   assert.equal(r.rowCount, 1, `users from ${issuer}: ${JSON.stringify(r.rows)}`);
 });
 

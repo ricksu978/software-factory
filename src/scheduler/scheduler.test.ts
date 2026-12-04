@@ -37,7 +37,7 @@ describe("scheduler", dbTest, () => {
     await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 3, usage_paused_until = null");
     source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
     repoId = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('github', $1) returning id", [`https://github.com/${REPO}`])).rows[0].id;
-    operator = (await db.pool.query<{ id: string }>("insert into \"user\" (provider, subject, role) values ('dev', 'op', 'operator') returning id")).rows[0].id;
+    operator = (await db.pool.query<{ id: string }>("insert into \"user\" (issuer, subject, role) values ('https://dev.example.com', 'op', 'operator') returning id")).rows[0].id;
     backlog = fakeBacklog();
     repoHost = fakeRepoHost();
     repoHost.heads.set(REPO, "c0ffee0");

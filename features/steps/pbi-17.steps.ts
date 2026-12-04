@@ -124,7 +124,7 @@ export async function freshDb(world: object, wip: number): Promise<void> {
   await d.pool.query("truncate item, override, \"user\", repo cascade");
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = $1, review_capacity = 3, usage_paused_until = null", [wip]);
   await d.pool.query("insert into repo (host_adapter, url) values ('github', $1)", [`https://github.com/${REPO}`]);
-  const u = await d.pool.query<{ id: string }>("insert into \"user\" (provider, subject, role) values ('dev', 'operator', 'operator') returning id");
+  const u = await d.pool.query<{ id: string }>("insert into \"user\" (issuer, subject, role) values ('https://unsigned.test/dev', 'operator', 'operator') returning id");
   const c = ctx(world);
   c.operator = u.rows[0].id;
   // The backlog and repo host the scheduler reads, as Task 6's in-memory fakes. Absent fakes leave the tick unrun.

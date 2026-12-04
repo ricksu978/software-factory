@@ -21,7 +21,7 @@ describe("queue order", dbTest, () => {
     await db.pool.query(`truncate item, backlog_source, override, "user" cascade`);
     source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
     operator = (await db.pool.query<{ id: string }>(
-      `insert into "user" (provider, subject, github_login, role) values ('microsoft', 'op', 'op', 'operator') returning id`,
+      `insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'op', 'op', 'operator') returning id`,
     )).rows[0].id;
   });
 
@@ -489,7 +489,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     await bug(await item("B", "Queued", 1, 1));
     const c = await item("C", "Queued", 2, 1);
     const op = (await db.pool.query<{ id: string }>(
-      `insert into "user" (provider, subject, github_login, role) values ('microsoft', 'op', 'op', 'operator') returning id`,
+      `insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'op', 'op', 'operator') returning id`,
     )).rows[0].id;
     await withTx(db.pool, (tx) => moveInQueue(tx, c, "up", { reason: "unit", createdBy: op }));
     assert.deepEqual(await order(), ["B", "C"]);

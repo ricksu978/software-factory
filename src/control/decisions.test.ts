@@ -41,7 +41,7 @@ describe("decisions", dbTest, () => {
   });
 
   const person = (login: string, role: string, productOwner: boolean) =>
-    db.pool.query(`insert into "user" (provider, subject, role, product_owner, github_login) values ('dev', $1, $2, $3, $1)`, [login, role, productOwner]);
+    db.pool.query(`insert into "user" (issuer, subject, role, product_owner, github_login) values ('https://dev.example.com', $1, $2, $3, $1)`, [login, role, productOwner]);
 
   /** An item waiting on a question. An Abandoned one got there through `abandonedBy`, timed_out unless given. */
   async function waiting(state: string, kind: "sign_off" | "needs_input", nextStage: string, abandonedBy = "timed_out") {

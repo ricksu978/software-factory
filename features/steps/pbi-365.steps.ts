@@ -134,7 +134,7 @@ After({ tags: "@pbi-365", ...long }, async function () {
 export async function person(world: object, login: string, role: string, productOwner: boolean): Promise<void> {
   mine(world);
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', $1, $1, $2, $3)`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/microsoft', $1, $1, $2, $3)`,
     [login, role, productOwner]);
 }
 

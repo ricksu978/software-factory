@@ -380,7 +380,7 @@ Then("the dashboard's Floor still answers 200 with the factory's items", long, a
   const d = p89(this);
   // Seeded beside the control plane's pool, so the Floor's own queries are the first it runs after the ends.
   await admin(async (a) => {
-    await a.query(`insert into "user" (provider, subject, github_login, role) values ('microsoft', 'viewer133', 'viewer133', 'viewer') on conflict do nothing`);
+    await a.query(`insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', 'viewer133', 'viewer133', 'viewer') on conflict do nothing`);
     await a.query("insert into item (source_id, external_id, title, state) values ($1, '133-floor', 'an item on the Floor', 'Queued') on conflict do nothing", [d.sourceId]);
   });
   // The SPA's Floor reads the API's /v1/floor, as the viewer, with a token the test sign-in provider issued them.
@@ -507,7 +507,7 @@ Then("the log says polling the board failed", function () {
 // ---- @ac-4: the dashboard's live event stream ----
 
 async function viewer(world: object, login: string): Promise<void> {
-  await control(ctx(world)).pool.query(`insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, 'viewer') on conflict do nothing`, [login]);
+  await control(ctx(world)).pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, 'viewer') on conflict do nothing`, [login]);
 }
 
 /** Opens the API's /v1/events, which the SPA's Floor follows through the BFF, and keeps reading it into `text` until it ends. */

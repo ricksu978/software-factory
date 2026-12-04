@@ -443,13 +443,13 @@ Given("an operator whose time zone is UTC is signed in", long, async function ()
   const c = p89(this);
   if (!c.server) await startControlPlane(this);
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', 'op', 'op', 'operator') on conflict (provider, subject) do nothing`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', 'op', 'op', 'operator') on conflict (issuer, subject) do nothing`,
   );
   // No tz cookie: the dashboard shows times in UTC.
   c.login = "op";
   assert.ok(c.origin, "the control plane didn't start");
   const role = (await pool().query<{ role: string }>(
-    `select role from "user" where provider = 'microsoft' and subject = 'op'`,
+    `select role from "user" where issuer = 'https://unsigned.test/microsoft' and subject = 'op'`,
   )).rows[0]?.role;
   assert.equal(role, "operator", "the signed-in user isn't an operator");
   assert.ok(!("cookie" in headers(c.login)), "the operator's requests send a cookie, so maybe a tz one");

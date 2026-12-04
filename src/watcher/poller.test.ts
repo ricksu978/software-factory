@@ -874,7 +874,7 @@ describe("pollOnce", dbTest, () => {
   });
 
   test("a trusted review newer than the question answers it with the review's time, and an older one doesn't (PBI 305)", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, github_login, role) values ('microsoft', 'octo', 'octo', 'viewer')`);
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'octo', 'octo', 'viewer')`);
     const { id, q, pr, p } = await waiting(NO_REVIEW_TEXT);
     p.reviews.push({ state: "changes_requested", submittedAt: "2026-11-10T08:00:00Z", author: "octo", body: "x" });
     await poll();
@@ -988,7 +988,7 @@ describe("pollOnce", dbTest, () => {
   });
 
   test("a review submitted while address ran requeues the item once it's back in InReview", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     // The claim that started the address run set reviews_seen_at to its own time.
     const { ext, pr, run } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
     host.prs.find((p) => p.number === pr)!.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T10:30:00Z", author: "octo", body: "Fix it." });
@@ -998,7 +998,7 @@ describe("pollOnce", dbTest, () => {
   });
 
   test("a review that only comments sends the item to address while its thread is open, and not once it's resolved", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     const { ext, pr, run } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
     const p = host.prs.find((x) => x.number === pr)!;
     p.reviews.push({ state: "commented", submittedAt: "2026-11-06T10:30:00Z", author: "octo" });
@@ -1013,7 +1013,7 @@ describe("pollOnce", dbTest, () => {
   });
 
   test("a trusted reply inside a thread the factory's own review opened leaves the item in InReview (PBI 130)", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     // Stored without "[bot]", as issue #79 allows; GitHub names the App's comments with it.
     await db.pool.query("update repo set trusted_bot = 'factory' where url = $1", [`https://github.com/${REPO}`]);
     const { ext, pr } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
@@ -1041,7 +1041,7 @@ describe("pollOnce", dbTest, () => {
   });
 
   test("the changes_requested event names its cause: the thread comment, the review, or a PR GitHub reports not mergeable (PBI 258)", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     const causeOf = async (id: string) => (await db.pool.query<{ payload: { cause?: unknown } }>(
       "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested' order by at desc, id desc limit 1", [id],
     )).rows[0]?.payload.cause;
@@ -1088,7 +1088,7 @@ describe("pollOnce", dbTest, () => {
   });
 
   test("a review older than the address run's claim leaves the item in InReview", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     const { ext, pr } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
     host.prs.find((p) => p.number === pr)!.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T09:00:00Z", author: "octo", body: "Fix it." });
     await poll();
@@ -1255,7 +1255,7 @@ describe("pollOnce", dbTest, () => {
   });
   describe("the factory's merge (PBI 181)", () => {
     const dod = "## Definition of Done\n\n- [x] Tests pass\n";
-    const allow = (login: string) => db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', $1, 'owner', $1)`, [login]);
+    const allow = (login: string) => db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', $1, 'owner', $1)`, [login]);
     async function ready(state = "InReview") {
       const h = await held(state, { pr: true });
       const p = host.prs.find((x) => x.number === h.pr)!;

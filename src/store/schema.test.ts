@@ -26,10 +26,10 @@ describe("additive schema", dbTest, () => {
     }
   }
 
-  test("a user needs a provider or an issuer, and an issuer holds a subject once", async () => {
+  test("a user needs an issuer, and an issuer holds a subject once", async () => {
     await db.pool.query(`insert into "user" (issuer, subject, role) values ('https://id.test', 'u-1', 'viewer')`);
     await assert.rejects(db.pool.query(`insert into "user" (issuer, subject, role) values ('https://id.test', 'u-1', 'viewer')`), { code: "23505" });
-    await assert.rejects(db.pool.query(`insert into "user" (subject, role) values ('u-2', 'viewer')`), { code: "23514" });
+    await assert.rejects(db.pool.query(`insert into "user" (subject, role) values ('u-2', 'viewer')`), { code: "23502" });
     await db.pool.query(`delete from "user" where subject = 'u-1'`);
   });
 

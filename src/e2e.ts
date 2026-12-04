@@ -130,7 +130,7 @@ export async function startFactory(pool: pg.Pool) {
     [JSON.stringify(fieldMap)],
   )).rows[0].id;
   const ownerId = (await pool.query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', 'owner', $1, 'owner', true) returning id`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://id.example.com/realms/factory', 'owner', $1, 'owner', true) returning id`,
     [OWNER_LOGIN],
   )).rows[0].id;
   const backlogFor = () => board.adapter;

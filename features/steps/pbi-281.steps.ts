@@ -350,7 +350,7 @@ Given("a fresh factory database with an owner known to the fake identity provide
 
 Given("a fresh factory database with a dev owner", long, async function () {
   await fresh();
-  await need().pool.query(`insert into "user" (provider, subject, github_login, role) values ('dev', $1, $1, 'owner')`, [DEV_LOGIN]);
+  await need().pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/dev', $1, $1, 'owner')`, [DEV_LOGIN]);
 });
 
 Given("the BFF's environment doesn't set PORT", long, async function () {

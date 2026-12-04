@@ -212,7 +212,7 @@ Given("{string} is an allowlisted user", long, async function (login: string) {
   const cellOnly = cellThreads(this);
   if (cellOnly) return cellOnly.allow(login);
   if (!(await testDb())) return;
-  await need().pool.query(`insert into "user" (provider, subject, github_login, role) values ('dev', $1, $1, 'owner')`, [login]);
+  await need().pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/dev', $1, $1, 'owner')`, [login]);
 });
 
 Given("the factory's own review left an open thread {string} on the item's PR", function (body: string) {

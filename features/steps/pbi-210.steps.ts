@@ -493,7 +493,7 @@ async function floorLines(world: object): Promise<string[]> {
     // PBI 89's control plane adds a board of its own, which an earlier scenario's left behind.
     await need().pool.query("delete from backlog_source where url = 'pbi-89'");
     await startControlPlane(world);
-    await need().pool.query(`insert into "user" (provider, subject, github_login, role) values ('microsoft', 'pbi210-viewer', 'pbi210-viewer', 'viewer') on conflict do nothing`);
+    await need().pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', 'pbi210-viewer', 'pbi210-viewer', 'viewer') on conflict do nothing`);
     control.login = "pbi210-viewer";
   }
   await open(control, "/");

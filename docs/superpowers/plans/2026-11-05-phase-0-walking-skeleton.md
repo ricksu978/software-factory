@@ -2037,6 +2037,25 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   because `az containerapp job start --args` reads any dash-prefixed word as one of its own options.
   It exits 1 on any word it doesn't recognise,
   so a mistyped seed never passes as a plain migration.
+  Step 9 (PBI 282) ends the dev owner.
+  Locally, migrate works out the Keycloak owner's issuer and subject before it applies the migrations,
+  and hands them to `migrate()` as transaction-local settings.
+  Migration `025_user_drop_provider.sql` reads them.
+  In one transaction it moves the dev owner's GitHub login and every reference to it onto the Keycloak owner,
+  deletes the dev owner,
+  drops `provider` and makes `issuer` not null.
+  Any user it can't move,
+  a provider-only user or a dev owner outside a local run,
+  stops the migration with an error naming `seed-owner issuer=`.
+  The error lists each such user,
+  and `seed-owner issuer=<url> subject=<id> replaces=<provider>:<subject>` is the way out,
+  one run for each.
+  seed-owner applies the migrations before 025 first,
+  gives the named user that issuer and subject in place through `factory_rekey_user` from `024_user_rekey.sql`,
+  and commits that with the seed before it runs 025,
+  so each run makes progress even while another user still stops 025.
+  After the migrations, migrate seeds the Keycloak owner with `FACTORY_DEV_LOGIN` as its GitHub login and as a product owner,
+  and no longer upserts a dev owner.
 
 **Interfaces:**
 - Consumes:
@@ -7098,7 +7117,7 @@ from spec §6 rows 1 to 7:
   `appHostResources()` in `src/apphost/start.ts` lists `api` and `cell-api` where it listed `control`.
   The `Dockerfile`'s command is the migrate job.
   The README tells the owner to open `http://localhost:7400` and sign in with Keycloak.
-  The dev owner and the `provider` column stay until a later step.
+  The dev owner and the `provider` column stayed until step 9 (PBI 282) removed them.
   `features/pbi-281-bff-cut-over.feature` covers it.
 - Modify:
   `Dockerfile`,
@@ -7441,8 +7460,13 @@ from spec §6 rows 1 to 7:
     or on neither,
     naming both.
     It runs only through `migrate-cli.ts`.
-    Locally the dev owner seeds itself (Task 4),
+    Locally the Keycloak owner seeds itself (Task 4),
     so `seed-owner` is for Azure's migrate job and for adding a second local user.
+    Since step 9 (PBI 282) it takes only `issuer=`,
+    and refuses `provider=` as a word it doesn't know,
+    naming `issuer=`.
+    Its `replaces=<provider>:<subject>` word moves a user seeded before step 9 onto the issuer and subject in place,
+    and works only until migration 025 runs.
   - `decide(c, d: { itemId: string; userId: string; kind: "approve" | "changes" | "answer"; text: string; via: "dashboard" | "comment" }): Promise<"applied" | "ignored" | "forbidden">`.
     The routes and the webhook's `comment` events both call it,
     so the two channels can't drift.

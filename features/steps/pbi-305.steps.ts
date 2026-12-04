@@ -76,7 +76,7 @@ async function harness(world: object): Promise<PollCtx> {
   if (known.rowCount === 0) await pool().query("insert into repo (host_adapter, url, trusted_bot) values ('fake', $1, $2)", [`https://github.com/${REPO}`, BOT]);
   // "octo" is allowlisted, signed in as the dashboard steps sign people in, so either step may come first.
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', 'octo', 'octo', 'viewer') on conflict (provider, subject) do nothing`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', 'octo', 'octo', 'viewer') on conflict (issuer, subject) do nothing`,
   );
   return c;
 }
@@ -241,8 +241,8 @@ Given(
 async function owner(world: object): Promise<string> {
   const m = ctx(world);
   m.owner ??= (await pool().query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', 'pbi-305-owner', 'pbi-305-owner', 'owner', true)
-     on conflict (provider, subject) do update set role = excluded.role returning id`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/microsoft', 'pbi-305-owner', 'pbi-305-owner', 'owner', true)
+     on conflict (issuer, subject) do update set role = excluded.role returning id`,
   )).rows[0].id;
   return m.owner;
 }
