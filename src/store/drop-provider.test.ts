@@ -47,10 +47,10 @@ describe("migration 025 drops provider", dbTest, () => {
   });
 
   /** A user as the schema before 025 held it, written by position: id, sign-in kind, subject, ..., issuer. */
-  const oldUser = async (kind: string, subject: string, login: string | null) =>
+  const oldUser = async (kind: string, subject: string, login: string | null, role = "owner", productOwner = true) =>
     (await pool.query<{ id: string }>(
-      `insert into "user" values (gen_random_uuid(), $1, $2, null, null, $3, 'owner', true, null, now(), null) returning id`,
-      [kind, subject, login],
+      `insert into "user" values (gen_random_uuid(), $1, $2, null, null, $3, $4, $5, null, now(), null) returning id`,
+      [kind, subject, login, role, productOwner],
     )).rows[0].id;
 
   test("moves the dev owner's login and what it did onto the Keycloak owner it creates, then deletes it", async () => {
@@ -125,8 +125,8 @@ describe("migration 025 drops provider", dbTest, () => {
   });
 
   test("seed-owner's replaces= keeps a viewer a viewer, and a fold keeps the higher role", async () => {
-    await pool.query(`insert into "user" (provider, subject, email, role) values ('google', 'g-1', 'ann@example.com', 'viewer')`);
-    await pool.query(`insert into "user" (provider, subject, role) values ('google', 'g-2', 'operator')`);
+    await oldUser("google", "g-1", null, "viewer", false);
+    await oldUser("google", "g-2", null, "operator", false);
     await pool.query(`insert into "user" (issuer, subject, role) values ('https://id.test', 'bo', 'viewer')`);
     const env = { FACTORY_DB_URI: url } as NodeJS.ProcessEnv;
     assert.equal(await main(["seed-owner", "issuer=https://id.test", "subject=ann", "replaces=google:g-1"], env), 1);
