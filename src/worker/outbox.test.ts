@@ -178,7 +178,7 @@ describe("workOutbox", dbTest, () => {
   test("a decision's announcement quotes its text, and handling its row twice posts it once", async () => {
     const id = await item("1", "NeedsInput");
     const user = (await db.pool.query<{ id: string }>(
-      `insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', 'olu', 'olu', 'operator', false) returning id`,
+      `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'olu', 'olu', 'operator', false) returning id`,
     )).rows[0].id;
     await db.pool.query("insert into run (item_id, run_number, next_stage) values ($1, 1, 'green')", [id]);
     await db.pool.query("insert into question (item_id, kind, body) values ($1, 'needs_input', 'Which?')", [id]);
@@ -193,7 +193,7 @@ describe("workOutbox", dbTest, () => {
   test("a comment command's decision is announced in the same pass", async () => {
     const id = await item("1", "SignOff");
     await board.seed({ externalId: "1", title: "item 1", repo: "acme/app" });
-    await db.pool.query(`insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', 'pat', 'pat', 'viewer', true)`);
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true)`);
     await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'specify', 'abc')", [id]);
     await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [id]);
     await withTx(db.pool, async (c) => {
@@ -211,7 +211,7 @@ describe("workOutbox", dbTest, () => {
   test("a comment command handled late leaves a question asked after the comment was posted alone", async () => {
     const id = await item("1", "SignOff");
     await board.seed({ externalId: "1", title: "item 1", repo: "acme/app" });
-    await db.pool.query(`insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', 'pat', 'pat', 'viewer', true)`);
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true)`);
     await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'specify', 'abc')", [id]);
     await withTx(db.pool, async (c) => {
       const e = (await c.query<{ id: string }>(

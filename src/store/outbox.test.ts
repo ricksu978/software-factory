@@ -83,7 +83,7 @@ describe("outbox", dbTest, () => {
     await db.pool.query("insert into run (item_id, next_stage) values ($1, 'specify')", [id]);
     await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [id]);
     const user = async (po: boolean) => (await db.pool.query<{ id: string }>(
-      `insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', $1, $1, 'viewer', $2) returning id`, [crypto.randomUUID(), po],
+      `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', $1, $1, 'viewer', $2) returning id`, [crypto.randomUUID(), po],
     )).rows[0].id;
     assert.equal(await withTx(db.pool, async (c) => decide(c, { itemId: id, userId: await user(false), kind: "approve", text: "", via: "dashboard" })), "forbidden");
     assert.deepEqual(await rows(id), []);

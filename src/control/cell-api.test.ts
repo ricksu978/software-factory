@@ -398,7 +398,7 @@ describe("cell API", dbTest, () => {
   test("an address run's context holds the allowlisted reviewer's comment and the bot's reply, and not a stranger's", async () => {
     const cell = await claimed("address");
     await db.pool.query("update run set pr_number = 9 where id = $1", [cell.runId]);
-    await db.pool.query(`insert into "user" (provider, subject, github_login, role) values ('dev', 'owner', 'ricksu978', 'owner')`);
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'owner', 'ricksu978', 'owner')`);
     const thread = { threadId: "t1", path: "src/a.ts", line: 3 };
     host.reviewComments.set(`${repo}#9`, [
       { ...thread, author: "ricksu978", body: "Rename this" },
@@ -413,7 +413,7 @@ describe("cell API", dbTest, () => {
   test("a PR review run's context hands the allowlist's logins as it stores them, for the factory's threads (PBI 328)", async () => {
     const cell = await claimed("pr-review");
     await db.pool.query("update run set pr_number = 9 where id = $1", [cell.runId]);
-    await db.pool.query(`insert into "user" (provider, subject, github_login, role) values ('dev', 'owner', 'RickSu978', 'owner'), ('dev', 'nologin', null, 'owner')`);
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'owner', 'RickSu978', 'owner'), ('dev', 'nologin', null, 'owner')`);
     const { body } = await send(cell.runId, cell.token, "GET", "/context");
     assert.deepEqual(body.trustedLogins, ["RickSu978"]);
   });
@@ -421,7 +421,7 @@ describe("cell API", dbTest, () => {
   test("an address run's context holds none of a thread the factory's own review opened, a person's reply included (PBI 130)", async () => {
     const cell = await claimed("address");
     await db.pool.query("update run set pr_number = 9 where id = $1", [cell.runId]);
-    await db.pool.query(`insert into "user" (provider, subject, github_login, role) values ('dev', 'owner', 'ricksu978', 'owner')`);
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'owner', 'ricksu978', 'owner')`);
     host.reviewComments.set(`${repo}#9`, [
       { threadId: "ft", path: "src/a.ts", line: 3, author: "factory[bot]", body: "Misses the VAT." },
       { threadId: "ft", path: "src/a.ts", line: 3, author: "ricksu978", body: "Keep it." },

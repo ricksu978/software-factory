@@ -198,8 +198,8 @@ async function approve(world: object, name: string, expected: string): Promise<v
   const it = await itemNamed(world, name);
   const at = new Date(x.since.get(name)!.getTime() + HOUR);
   const owner = (await pool().query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', 'pia', 'pia', 'viewer', true)
-     on conflict (provider, subject) do update set product_owner = true returning id`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/microsoft', 'pia', 'pia', 'viewer', true)
+     on conflict (issuer, subject) do update set product_owner = true returning id`,
   )).rows[0].id;
   const outcome = await decideFeatureChange(
     { pool: pool(), repoHost: { commitFiles: async () => "a9900e0000000000000000000000000000000366" } },

@@ -344,7 +344,7 @@ When("the scheduler runs once", long, async function () {
 async function operator(world: object): Promise<string> {
   const m = ctx(world);
   m.operator ??= (await pool().query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', 'pbi-260-operator', 'pbi-260-operator', 'operator') returning id`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', 'pbi-260-operator', 'pbi-260-operator', 'operator') returning id`,
   )).rows[0].id;
   return m.operator;
 }

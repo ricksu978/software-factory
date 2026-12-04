@@ -203,7 +203,7 @@ async function dbSide(): Promise<Side & { itemId(): string; dashboard(path: stri
     },
     async answer(t) {
       const owner = (await pool.query<{ id: string }>(
-        `insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', 'pbi-173-owner', 'pbi-173-owner', 'owner', true) returning id`,
+        `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/microsoft', 'pbi-173-owner', 'pbi-173-owner', 'owner', true) returning id`,
       )).rows[0].id;
       const outcome = await withTx(pool, (c) => decide(c, { itemId, userId: owner, kind: "answer", text: t, via: "dashboard" }));
       assert.equal(outcome, "applied", `the owner's answer was ${outcome}`);

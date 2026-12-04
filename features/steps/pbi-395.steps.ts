@@ -385,7 +385,7 @@ export function api(world: object): NonNullable<Ctx["api"]> {
  */
 export async function user(login: string, role: Role, set = false): Promise<string> {
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, $2) on conflict do nothing`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, $2) on conflict do nothing`,
     [login, role],
   );
   if (set) await pool().query(`update "user" set role = $2 where github_login = $1`, [login, role]);

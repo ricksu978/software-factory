@@ -5,9 +5,9 @@
 // scenario's tokens with jose. A person's token carries their name as its subject. Stored blobs live in a map the
 // API reads through ApiDeps.readBlob, so no blob account is needed.
 //
-// PBI 175's and 176's "{string} is a viewer", "an operator" and "an owner" key people on today's microsoft provider,
-// with their name as subject and GitHub login. The API keys people on (issuer, subject), so when the API starts, any
-// person known only by a provider is put under the configured issuer first. The people these steps add themselves
+// PBI 175's and 176's "{string} is a viewer", "an operator" and "an owner" add people who haven't signed in yet, under
+// an UNSIGNED issuer (features/support/split-services.ts), with their name as subject and GitHub login. The API keys
+// people on (issuer, subject), so when the API starts, any such person is put under the configured issuer first. The people these steps add themselves
 // name their issuer.
 //
 // The API's contract these steps read:
@@ -33,6 +33,7 @@ import { freePort } from "../../src/bdd/ports.ts";
 import { ctx as pbi175 } from "./pbi-175.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { isPbi365, person as pbi365Person } from "./pbi-365.steps.ts";
+import { UNSIGNED } from "../support/split-services.ts";
 
 /** The free port the scenario's API listens on, picked the first time a step asks, so a request before it starts reaches nothing. */
 export async function apiPort(world: object): Promise<number> {
@@ -311,8 +312,8 @@ When("the API starts from src\\/api\\/main.ts", long, async function () {
   const mod = await load<ApiModule>("src/api/main.ts");
   assert.ok(mod?.startApi, "src/api/main.ts has no startApi");
   const db = c.db ? need() : null;
-  // People PBI 175's and 176's steps added by provider alone are known through the configured issuer here.
-  if (db) await db.pool.query(`update "user" set issuer = $1 where issuer is null`, [c.issuerUrl]);
+  // People PBI 175's and 176's steps added before they signed in are known through the configured issuer here.
+  if (db) await db.pool.query(`update "user" set issuer = $1 where starts_with(issuer, $2)`, [c.issuerUrl, UNSIGNED]);
   // The scenario with no @db has no database to reach, and the API must refuse before it touches one.
   const apiPool = db?.pool ?? new pg.Pool({ connectionString: "postgres://nobody@127.0.0.1:9/none", connectionTimeoutMillis: 1_000 });
   c.started = true;

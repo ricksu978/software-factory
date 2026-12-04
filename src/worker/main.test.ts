@@ -300,7 +300,7 @@ describe("the worker's default policies", dbTest, () => {
       await until("the first poll runs", () => (w.runs.get(`polling source ${id}`) ?? 0) > 0 && (w.runs.get("rechecking accepted rewrites") ?? 0) > 0);
       const before = lists;
       const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'NotReady') returning id", [id])).rows[0].id;
-      const owner = (await db.pool.query<{ id: string }>(`insert into "user" (provider, subject, github_login, role) values ('dev', 'o', 'olive', 'owner') returning id`)).rows[0].id;
+      const owner = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'o', 'olive', 'owner') returning id`)).rows[0].id;
       await keepRewrite(db.pool, { itemId, textHash: "h1", body: "new", current: "old" });
       const [p] = await proposedRewrites(db.pool, itemId);
       await withTx(db.pool, (c) => acceptRewrite(c, { itemId, rewriteId: p.id, userId: owner, at: new Date(), issueBody: "old" }));

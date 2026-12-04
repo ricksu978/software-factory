@@ -24,7 +24,7 @@ Given("the user {string} from the issuer {string} is a(n) {word}", async functio
   assert.deepEqual(rows, [{ role }]);
 });
 
-// "the user {string} loads with the issuer {string} and no provider" is PBI 117's step, which falls back to this
+// "the user {string} loads with the issuer {string}" is PBI 117's step, which falls back to this
 // shared database.
 
 Then("the user {string} is an owner", async function (subject: string) {
@@ -43,12 +43,6 @@ Then("there are two users {string}, one from each issuer, and both are owners", 
     { issuer: "https://id.example.com/realms/factory", role: "owner" },
     { issuer: "https://login.example.org", role: "owner" },
   ]);
-});
-
-Then("it exits {int} naming {string} and {string}", function (status: number, first: string, second: string) {
-  const r = ctx(this).started!;
-  assert.equal(r.status, status, r.stderr);
-  assert.ok(r.stderr.includes(first) && r.stderr.includes(second), r.stderr);
 });
 
 Then("it exits {int} saying the issuer must be a URL", function (status: number) {

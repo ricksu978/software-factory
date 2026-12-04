@@ -292,7 +292,7 @@ When("{string}, who maps to no allowlisted user, requests changes on the item's 
 When("{string}, an allowlisted user, requests changes on the item's PR", long, async function (login: string) {
   const c = ctx(this);
   if (!c.host || !c.pr) return;
-  await need().pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', $1, 'owner', $1)`, [login]);
+  await need().pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://unsigned.test/dev', $1, 'owner', $1)`, [login]);
   pr(c).reviews.push({ state: "changes_requested", submittedAt: new Date().toISOString(), author: login, body: "Please change this." });
 });
 

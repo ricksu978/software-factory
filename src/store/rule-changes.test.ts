@@ -18,7 +18,7 @@ describe("an owner's approval of an item's rule changes (PBI 395)", dbTest, () =
     return id;
   };
   const shownHash = ruleChangesHash([change as never]);
-  const owner = async () => (await db.pool.query<{ id: string }>(`insert into "user" (provider, subject, github_login, role) values ('dev', gen_random_uuid()::text, 'olive-' || gen_random_uuid()::text, 'owner') returning id`)).rows[0].id;
+  const owner = async () => (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', gen_random_uuid()::text, 'olive-' || gen_random_uuid()::text, 'owner') returning id`)).rows[0].id;
 
   before(async () => {
     db = await startTestDb();

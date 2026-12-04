@@ -174,10 +174,10 @@ async function person(world: object, name: string): Promise<string> {
   return ctx(world).users.get(name) ?? userByLogin(name);
 }
 
-async function newPerson(world: object, name: string, p: { provider: string; subject: string; login: string | null; role: string; productOwner: boolean }): Promise<void> {
+async function newPerson(world: object, name: string, p: { issuer: string; subject: string; login: string | null; role: string; productOwner: boolean }): Promise<void> {
   const r = await pool().query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ($1, $2, $3, $4, $5) returning id`,
-    [p.provider, p.subject, p.login, p.role, p.productOwner],
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ($1, $2, $3, $4, $5) returning id`,
+    [p.issuer, p.subject, p.login, p.role, p.productOwner],
   );
   ctx(world).users.set(name, r.rows[0].id);
 }
@@ -275,19 +275,19 @@ Given("item {string} on board {string} is waiting in {string} for an answer", lo
 // ---- people ----
 
 Given("{string} is a product owner with the GitHub login {string}", long, async function (name: string, login: string) {
-  await newPerson(this, name, { provider: "dev", subject: name, login, role: "viewer", productOwner: true });
+  await newPerson(this, name, { issuer: "https://unsigned.test/dev", subject: name, login, role: "viewer", productOwner: true });
 });
 
 Given("{string} is an operator but not a product owner, with the GitHub login {string}", long, async function (name: string, login: string) {
-  await newPerson(this, name, { provider: "dev", subject: name, login, role: "operator", productOwner: false });
+  await newPerson(this, name, { issuer: "https://unsigned.test/dev", subject: name, login, role: "operator", productOwner: false });
 });
 
 Given("{string} is a product owner signed in to the dashboard", long, async function (name: string) {
-  await newPerson(this, name, { provider: "microsoft", subject: name, login: name, role: "viewer", productOwner: true });
+  await newPerson(this, name, { issuer: "https://unsigned.test/microsoft", subject: name, login: name, role: "viewer", productOwner: true });
 });
 
 Given("{string} is an operator signed in to the dashboard", long, async function (name: string) {
-  await newPerson(this, name, { provider: "microsoft", subject: name, login: name, role: "operator", productOwner: false });
+  await newPerson(this, name, { issuer: "https://unsigned.test/microsoft", subject: name, login: name, role: "operator", productOwner: false });
 });
 
 // ---- moves ----

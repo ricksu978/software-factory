@@ -14,7 +14,8 @@
 // on a 403, and the pages render from what the API answered (features/support/split-services.ts). Every sign-in is
 // recorded for PBI 283 (features/support/sign-ins.ts).
 // People the steps add are keyed by the provider's issuer and their name as subject. A person another feature added
-// by a provider is put under the provider's issuer the first time their token reaches the API.
+// before they signed in, under an UNSIGNED issuer, is put under the provider's issuer the first time their token
+// reaches the API.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -232,7 +233,7 @@ async function dashboard(c: Ctx): Promise<Dashboard> {
 /** Adds `login` as an operator known by the provider's issuer, with their name as subject and GitHub login. */
 async function user(c: Ctx, login: string, opts: { productOwner?: boolean; githubLogin?: boolean } = {}): Promise<void> {
   const issuer = (await dashboard(c)).provider.issuer;
-  // Someone another feature added by a provider moves under the issuer first, so their GitHub login stays theirs.
+  // Someone another feature added before they signed in moves under the issuer first, so their GitHub login stays theirs.
   await underIssuer(pool(), issuer, login);
   await pool().query(
     `insert into "user" (issuer, subject, role, product_owner, github_login) values ($1, $2, 'operator', $3, $4)

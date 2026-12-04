@@ -223,7 +223,7 @@ export async function startControlPlane(world: object): Promise<void> {
  * sign-in provider through the BFF when the split services run. Their first token moves them under its issuer.
  */
 async function person(c: Ctx, login: string, role: string, productOwner = false) {
-  await pool().query(`insert into "user" (provider, subject, github_login, role, product_owner) values ('microsoft', $1, $1, $2, $3)`, [login, role, productOwner]);
+  await pool().query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://unsigned.test/microsoft', $1, $1, $2, $3)`, [login, role, productOwner]);
   c.login = login;
   if (c.dash) await signIn(c.dash, login);
 }

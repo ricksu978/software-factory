@@ -12,6 +12,7 @@
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { readdir, readFile, readlink } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { connect } from "node:net";
@@ -507,12 +508,42 @@ Then("the dashboard answers on port {int}", long, async function (port: number) 
   assert.match(r.headers.get("www-authenticate") ?? "", /^Bearer\b/, `port ${port} asked for no bearer token`);
 });
 
+// The named port stands for a free port picked when the scenario began, and in the meantime another worker's server
+// may have taken it. So what answers there counts only if it may be today's control plane: the process it spawned is
+// still running and, where /proc tells, that process holds the listener.
 Then("nothing from today's control plane answers on port {int}", long, async function (port: number) {
   const c = ctx(this);
   const real = await scenarioPorts(this).real(port);
   assert.doesNotMatch(c.stdout, new RegExp(`answers on port ${real}\\b`), `the API says it answers on port ${port}, on ${real}`);
-  assert.equal(await answers(this, port), false, `something answers on port ${port}`);
+  if (!(await answers(this, port))) return;
+  // A process's sockets close when it exits, so an exited control plane answers on no port.
+  const pid = c.child?.exitCode === null && c.child.signalCode === null ? c.child.pid : undefined;
+  assert.notEqual(pid === undefined ? false : ((await listensOn(pid, real)) ?? true), true, `today's control plane answers on port ${port}, on ${real}`);
 });
+
+/** Whether process `pid` holds a TCP listener on `port`, read from Linux's /proc. Undefined where /proc can't tell,
+ * which counts as holding it, so the check stays strict off Linux. */
+async function listensOn(pid: number, port: number): Promise<boolean | undefined> {
+  const inodes = new Set<string>();
+  try {
+    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+      const rows = (await readFile(table, "utf8").catch(() => "")).split("\n").slice(1);
+      for (const row of rows) {
+        const f = row.trim().split(/\s+/);
+        // local_address is ADDR:PORT in hex, st 0A is LISTEN, and the socket's inode is the tenth field.
+        if (f.length > 9 && parseInt(f[1].split(":")[1], 16) === port && f[3] === "0A") inodes.add(f[9]);
+      }
+    }
+    for (const fd of await readdir(`/proc/${pid}/fd`)) {
+      const link = await readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
+      const inode = /^socket:\[(\d+)\]$/.exec(link)?.[1];
+      if (inode && inodes.has(inode)) return true;
+    }
+    return false;
+  } catch {
+    return undefined;
+  }
+}
 
 // The dev sign-in link is retired with the dev sign-in (PBI 283), and people sign in at the sign-in provider. So the
 // console shows where the API answers: the port of the address people reach it on.
