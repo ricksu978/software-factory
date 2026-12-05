@@ -3274,6 +3274,32 @@ Feature: Export invoices to CSV
 
     That line goes to the PR checklist unticked and never fails the item.
 
+    A judged line the judge fails,
+
+    or answers more than once with a fail among the answers,
+
+    is asked about once more,
+
+    alone,
+
+    with the judge's earlier answers quoted.
+
+    The second answer decides it.
+
+    A line still failed then fails the stage,
+
+    and the finding quotes both answers and says the line was judged,
+
+    not run.
+
+    A line with a command or a CI check fails on that alone,
+
+    and the judge isn't asked about it.
+
+    When Green runs out of attempts,
+
+    the item's Failed comment on the board quotes what it failed on.
+
     A person ticks the checklist at merge.
 
     Self-review and review fixes can push code after that check,
