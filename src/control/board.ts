@@ -43,7 +43,10 @@ export type MirrorEvent = { eventId: string; seq: string; question?: string | nu
  * effect runs on its own, so one failed call can't skip the rest, and each failure is logged. Once all have run, it
  * throws if any failed, so the worker keeps the row and tries it again. An effect that succeeded is recorded against the
  * row and skipped when the row is handled again, so a retry runs only what failed. A crash between an effect and its
- * record repeats that one effect, which can undo a change a person made on the board in that window.
+ * record repeats that one effect, which can undo a change a person made on the board in that window. A record that
+ * can't be written is logged as a failed record, not a failed call, and doesn't make the row throw, so a row whose calls
+ * all succeeded is removed and none is made again. Only when another of its calls failed is the row tried again, and
+ * then the unrecorded call is repeated too (PBI 362).
  */
 export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, event: ItemEvent | "override", e: MirrorEvent): Promise<void> {
   const r = await deps.pool.query<Row>(
@@ -65,10 +68,17 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
     if (done.has(what)) return;
     try {
       await fn();
-      await recordEffect(deps.pool, e.seq, what);
     } catch (err) {
       failed.push(what);
       console.error(`board mirroring: ${what} failed for item ${itemId}:`, err);
+      return;
+    }
+    // The call took place, so a record that can't be written fails no call: it's logged as a failed record, and the row
+    // still counts the call as done (PBI 362).
+    try {
+      await recordEffect(deps.pool, e.seq, what);
+    } catch (err) {
+      console.error(`board mirroring: recording ${what} failed for item ${itemId}, row ${e.seq}, though the call itself took place:`, err);
     }
   };
   const status = to === "Split" ? splitStatus(row.field_map) : row.field_map?.statusFor?.[to];

@@ -143,8 +143,8 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent): Promise<void
 async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<FactoryWebhookEvent, { kind: "checks_completed" }>): Promise<void> {
   // Most deliveries are for CI that passed, so one read of the commit's checks spares reading every PR's head.
   if ((await host.checksOnSha(e.repo, e.sha)) !== "failure") return;
-  const rows = (await pool.query<{ item_id: string; run_id: string; pr_number: number }>(
-    `select i.id as item_id, r.id as run_id, r.pr_number from run r join item i on i.id = r.item_id join repo on repo.id = r.repo_id
+  const rows = (await pool.query<{ item_id: string; external_id: string; run_id: string; pr_number: number }>(
+    `select i.id as item_id, i.external_id, r.id as run_id, r.pr_number from run r join item i on i.id = r.item_id join repo on repo.id = r.repo_id
      where r.ended_at is null and r.pr_number is not null and i.state = 'InReview' and lower(repo.url) = lower($1)
      order by r.pr_number`,
     [`https://github.com/${e.repo}`],
@@ -153,7 +153,7 @@ async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<Fa
   for (const row of rows) {
     try {
       const failed = await headCiFailure(host, e.repo, row.pr_number, { sha: e.sha }, rerunLedger(pool, row.run_id));
-      if (failed) await sendBackForCi(pool, { itemId: row.item_id, runId: row.run_id }, failed, github);
+      if (failed) await sendBackForCi(pool, { itemId: row.item_id, runId: row.run_id, externalId: row.external_id }, failed, github);
     } catch (err) {
       console.error(`reading CI on PR #${row.pr_number} in ${e.repo} failed, the poller retries it:`, err);
     }

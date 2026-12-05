@@ -258,7 +258,7 @@ Feature: Floor, Run detail, Phase 0 and Activity in the SPA, with their forms
         | 2        | is final-stage because its PR is open         | doesn't carry the bug label | Priority 2. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of other work.                                                                                   |
         | 2        | is final-stage because its PR is open         | carries the bug label     | Priority 2. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of other work. Carries the bug label, so it's claimed before the items at priority 2 in the final-stage group that don't. |
         | 1        | isn't final-stage                             | carries the bug label     | Priority 1. Carries the bug label, so it's claimed before the priority-1 items outside the final-stage group that don't.                                                                    |
-        | 3        | isn't final-stage                             | carries the bug label     | Priority 3. Carries the bug label, which puts it first only in the final-stage group or at priority 1.                                                                                      |
+        | 3        | isn't final-stage                             | carries the bug label     | Priority 3. Carries the bug label, so it's claimed before the priority-3 items outside the final-stage group that don't.                                                                    |
 
     @ac-1
     Scenario: An item that isn't final-stage and has no bug label never shows either word

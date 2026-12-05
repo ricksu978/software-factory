@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { CiFailure, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
+import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
 import { failedLine } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { FLOOR_KINDS } from "../forms.ts";
@@ -47,14 +47,14 @@ function WaitsOnYou({ w, zone }: { w: WaitingOnYouRow; zone: string }) {
 const moreQueued = (n: number) => `${n} more ${n === 1 ? "item is" : "items are"} queued.`;
 
 /** A row of "Production Line" (PBI 430): In flight's columns for an InProgress item, its state and badges for a queued one. */
-function LineRow({ r, now, standing }: { r: ProductionLineRow; now: Date; standing: ReactNode }) {
+function LineRow({ r, now, k }: { r: ProductionLineRow; now: Date; k: ClaimKey | undefined }) {
   const busy = r.state === "InProgress";
   return (
     <TableRow>
       <TableCell className="whitespace-normal">
         <ItemName r={r} /><PartOfLink p={r.partOf} />
         {r.badges.map((b) => <span key={b}> <Badge variant="secondary">{b}</Badge></span>)}
-        {standing}
+        <Standing k={k} waiting={r.claimable === true} />
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
       </TableCell>
       <TableCell>{busy ? r.state : queuedState(r)}</TableCell>
@@ -188,7 +188,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
             </TableRow>
           </TableHeader>
           <TableBody>
-            {f.productionLine.map((r) => <LineRow key={r.id} r={r} now={now} standing={st(r.id)} />)}
+            {f.productionLine.map((r) => <LineRow key={r.id} r={r} now={now} k={f.keys[r.id]} />)}
           </TableBody>
         </Table>
       ) : <Empty>Nothing is in production.</Empty>}

@@ -633,6 +633,13 @@ A task that touches one of them follows this section and does not restate it.
     so a commit's checks are re-run once whichever asks.
     It reads the checks again and waits while a re-run check is pending or finished no later than the ask,
     whose time is kept past the old runs' finish so GitHub's old failure never reads as the re-run's.
+    The wait ends at `RERUN_DEADLINE_MS`, 30 minutes after the `ci_rerun` row's `requested_at`,
+    read on the poll's `clock` (PBI 394).
+    Past it, a re-run check still finished no later than the ask is judged at its old failed run,
+    and `headCiFailure` names it in the failure's `neverRerun`;
+    a re-run check still pending is waited for.
+    When the poller moves the item for such a failure,
+    it logs the item, the commit and each check in `neverRerun`.
     A check with no finish time is taken as it reads,
     a host that refuses the re-run lets the failure stand,
     and a GitHub 5xx on the ask drops the record so the next poll asks again.
@@ -785,6 +792,32 @@ A task that touches one of them follows this section and does not restate it.
       a fail wins.
       `scenarios.md` and `risk.md` are guidance,
       given whole to the agent that uses them.
+    - **A judged line asked again (PBI 382).**
+      In `dod.md`,
+      a judged line,
+      one with no `run:` command and no `ci:` check that gave a verdict,
+      doesn't fail on the judge's first reply.
+      When that reply fails it,
+      on a `failed` answer,
+      on two answers that disagree,
+      on two `failed` answers,
+      or on no answer,
+      `checkDefinitionOfDone` asks the judge once more about that line alone.
+      The second ask lists only that line to judge,
+      and quotes every answer the judge gave it the first time,
+      one JSON line each with its status and reason.
+      `parseAnswers` in `src/policy/policy.ts` keeps those answers beside each verdict.
+      The second answer decides the line,
+      and it's never asked a third time.
+      A line still failed after it fails the stage as before,
+      and its reason starts `judged, not run:`,
+      then quotes the first answers and the second,
+      each as its status and its reason.
+      Two failed judged lines are each asked about alone.
+      A `run:` line fails on its command,
+      and a `ci:` line on its check,
+      with no second ask,
+      and the judge is never asked about either.
     - **Commands.**
       A criterion holding `` `run: <command>` `` is allowed only in `dod.md`.
       `loadPolicy` rejects it in any other file with `PolicyError`.
@@ -2179,6 +2212,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     claims,
     releases,
     closes and comments once (PBI 220).
+    A record that can't be written fails no call:
+    `mirror` logs it as `board mirroring: recording <call> failed for item <id>, row <seq>`
+    and counts the call as done,
+    so a row whose calls all succeeded is deleted
+    and none is made again (PBI 362).
   - `upsertItem(c, item: { sourceId; externalId; title }): Promise<string>`,
     keyed on `(source_id, external_id)`,
     which inserts a new item as Eligible.
@@ -2495,8 +2533,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and within each group by claim priority,
     1 first (PBI 320).
     Within one claim priority,
-    in the final-stage group or at claim priority 1,
-    it picks an item whose own `bug_label` is set first (PBI 378).
+    at every priority and in the final-stage group or out of it,
+    it picks an item whose own `bug_label` is set first (PBI 378, PBI 491).
     Then it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
     Then it picks highest `priority`,
     then lowest queue rank:
@@ -2623,7 +2661,7 @@ export interface RepoHost {
   prState(repo: string, prNumber: number, trustedLogins: string[]): Promise<{ merged: boolean; mergeSha: string | null; open: boolean; mergeable: boolean | null; lastChangesRequestedAt: string | null }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
-  commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>; // one commit of every file on the branch's head, the ref moved without force, answering the new sha (PBI 365)
+  commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>; // one commit of every file on the branch's head, the ref moved without force, answering the new sha (PBI 365), or the head's when every file already reads the same there (PBI 412)
   defaultBranchSha(repo: string): Promise<string>;
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>; // every comment in the PR's unresolved review threads, then the standing review summaries (Run contract 10)
   prReviews(repo: string, prNumber: number): Promise<Review[]>; // the PR's submitted reviews, oldest first, so the PR review finds the last round the factory posted (PBI 318)
@@ -4542,6 +4580,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   it throws if any failed,
   so the row is kept and retried.
   Each effect that succeeds is recorded against the row's `seq` and skipped when the row is handled again (PBI 220).
+  A record that fails after its call succeeded is logged as `board mirroring: recording <call> failed for item <id>, row <seq>`,
+  not as a failed call,
+  and doesn't make `mirror` throw (PBI 362).
   The waiting comment is keyed `waiting:<event id>`,
   and quotes the question from the transition's payload.
   The cell API's `scenarios_written` and `blocked` carry it,
@@ -4968,6 +5009,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `features/pbi-28-review-summary.feature`).
   - `/transition` with `retries_exhausted` moves to Failed,
     and the event payload lists every attempt from `stage_run`.
+    The cell sends what the stage failed on as its `question`,
+    such as `Green failed after 3 attempts:` and each finding,
+    and the payload carries it as `question`,
+    so the board's Failed comment quotes it (PBI 382).
+    No question row is written,
+    since the item waits on an operator,
+    not an answer.
   - `/lease` returns `stop: true` while a factory `pause` override is active.
   - `/stage` with `usage: { utilization: 0.72, resetsAt }` sets `usage_paused_until` to that reset time,
     and with `utilization: 0.5` leaves it unchanged.
@@ -5451,7 +5499,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and it's InReview,
     or Queued or InProgress with `next_stage = 'address'`,
     which also covers the pr-review that follows a passed address,
-    since `stageAfter` leaves the pointer at `address`.
+    since `stageAfter` leaves the pointer at `address`,
+    or Queued or InProgress with `next_stage` at `green`,
+    `self-review` or `open-pr` and an `address` attempt in its `stage_run`s,
+    passed or failed (PBI 494).
+    That's the green,
+    self-review or open-pr that address runs again after a CI failure on its commit sends the run back to Green,
+    whether the claim is still running them or ended at a boundary after one passed.
+    The `address` attempt keeps a first claim out:
+    open-pr records `pr_number` before it passes,
+    and its findings or the first pr-review's send that claim back to green with the PR open,
+    but nobody has reviewed it yet.
+    Before its PR first opened a run has no `pr_number`,
+    so an item at those stages then isn't final-stage.
     A dependency is an external id in `blocked_by`,
     which the poller now refreshes for every Queued,
     InProgress,
@@ -7552,6 +7612,9 @@ from spec §6 rows 1 to 7:
       Approve commits each file's proposed version to the run's branch with `RepoHost.commitFiles`,
       in one commit on top of the branch's head,
       and moves `features_lock_sha` to it.
+      When every file already reads the same at the head, `commitFiles` adds no commit and answers the head,
+      the GitHub adapter when the new tree is the head's and the fake when each file reads the same at the head or below it,
+      so a decision handled again after its transaction rolled back leaves one approval commit (PBI 412).
       Changes keeps the lock,
       and sets `retry_carry` on the run's last attempt,
       other than a merge pass,
@@ -7902,6 +7965,7 @@ from spec §6 rows 1 to 7:
       or `final-stage because of #E`,
       when it's in the group,
       after a `bug` badge when the item itself carries the `bug` label (PBI 378),
+      and, in "Production Line" for an item still to be claimed, `first as a bug item` after that (PBI 491),
       and "part of #N" linking to the parent's Run detail for a split child.
       A Split parent shows in neither list,
       since its work goes on in its children;

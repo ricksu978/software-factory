@@ -11,8 +11,8 @@
 // what the run's factory-pr-addresser definition and the address stage's prompt tell it. The last rule reads this
 // repo's own .factory/dod.md through loadPolicy and its CI workflow.
 //
-// PBI 389's feature shares some of these steps' words, for any line number. In a @pbi-389 scenario the step hands over
-// to PBI 389's steps, which run the whole cell. Here only line 1 has a meaning.
+// PBI 389's and PBI 382's features share some of these steps' words, for any line number. In a @pbi-389 or @pbi-382
+// scenario the step hands over to that item's steps, which run the whole cell. Here only line 1 has a meaning.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +22,7 @@ import { parse } from "yaml";
 import { agentOptions, type AgentArgs } from "../../src/agent/run.ts";
 import { checkDefinitionOfDone, type CiCheck } from "../../src/cell/engine.ts";
 import { loadPolicy, parseCriteria, type Policy, type Verdict } from "../../src/policy/policy.ts";
+import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi389 } from "./pbi-389.steps.ts";
 import { pbi399 } from "./pbi-399.steps.ts";
 
@@ -100,6 +101,7 @@ Given("line 1's command fails in the checkout", function () {
 });
 
 Given("line {int}'s command fails in the checkout with exit code {int}", function (n: number, code: number) {
+  if (pbi382.active(this)) return pbi382.lineCode(this, n, code);
   if (pbi389.active(this)) return pbi389.lineFails(this, n, code);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
@@ -107,7 +109,9 @@ Given("line {int}'s command fails in the checkout with exit code {int}", functio
   writeCommand(c);
 });
 
-Given("line 1's command passes in the checkout", function () {
+Given("line {int}'s command passes in the checkout", function (n: number) {
+  if (pbi382.active(this)) return pbi382.lineCode(this, n, 0);
+  assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
   c.exitCode = 0;
   writeCommand(c);
@@ -171,11 +175,13 @@ async function checkAt(c: Ctx, head: string) {
 }
 
 When("the cell checks the Definition of Done at {string}", long, async function (sha: string) {
+  if (pbi382.active(this)) return pbi382.checkAt(this, sha);
   if (pbi389.active(this)) return pbi389.checkAt(this, sha);
   await checkAt(mine(this), sha);
 });
 
 When("the cell checks the Definition of Done at Green", long, async function () {
+  if (pbi382.active(this)) return pbi382.checkAt(this, null);
   // Green runs before any PR exists, so the commit it judges is the branch's head, which no CI has seen.
   await checkAt(mine(this), "green-head");
 });
@@ -195,18 +201,22 @@ function line1(c: Ctx): Verdict {
 }
 
 Then("Definition of Done line {int} passes", function (n: number) {
+  if (pbi382.active(this)) return pbi382.passes(this, n);
   if (pbi389.active(this)) return pbi389.passes(this, n);
   assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const v = line1(mine(this));
   assert.equal(v.status, "passed", `line 1 ${v.status}: ${v.reason}`);
 });
 
-Then("Definition of Done line 1 fails", function () {
+Then("Definition of Done line {int} fails", function (n: number) {
+  if (pbi382.active(this)) return pbi382.fails(this, n);
+  assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const v = line1(mine(this));
   assert.equal(v.status, "failed", `line 1 ${v.status}: ${v.reason}`);
 });
 
 Then("Definition of Done line {int} passes with the reason {string}", function (n: number, reason: string) {
+  if (pbi382.active(this)) return pbi382.passes(this, n, reason);
   if (pbi389.active(this)) return pbi389.passes(this, n, reason);
   assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const v = line1(mine(this));
@@ -215,6 +225,7 @@ Then("Definition of Done line {int} passes with the reason {string}", function (
 });
 
 Then("Definition of Done line {int} fails with a reason that starts {string}", function (n: number, start: string) {
+  if (pbi382.active(this)) return pbi382.failsWith(this, n, start);
   if (pbi389.active(this)) return pbi389.failsWith(this, n, start);
   assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const v = line1(mine(this));
@@ -222,7 +233,9 @@ Then("Definition of Done line {int} fails with a reason that starts {string}", f
   assert.ok(v.reason.startsWith(start), `line 1's reason doesn't start "${start}": ${v.reason}`);
 });
 
-Then("line 1's reason names the check {string} and {string}", function (name: string, url: string) {
+Then("line {int}'s reason names the check {string} and {string}", function (n: number, name: string, url: string) {
+  if (pbi382.active(this)) return pbi382.reasonNamesCheck(this, n, name, url);
+  assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const v = line1(mine(this));
   assert.ok(new RegExp(`(^|[^\\w-])${name.replace(/[-.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w-]|$)`).test(v.reason), `line 1's reason doesn't name the check "${name}": ${v.reason}`);
   assert.ok(v.reason.includes(url), `line 1's reason doesn't give ${url}: ${v.reason}`);
@@ -249,7 +262,9 @@ Then("the cell didn't run line {int}'s command", function (n: number) {
 
 // ---- Then: the stage's findings ----
 
-Then("the stage's findings don't name Definition of Done line 1", function () {
+Then("the stage's findings don't name Definition of Done line {int}", function (n: number) {
+  if (pbi382.active(this)) return pbi382.findingsDontName(this, n);
+  assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const f = result(mine(this)).findings;
   assert.deepEqual(f.filter((x) => /Definition of Done line 1\b/.test(x)), [], `the findings name line 1:\n${f.join("\n")}`);
 });

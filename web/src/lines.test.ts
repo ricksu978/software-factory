@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, claimLines, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, bugFirstLine, claimLines, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
   sentence, standing, summary,
 } from "./lines.ts";
 
@@ -34,6 +34,16 @@ test("claim lines never say final-stage or bug label for an item that is neither
     "Priority 1. Carries the bug label, so it's claimed before the priority-1 items outside the final-stage group that don't.");
   assert.equal(claimLines({ ...key, priorityFrom: { id: "x", externalId: "44" }, priority: 2, own: 5 }),
     "Priority 2, from #44, which depends on it. Its own priority on the board is 5.");
+});
+
+test("PBI 491: a bug item's own label puts it first at every priority, in the group or not", () => {
+  for (const priority of [1, 2, 3, 4, 5]) {
+    assert.equal(claimLines({ ...key, priority, bug: true }),
+      `Priority ${priority}. Carries the bug label, so it's claimed before the priority-${priority} items outside the final-stage group that don't.`);
+    assert.equal(bugFirstLine({ ...key, priority, bug: true }), "first as a bug item");
+  }
+  assert.equal(bugFirstLine({ ...key, priority: 2, finalStage: true, bug: true }), "first as a bug item");
+  assert.equal(bugFirstLine(key), null);
 });
 
 test("a drain counts its cells, or gives its reason alone without a count", () => {

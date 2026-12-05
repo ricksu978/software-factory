@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { loadPolicy, parseCriteria, parseJudgement, PolicyError, readinessSha, type Policy, type ReadinessLogic, type ReadinessTexts } from "./policy.ts";
+import { loadPolicy, parseAnswers, parseCriteria, parseJudgement, PolicyError, readinessSha, type Policy, type ReadinessLogic, type ReadinessTexts } from "./policy.ts";
 
 const repoFiles = (files: Record<string, string>) => async (path: string) => files[path] ?? null;
 // The loader's own directory, so a cell that points FACTORY_POLICY_DIR at its image's copy compares like with like.
@@ -143,6 +143,13 @@ describe("parseJudgement", () => {
     const answer = reply({ index: 1, status: "person", reason: "after merge" });
     assert.equal(parseJudgement(answer, policy("dod", ["Deployed to staging"]))[0].status, "person");
     assert.equal(parseJudgement(answer, policy("dor", ["Has a title"]))[0].status, "failed");
+  });
+
+  test("parseAnswers keeps every answer the reply gave for a line, in order, beside the verdict", () => {
+    const v = parseAnswers(reply({ index: 1, status: "passed", reason: "ok" }, { index: 1, status: "failed", reason: "no title" }), policy("dod", ["Has a title", "Has a size"]));
+    assert.deepEqual(v[0].answers, [{ status: "passed", reason: "ok" }, { status: "failed", reason: "no title" }]);
+    assert.equal(v[0].status, "failed");
+    assert.deepEqual(v[1].answers, []);
   });
 });
 

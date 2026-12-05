@@ -172,9 +172,9 @@ Given(re(`item "([^"]+)" is (Queued and never started|InProgress in Green, with 
   await pool().query("update run set merge_sha = $2 where id = $1", [runId, pr.mergeSha]);
 });
 
-const SO_FAR = ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr", "pr-review"];
+export const SO_FAR = ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr", "pr-review"];
 
-async function run(itemId: string, nextStage: string): Promise<string> {
+export async function run(itemId: string, nextStage: string): Promise<string> {
   const repo = (await pool().query<{ id: string }>("select id from repo where url = $1", [`https://github.com/${REPO}`])).rows[0]?.id ?? null;
   return (await pool().query<{ id: string }>(
     `insert into run (item_id, run_number, next_stage, config_sha, sop_version, scenarios_sha, repo_id) values ($1, 1, $2, 'pinned', 'default@1', 'scen', $3) returning id`,
@@ -182,7 +182,7 @@ async function run(itemId: string, nextStage: string): Promise<string> {
   )).rows[0].id;
 }
 
-async function stages(runId: string, passed: string[], started: string | null = null): Promise<void> {
+export async function stages(runId: string, passed: string[], started: string | null = null): Promise<void> {
   const attempts = new Map<string, number>();
   const add = async (stage: string, status: string) => {
     const attempt = (attempts.get(stage) ?? 0) + 1;
@@ -194,7 +194,7 @@ async function stages(runId: string, passed: string[], started: string | null = 
 }
 
 /** Opens the item's PR on the fake repo host and records it on the run. */
-async function openPr(world: object, name: string, runId: string) {
+export async function openPr(world: object, name: string, runId: string) {
   const host = p89(world).host!;
   const it = itemOf(world, name);
   const branch = `factory/pbi-${it.ext}-r1`;
@@ -205,7 +205,7 @@ async function openPr(world: object, name: string, runId: string) {
   return pr;
 }
 
-async function lease(id: string): Promise<void> {
+export async function lease(id: string): Promise<void> {
   await pool().query("update item set lease_generation = 1, lease_owner = 'scheduler', lease_expires = now() + interval '5 minutes' where id = $1", [id]);
 }
 

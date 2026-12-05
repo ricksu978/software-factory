@@ -15,7 +15,8 @@
 //   a running check's conclusion "pending", and isn't counted as a read. `pendingChecks` names the checks still running.
 //
 // What the Thens read:
-// - The factory "re-ran the check on a commit n times" when n accepted "/rerun-checks" calls on the commit name it.
+// - The factory "re-ran the check on a commit n times" when n accepted "/rerun-checks" calls on the commit name it. In
+//   a poller scenario with no cell (PBI 394), it's when the poller's fake repo host recorded n re-runs naming it.
 // - An attempt's message is the message of the /stage report that ended it, as PBI 292 reads it. A message says
 //   something of a check when one of its sentences (or lines) names the check as a word of its own and says it:
 //   - "was re-run on <commit>": the sentence says "re-run" or "re-ran" and holds the commit's first 7 characters;
@@ -28,6 +29,7 @@ import { BeforeStep, Given, Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { CiCheck } from "../../src/adapters/types.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { ctx as pollCtx, polled } from "./pbi-12.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import {
   brief, checksAt, ctx as ci292, ended, install as install292, keyOf, namesWord, saysFailedOn, settled, shaOf, tddPrompt,
@@ -193,6 +195,14 @@ Given("GitHub refuses to re-run the check {string} on {string}", function (check
 // ---- Thens ----
 
 function reruns(world: object, label: string, check: string): number {
+  // PBI 394: in a poller scenario (PBI 12's harness, no cell), a re-run is one the fake repo host recorded on the commit.
+  const w = world as { pbi18?: CellCtx };
+  const poller = pollCtx(world);
+  if (!w.pbi18 && poller.host) {
+    polled(poller);
+    const sha = shaOf(world, label);
+    return poller.host.reruns.filter((r) => r.key.endsWith(`@${sha}`) && r.checks.includes(check)).length;
+  }
   const run = cell(world);
   settled(run);
   const sha = shaOf(world, label);

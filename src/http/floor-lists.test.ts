@@ -46,6 +46,17 @@ describe("twoLists", () => {
     assert.equal(productionMore, 1);
   });
 
+  test("PBI 491: marks only the rows from the claim's own list as claimable", () => {
+    // With the brake on, the claim takes only answered items, so the queued bug item B comes after them and isn't claimable.
+    const { productionLine } = twoLists({
+      waiting: [],
+      inProgress: [line("60", "InProgress")],
+      claimable: [line("N", "NeedsInput")],
+      queue: [line("B"), line("N", "NeedsInput"), line("46", "Queued", ["12"])],
+    });
+    assert.deepEqual(productionLine.map((r) => [r.id, r.claimable === true]), [["60", false], ["N", true], ["B", false], ["46", false]]);
+  });
+
   test("never lists an item twice, or in both lists", () => {
     const { waitingOnYou, productionLine } = twoLists({
       waiting: [waiting("41", "2026-11-27T09:00:00Z"), waiting("41", "2026-11-27T08:00:00Z")],

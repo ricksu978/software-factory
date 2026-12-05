@@ -1017,6 +1017,8 @@ describe("runCell", () => {
     assert.equal(await h.run(), "failed");
     assert.equal(h.transitions().at(-1)!.event, "retries_exhausted");
     assert.equal(readFileSync(log, "utf8").split("\n").filter((l) => l === base).length, 1);
+    // PBI 382: the transition carries what Green failed on, which the board's Failed comment quotes.
+    assert.match(h.transitions().at(-1)!.question!.body, /^Green failed after \d+ attempts:\n- Definition of Done line 1 failed/);
   });
 
   test("a line the base shares alongside a line that fails only on the item's branch is retried, not blamed on the base", async () => {

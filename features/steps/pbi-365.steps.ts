@@ -58,7 +58,7 @@ const REPO = "acme/app";
 const ORDERS = "features/pbi-482-orders.feature";
 const REFUSED = "Then the order is refused";
 const HELD = "Then the order is held for review";
-const CODE = "export const holdEmptyOrders = true;\n";
+export const CODE = "export const holdEmptyOrders = true;\n";
 const OWNER = "pia";
 const SECRET = "pbi-365-cell-secret";
 const STAGES = ["red", "green", "self-review", "open-pr", "address"];
@@ -91,7 +91,15 @@ type Ctx = {
   context?: Record<string, any> | { notResumed: string };
   ran: boolean;
   notRun: string | null;
+  /** What a scenario adds to the branch in the checkout, in order, after the stage's push and before it asks (PBI 412). */
+  beforeAsk: ((dir: string) => void)[];
+  /** A repo host's commitFiles in place of these steps' own, which it may call as `plain` (PBI 412). */
+  commitFiles?: (p: CommitFiles, plain: (p: CommitFiles) => Promise<string>) => Promise<string>;
+  /** A failure the scenario arranged, by its message, which a decision sent may meet without failing the step (PBI 412). */
+  failing?: string;
 };
+
+type CommitFiles = { repo: string; branch: string; message: string; files: { path: string; text: string }[] };
 
 export const isPbi365 = (world: object): boolean => (world as { pbi365?: Ctx }).pbi365 !== undefined;
 
@@ -105,18 +113,27 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 const pool = () => need().pool;
 
 Before({ tags: "@pbi-365", ...long }, async function () {
+  await begin(this);
+});
+
+/** Sets up a scenario on these steps: the shared database emptied, the fake board, and "pia" the Product Owner. */
+export async function begin(world: object): Promise<void> {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
-  (this as { pbi365?: Ctx }).pbi365 = {
+  (world as { pbi365?: Ctx }).pbi365 = {
     stage: "green", greenPushed: null, built: false, signOff: "", askedHead: "", files: [], itemId: "", sourceId: "", runId: "",
-    board: fakeBacklog(), comments: [], signedIn: null, page: null, sent: null, missing: null, ran: false, notRun: null,
+    board: fakeBacklog(), comments: [], signedIn: null, page: null, sent: null, missing: null, ran: false, notRun: null, beforeAsk: [],
   };
-  await person(this, OWNER, "viewer", true);
-});
+  await person(world, OWNER, "viewer", true);
+}
 
 After({ tags: "@pbi-365", ...long }, async function () {
-  const x = (this as { pbi365?: Ctx }).pbi365;
+  await end(this);
+});
+
+export async function end(world: object): Promise<void> {
+  const x = (world as { pbi365?: Ctx }).pbi365;
   if (!x) return;
   await x.api?.close();
   for (const s of [x.cellApi?.server]) {
@@ -124,9 +141,9 @@ After({ tags: "@pbi-365", ...long }, async function () {
     s.closeAllConnections();
     await new Promise<void>((resolve) => s.close(() => resolve()));
   }
-  const c = (this as { pbi18?: CellCtx }).pbi18;
+  const c = (world as { pbi18?: CellCtx }).pbi18;
   if (c?.root) rmSync(c.root, { recursive: true, force: true });
-});
+}
 
 // ---- people ----
 
@@ -168,7 +185,7 @@ Given("the green stage asked to change both files", function () {
 });
 
 /** The lock commit's text of `path` with its first Then line changed, as the stage proposed it. */
-function proposed(path: string): string {
+export function proposed(path: string): string {
   const after = path.includes("refunds") ? "Then the refund needs the order's number" : HELD;
   return featureText(path).replace(/^( {4})Then .*$/m, `$1${after}`);
 }
@@ -176,21 +193,25 @@ function proposed(path: string): string {
 /** The repo host's commitFiles, onto the scenario's origin: one commit on top of the branch's head, pushed. */
 function repoHost(world: object) {
   const c = cell(world);
+  const plain = async (p: CommitFiles): Promise<string> => {
+    assert.equal(p.repo.toLowerCase(), REPO, `commitFiles was asked to commit to ${p.repo}`);
+    const dir = mkdtempSync(join(c.root, "control-"));
+    git(c.root, "clone", "-q", "-b", p.branch, c.origin, dir);
+    git(dir, "config", "user.email", "factory@example.com");
+    git(dir, "config", "user.name", "factory");
+    for (const f of p.files) {
+      mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+      writeFileSync(join(dir, f.path), f.text);
+    }
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "--allow-empty", "-m", p.message);
+    git(dir, "push", "-q", "origin", `HEAD:refs/heads/${p.branch}`);
+    return git(dir, "rev-parse", "HEAD");
+  };
   return {
-    async commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string> {
-      assert.equal(p.repo.toLowerCase(), REPO, `commitFiles was asked to commit to ${p.repo}`);
-      const dir = mkdtempSync(join(c.root, "control-"));
-      git(c.root, "clone", "-q", "-b", p.branch, c.origin, dir);
-      git(dir, "config", "user.email", "factory@example.com");
-      git(dir, "config", "user.name", "factory");
-      for (const f of p.files) {
-        mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-        writeFileSync(join(dir, f.path), f.text);
-      }
-      git(dir, "add", "-A");
-      git(dir, "commit", "-q", "--allow-empty", "-m", p.message);
-      git(dir, "push", "-q", "origin", `HEAD:refs/heads/${p.branch}`);
-      return git(dir, "rev-parse", "HEAD");
+    async commitFiles(p: CommitFiles): Promise<string> {
+      const over = mine(world).commitFiles;
+      return over ? over(p, plain) : plain(p);
     },
     async readFile(_repo: string, ref: string, path: string) {
       return at(c.dir, ref, path) ?? (() => {
@@ -215,7 +236,7 @@ function cell(world: object): CellCtx {
  * Builds item 482 as it waits in FeatureChangeRequest, once, after the scenario's Givens have said which stage asked,
  * which files were locked and what the stage pushed.
  */
-async function built(world: object): Promise<Ctx> {
+export async function built(world: object): Promise<Ctx> {
   const x = mine(world);
   if (x.built) return x;
   x.built = true;
@@ -228,6 +249,8 @@ async function built(world: object): Promise<Ctx> {
     commit(c.dir, "green: hold empty orders");
     git(c.dir, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
   }
+  for (const add of x.beforeAsk) add(c.dir);
+  if (x.beforeAsk.length) git(c.dir, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
   x.askedHead = pushedHead(c);
   x.files = c.lockedFiles.map((path) => ({
     path, reason: path.includes("refunds") ? "A refund needs the order's number" : "An empty order is held, not refused",
@@ -259,7 +282,7 @@ async function state(x: Ctx): Promise<string> {
   return (await pool().query<{ state: string }>("select state from item where id = $1", [x.itemId])).rows[0].state;
 }
 
-async function lock(x: Ctx): Promise<string | null> {
+export async function lock(x: Ctx): Promise<string | null> {
   return (await pool().query<{ sha: string | null }>("select features_lock_sha as sha from run where id = $1", [x.runId])).rows[0].sha;
 }
 
@@ -271,11 +294,16 @@ async function comment(world: object, login: string, body: string, again = false
   assert.ok(e, "no comment was made");
   if (!again) x.comments.push(e);
   x.context = undefined;
-  await applyComment(
-    { pool: pool(), adapter: x.board.adapter, sourceId: x.sourceId, repoHost: repoHost(world) } as Parameters<typeof applyComment>[0],
-    { externalId: "482", repo: REPO, login: e.login, body: e.body, commentId: e.commentId },
-    new Date(),
-  );
+  try {
+    await applyComment(
+      { pool: pool(), adapter: x.board.adapter, sourceId: x.sourceId, repoHost: repoHost(world) } as Parameters<typeof applyComment>[0],
+      { externalId: "482", repo: REPO, login: e.login, body: e.body, commentId: e.commentId },
+      new Date(),
+    );
+  } catch (err) {
+    // A failure the scenario arranged rolls the decision back, as the worker's outbox row would see it, and is no fault of the step.
+    if (!(x.failing && String((err as Error)?.message ?? err).includes(x.failing))) throw err;
+  }
 }
 
 When("{string} comments {string} on item {int}", long, async function (login: string, body: string, _item: number) {
@@ -323,7 +351,7 @@ async function decisions(x: Ctx): Promise<{ kind: string; actor_id: string; abou
      where item_id = $1 and kind = 'decision' order by at`, [x.itemId])).rows;
 }
 
-async function recorded(world: object, kind: "approve" | "changes", login: string) {
+export async function recorded(world: object, kind: "approve" | "changes", login: string) {
   const x = await built(world);
   const id = await userId(login);
   assert.ok(id, `"${login}" has no account`);
@@ -343,7 +371,7 @@ Then("the feature change request on item {int} is recorded as turned down by {st
 
 // ---- the branch and the lock ----
 
-function head(world: object): string {
+export function head(world: object): string {
   return pushedHead(cell(world));
 }
 
@@ -783,6 +811,20 @@ async function press(world: object, login: string, label: string, note: string |
   assert.ok(send, `the form with the "${label}" button, labelled ${f.label ?? "nothing"}, isn't one these steps send`);
   const call = await callAs(world, login);
   await send(call, await readItem(call, x.itemId), label, note ?? "");
+}
+
+/**
+ * Presses the button in the Feature change request's form on the page `login` has open whose label is `label`, or starts
+ * with it, as "Approve" names "Approve the change" (PBI 412).
+ */
+export async function pressInRequest(world: object, login: string, label: string): Promise<void> {
+  await openPage(world, login);
+  const f = forms(page(world)).find((y) => y.label === "Feature change");
+  assert.ok(f, "the item page has no Feature change form");
+  const b = f.buttons.find((y) => y.label === label || y.label.startsWith(`${label} `));
+  assert.ok(b, `the Feature change form has no "${label}" button; its buttons: ${f.buttons.map((y) => y.label).join(", ") || "none"}`);
+  mine(world).signedIn = login;
+  await press(world, login, b.label, null);
 }
 
 /**

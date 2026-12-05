@@ -999,7 +999,13 @@ stateDiagram-v2
 
     at address,
 
+    at the green, self-review or open-pr that address runs again,
+
     or at the PR review that follows address.
+
+    An item at red,
+    green,
+    self-review or open-pr before its PR first opened isn't final-stage.
 
     Every final-stage item is in one group,
 
@@ -1027,19 +1033,19 @@ stateDiagram-v2
 
     read on each poll beside the priority,
 
-    comes before the rest within its priority in the final-stage group,
+    comes before the rest within its priority,
 
-    and before the rest at priority 1 outside it,
+    in the final-stage group and outside it,
 
-    ahead of answered items;
-
-    at priorities 2 to 5 outside the group the label doesn't change the order.
+    ahead of answered items.
 
     Only the item's own label counts:
 
     an item that takes its priority or group from a bug item doesn't take its label,
 
     and Floor and Run detail mark only the item that carries it (PBI 378).
+
+    Floor's "Production Line" marks each waiting bug item as coming first as a bug item (PBI 491).
 
     An item that a final-stage item depends on,
 
@@ -2114,6 +2120,22 @@ stateDiagram-v2
 
       A check that can't be told apart from its old run, or one the host refused to re-run, is taken as it reads.
 
+      GitHub may accept a re-run and never start it,
+
+      so the wait has a deadline of 30 minutes from when the re-run was asked for, by the cell or the watcher.
+
+      Once it has passed,
+
+      a re-run check GitHub still shows at its old failed run counts as failed,
+
+      and the next poll sends the item back to address with that run's failure detail as its findings,
+
+      logging the item, the commit and each check that never showed a re-run.
+
+      A re-run GitHub shows running is still waited for,
+
+      and one that finished green before the deadline leaves the item in review (PBI 394).
+
       With webhooks on,
 
       GitHub's delivery that a check suite completed does the same without waiting for the next poll.
@@ -2539,6 +2561,10 @@ Feature: Export invoices to CSV
     and moves the lock to that commit,
 
     so every later gate compares the feature files against the new lock.
+
+    When the branch's head already holds every proposed file as proposed, no commit is added and the lock moves to the head,
+
+    so a decision handled again after its transaction rolled back leaves the one approval commit it made the first time (PBI 412).
 
     <code>/changes</code> keeps the lock where it was,
 
@@ -3273,6 +3299,32 @@ Feature: Export invoices to CSV
     it marks for the person who merges.
 
     That line goes to the PR checklist unticked and never fails the item.
+
+    A judged line the judge fails,
+
+    or answers more than once with a fail among the answers,
+
+    is asked about once more,
+
+    alone,
+
+    with the judge's earlier answers quoted.
+
+    The second answer decides it.
+
+    A line still failed then fails the stage,
+
+    and the finding quotes both answers and says the line was judged,
+
+    not run.
+
+    A line with a command or a CI check fails on that alone,
+
+    and the judge isn't asked about it.
+
+    When Green runs out of attempts,
+
+    the item's Failed comment on the board quotes what it failed on.
 
     A person ticks the checklist at merge.
 

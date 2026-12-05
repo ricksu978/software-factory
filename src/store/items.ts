@@ -122,10 +122,18 @@ const LATEST_DECISION = `(select q.decision from question q where q.item_id = i.
 const MAIN_BREAK_BUG = `exists (select from main_break b where b.bug_item_id = i.id and b.cleared_at is null)`;
 // PBI 320: an item is final-stage on its own while its open run's PR is open and it's in the review loop: InReview,
 // or Queued or InProgress with next_stage at address. A passed address leaves next_stage there (stageAfter), so the
-// pr-review the same claim runs after it counts too.
+// pr-review the same claim runs after it counts too. PBI 494: a CI failure on address's commit sends the run back to
+// Green, and the same claim runs green, self-review and open-pr before the PR review. An item at the green, self-review
+// or open-pr that address runs again is final-stage too, Queued because its claim ended at a boundary or InProgress,
+// with its PR still open. The run having an address attempt is what tells it apart from a first claim's: open-pr
+// records pr_number before it passes, and open-pr's or the first pr-review's findings send that claim back to green
+// with the PR open, but nobody has reviewed it yet. The attempt needn't have passed: address ends it failed when CI
+// fails on a commit it didn't change. Before its PR first opened the run has no pr_number, so an item isn't either.
 const OWN_FINAL_STAGE = `exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null
          and (i.state = 'InReview'
-           or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')))`;
+           or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')
+           or (i.state in ('Queued', 'InProgress') and r.next_stage in ('green', 'self-review', 'open-pr')
+             and exists (select from stage_run s where s.run_id = r.id and s.stage_id = 'address'))))`;
 // The states in which an item's dependencies stand. A Done, Accepted, Failed, Abandoned or Split item lends no one its
 // group or priority, and a dependency isn't followed through it.
 const LIVE = `i.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview')`;
@@ -200,11 +208,11 @@ export async function claimKeys(c: pg.Pool | pg.PoolClient, ids?: string[]): Pro
   }]));
 }
 
-// PBI 378: an item that carries the "bug" label itself comes first within its priority in the final-stage group, and
-// outside the group only at claim priority 1. At priorities 2 to 5 outside the group the label doesn't order the claim.
-const BUG_FIRST = `((k.fs or k.p = 1) and k.bug)`;
+// PBI 378, PBI 491: an item that carries the "bug" label itself comes first within its claim priority, at every
+// priority from 1 to 5, in the final-stage group and outside it alike. It never comes from another item.
+const BUG_FIRST = `k.bug`;
 // PBI 320: the final-stage group comes after Start now and before everything else, then the claim priority, 1 first.
-// Within one priority, the bug items where BUG_FIRST puts them first (PBI 378), then today's order holds: answered
+// Within one priority, the bug items first (PBI 378, PBI 491), then today's order holds: answered
 // items, the older priority column, then the queue rank.
 const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, k.fs desc, k.p asc, ${BUG_FIRST} desc, i.state = 'Queued', i.priority desc, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
 
@@ -440,8 +448,8 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
 /**
  * Claims the next item for `owner` and leases it until now + LEASE_EXPIRY_MS. The bug item of a standing break on main
  * comes first (PBI 255), then an item marked Start now, then the final-stage group, then by claim priority, 1 first
- * (PBI 320, see CLAIM_KEYS), then, in the final-stage group or at claim priority 1, an item carrying the "bug" label
- * itself (PBI 378), then answered SignOff and NeedsInput items before Queued ones, then highest priority
+ * (PBI 320, see CLAIM_KEYS), then, within each claim priority, an item carrying the "bug" label itself (PBI 378,
+ * PBI 491), then answered SignOff and NeedsInput items before Queued ones, then highest priority
  * column, then lowest queue rank: the latest Move up or Move down's, or else the backlog rank (PBI 265). Held items and
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.

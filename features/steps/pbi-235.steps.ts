@@ -23,7 +23,8 @@
 //   { kind: "ci_failed", sha, checks: [{ name, url, failingTests }] }
 // and holds `findings`, the findings address gets, as a list of strings. The findings "say CI failed on" a commit when
 // one finding says "CI failed" and names the commit. They name a check when one finding names the check as a word of
-// its own and its URL, and a test when they hold its name.
+// its own and its URL, and a test when they hold its name. The words "CI failed" that open a CI finding don't name a
+// check, so a check called "ci" isn't named by a finding about another check (PBI 394).
 import { Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -337,7 +338,7 @@ Then("the item's findings name the tests {string} and {string}", long, async fun
 
 Then("the item's findings don't name the check {string}", long, async function (check: string) {
   const f = await findings(this);
-  assert.ok(!f.some((x) => namesWord(x, check)), `a finding names the check "${check}": ${JSON.stringify(f)}`);
+  assert.ok(!f.some((x) => namesWord(x.replace(/\bCI failed\b/g, ""), check)), `a finding names the check "${check}": ${JSON.stringify(f)}`);
   assert.ok(!f.some((x) => x.includes(PASSED_URL) || x.includes("actions/runs/7300")), `a finding names a passed check's URL: ${JSON.stringify(f)}`);
 });
 

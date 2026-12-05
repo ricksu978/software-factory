@@ -175,6 +175,28 @@ describe("workOutbox", dbTest, () => {
     assert.equal((await db.pool.query("select count(*)::int as n from outbox_effect")).rows[0].n, 0);
   });
 
+  test("PBI 362: a board call whose record fails is logged as a failed record, and its row, its calls all done, is removed", async () => {
+    const id = await item("1", "InProgress");
+    await db.pool.query(`create or replace function refuse_set_status_record() returns trigger language plpgsql as $$
+      begin if new.effect = 'setStatus' then raise exception 'refused'; end if; return new; end $$`);
+    await db.pool.query("create trigger refuse_set_status_record before insert on outbox_effect for each row execute function refuse_set_status_record()");
+    try {
+      const logged = mock.method(console, "error", () => {});
+      await withTx(db.pool, (c) => transitionItem(c, id, "scenarios_written", system));
+      const [{ seq }] = (await db.pool.query<{ seq: string }>("select seq::text from outbox where item_id = $1", [id])).rows;
+      const setStatus = mock.method(board.adapter, "setStatus");
+      await workOutbox(deps());
+      assert.equal(await statuses("1"), "Sign-off");
+      assert.equal(setStatus.mock.callCount(), 1);
+      assert.deepEqual(await outbox(), []);
+      const lines = logged.mock.calls.map((c) => c.arguments.map(String).join(" "));
+      assert.ok(lines.some((l) => l.includes(`recording setStatus failed for item ${id}, row ${seq},`)), lines.join("\n"));
+      assert.ok(!lines.some((l) => /setStatus/.test(l) && !/record/.test(l)), lines.join("\n"));
+    } finally {
+      await db.pool.query("drop trigger refuse_set_status_record on outbox_effect; drop function refuse_set_status_record()");
+    }
+  });
+
   test("a decision's announcement quotes its text, and handling its row twice posts it once", async () => {
     const id = await item("1", "NeedsInput");
     const user = (await db.pool.query<{ id: string }>(

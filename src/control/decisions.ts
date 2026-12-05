@@ -153,7 +153,9 @@ export function turnedDownFinding(note: string): string {
  * run's last attempt, which `/context` hands the stage's next attempt as its retry. Either way the item goes back to
  * Queued at the stage that asked, and the decision is logged with `about: "feature_change"` and announced from its
  * outbox row. The item's row stays locked while the commit is made, so the same decision handled twice commits once:
- * the second finds the item Queued and is ignored. A decision posted before the request was asked is ignored too.
+ * the second finds the item Queued and is ignored. The commit outlives a transaction that then rolls back, so a decision
+ * handled again after one finds the files already on the branch's head, and commitFiles adds no second commit but
+ * answers the head (PBI 412). A decision posted before the request was asked is ignored too.
  */
 export async function decideFeatureChange(
   deps: { pool: pg.Pool; repoHost?: Pick<RepoHost, "commitFiles"> },

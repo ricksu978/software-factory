@@ -656,6 +656,9 @@ const routes: Record<string, Route> = {
     } else if (event === "retries_exhausted") {
       const attempts = await c.query("select stage_id, attempt, status from stage_run where run_id = $1 order by started_at, attempt", [run.run_id]);
       detail = { attempts: attempts.rows };
+      // PBI 382: what the stage failed on, when the cell names it, goes in the event for the board's Failed comment.
+      // The item waits on an operator, not an answer, so no question row is written.
+      if (body.question !== undefined) detail.question = question(body.question, "needs_input");
     } else if (event === "feature_change_requested") {
       // PBI 364: the request goes on the run, and the move's payload carries it for the PBI comment.
       await requestFeatureChange(c, run.run_id, await featureChange(deps, run, body.featureChange));
