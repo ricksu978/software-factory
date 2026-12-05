@@ -134,14 +134,17 @@ const OWN_FINAL_STAGE = `exists (select from run r where r.item_id = i.id and r.
            or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')
            or (i.state in ('Queued', 'InProgress') and r.next_stage in ('green', 'self-review', 'open-pr')
              and exists (select from stage_run s where s.run_id = r.id and s.stage_id = 'address'))))`;
-// The states in which an item's dependencies stand. A Done, Accepted, Failed, Abandoned or Split item lends no one its
-// group or priority, and a dependency isn't followed through it.
+// The factory's live states, among which Move up and Move down find an item's neighbours.
 const LIVE = `i.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview')`;
+// The states in which an item's dependencies stand: the live ones and, since PBI 407, FeatureChangeRequest, which waits
+// on the Product Owner as SignOff does. A Done, Accepted, Failed, Abandoned or Split item lends no one its group or
+// priority, and a dependency isn't followed through it.
+const LENDS = `(${LIVE} or i.state = 'FeatureChangeRequest')`;
 /**
  * PBI 320: every item's claim key, as the CTE `claim_key`: its group and priority, and the item it inherits each from.
  * An item's own priority is the board's, 3 until a poll reads it. A dependency is the board's open one, which the
  * poller copies into `blocked_by` by external id. An item is in the final-stage group when it's final-stage itself, or
- * when a final-stage item depends on it, directly or through other live items. Its priority is the highest of its own
+ * when a final-stage item depends on it, directly or through other items whose dependencies stand. Its priority is the highest of its own
  * and those of the items in its group that depend on it: in the final-stage group the final-stage dependents, outside
  * it every dependent. `fs_from` names the dependent the group comes from, and `p_from` the one the priority comes from,
  * only when it's higher than the item's own; the higher priority wins, then the lower board rank, then the id.
@@ -149,7 +152,7 @@ const LIVE = `i.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignO
  */
 export const CLAIM_KEYS = `with recursive
   own as (
-    select i.id, i.source_id, i.external_id, i.blocked_by, i.backlog_rank, ${LIVE} as live,
+    select i.id, i.source_id, i.external_id, i.blocked_by, i.backlog_rank, ${LENDS} as live,
       coalesce(i.board_priority, 3)::int as p, ${OWN_FINAL_STAGE} as fs, i.bug_label as bug
     from item i
   ),
