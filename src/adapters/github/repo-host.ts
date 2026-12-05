@@ -551,6 +551,10 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       const tree = (await gh.request("POST /repos/{owner}/{repo}/git/trees", {
         ...r, base_tree: baseTree, tree: files.map((f) => ({ path: f.path, mode: "100644", type: "blob", content: f.text })),
       })).data.sha as string;
+      // PBI 412: a tree is named by its content, so the head's own tree means every file already reads the same there.
+      // No commit is made and the head is the commit the files are at, as when a decision is handled again after its
+      // transaction rolled back.
+      if (tree === baseTree) return head;
       const sha = (await gh.request("POST /repos/{owner}/{repo}/git/commits", { ...r, message, tree, parents: [head] })).data.sha as string;
       await gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", { ...r, ref: `heads/${branch}`, sha, force: false });
       return sha;
