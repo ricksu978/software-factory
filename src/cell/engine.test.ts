@@ -1643,6 +1643,17 @@ describe("runCell", () => {
     assert.equal(fixing[1], reads[0]);
   });
 
+  test("the question asked when Green leaves a commit unchanged says a check on it couldn't be re-run, and why (PBI 420)", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const h = harness();
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    h.deps.api.rerunFailedChecks = async () => { throw new Error("GitHub answered 403 to POST /x with no message"); };
+    assert.equal(await h.run(), "waiting");
+    const q = h.transitions().at(-1).question.body;
+    assert.match(q, /The check "ci" failed on \w{7}, and the factory couldn't re-run it \(GitHub answered 403 to POST \/x with no message\)/);
+  });
+
   // PBI 315: a head CI failed on in an earlier claim of the run counts as failed in this one too.
   test("a claim that starts on a head an earlier claim saw CI fail on goes back to Green without reading CI on it or charging open-pr", async () => {
     const reads: string[] = [];

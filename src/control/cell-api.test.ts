@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { claimNext, expireLeases, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
@@ -973,6 +974,24 @@ describe("cell API", dbTest, () => {
     const again = await send(cell.runId, cell.token, "POST", "/rerun-checks", { sha: "abc1234", checks: ["e2e"] });
     assert.equal(again.status, 400);
     assert.match(JSON.stringify(again.body), /already re-run once/);
+  });
+
+  test("rerun-checks: logs one line for each check the repo host refused, with the run, the commit and the reason (PBI 420)", async (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, "error", (...a: unknown[]) => { lines.push(a.join(" ")); });
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["0a0a0a0", "abc1234", "def5678"]);
+    host.branches.set(`${repo}@main`, ["0a0a0a0"]);
+    const mock = t.mock.method(host as Required<typeof host>, "rerunChecksOnSha",
+      async () => ({ rerun: ["ci"], refused: [{ check: "e2e", reason: "GitHub answered 403 to POST /x with no message" }] }));
+    await send(cell.runId, cell.token, "POST", "/rerun-checks", { sha: "abc1234", checks: ["ci", "e2e"] });
+    mock.mock.mockImplementation(async () => { throw new RerunRefused([{ check: "ci", reason: "r1" }, { check: "e2e", reason: "r2" }]); });
+    assert.equal((await send(cell.runId, cell.token, "POST", "/rerun-checks", { sha: "def5678", checks: ["ci", "e2e"] })).status, 400);
+    assert.deepEqual(lines, [
+      `cell API: the repo host refused to re-run the check "e2e" on abc1234 for run ${cell.runId}: GitHub answered 403 to POST /x with no message`,
+      `cell API: the repo host refused to re-run the check "ci" on def5678 for run ${cell.runId}: r1`,
+      `cell API: the repo host refused to re-run the check "e2e" on def5678 for run ${cell.runId}: r2`,
+    ]);
   });
 
   test("ci-checks: the checks CI named on the run's own commit, and null for a sha off its branch, on main, or with none (PBI 229)", async () => {

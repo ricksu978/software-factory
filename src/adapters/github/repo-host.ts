@@ -3,7 +3,7 @@
 import { TimedOctokit } from "./timed.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -389,12 +389,19 @@ const RERUN_FAILED_JOBS = "POST /repos/{owner}/{repo}/actions/runs/{run_id}/reru
 
 /**
  * PBI 420: why GitHub refused `request`, one of the re-run's requests by its route, such as
- * "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs", from the error Octokit threw.
- * Stub: for now this is the first line of the error's message, as before PBI 420.
+ * "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs", from the error Octokit threw. It is never empty:
+ * an HTTP error names its status and the request, and gives the first line of GitHub's message that has text in it, or
+ * says there was no message. GitHub's own message is read from the response, since Octokit appends the documentation
+ * URL to an empty one. An error with no status, such as a dropped connection, gives its own first line with text.
  */
 export function refusedReason(e: unknown, request: string): string {
-  void request;
-  return (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
+  const err = (e ?? {}) as { status?: unknown; message?: unknown; response?: { data?: { message?: unknown } } };
+  const status = typeof err.status === "number" ? err.status : null;
+  const said = err.response?.data?.message;
+  const message = typeof said === "string" ? said : e instanceof Error ? e.message : String(e ?? "");
+  const line = message.split("\n").map((l) => l.trim()).find((l) => l !== "");
+  if (status === null) return line ?? `${request} failed with no message`;
+  return line ? `GitHub answered ${status} to ${request}: ${line}` : `GitHub answered ${status} to ${request} with no message`;
 }
 
 /**
@@ -441,8 +448,9 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   }
   // A name two check runs share counts as re-run when either was.
   for (const x of rerun) refused.delete(x);
-  if (!rerun.size) throw new Error([...refused].map(([check, reason]) => `${check}: ${reason}`).join("; ") || `nothing to re-run on ${sha}`);
-  return { rerun: [...rerun], refused: [...refused].map(([check, reason]) => ({ check, reason })) };
+  const answer = { rerun: [...rerun], refused: [...refused].map(([check, reason]) => ({ check, reason })) };
+  if (!rerun.size) throw answer.refused.length ? new RerunRefused(answer.refused) : new Error(`nothing to re-run on ${sha}`);
+  return answer;
 }
 
 const THREADS = `query($owner: String!, $repo: String!, $number: Int!) {

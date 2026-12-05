@@ -1795,7 +1795,23 @@ stateDiagram-v2
 
       the failure is charged as it stands,
 
-      and the message says the check couldn't be re-run (PBI 233).
+      and the message says the check couldn't be re-run (PBI 233),
+
+      and why.
+
+      The reason always names the HTTP status GitHub answered.
+
+      When GitHub's message is empty or only blank lines,
+
+      it names the request GitHub refused too,
+
+      such as <code>GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs with no message</code>.
+
+      Otherwise it holds the first line of the message that has text in it.
+
+      The cell API logs one line for each check the repo host refused,
+
+      with the run, the commit, the check and the reason (PBI 420).
 
       When it re-runs some of the checks and refuses others,
 
@@ -1903,6 +1919,10 @@ stateDiagram-v2
       each commit CI failed on,
 
       and how many times Green tried.
+
+      It also carries what the stage noted about re-running that commit's checks,
+
+      such as a check that couldn't be re-run and why (PBI 420).
 
       Before it goes back to Green,
 

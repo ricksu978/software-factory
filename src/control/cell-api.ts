@@ -5,7 +5,7 @@ import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
-import { botKey, loginKey, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
+import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
@@ -515,12 +515,18 @@ const routes: Record<string, Route> = {
       [run.run_id, sha, checks, now],
     );
     if (recorded.rowCount === 0) throw new BadRequest(`the checks on ${sha} were already re-run once`);
+    // PBI 420: one log line per check the host refused, so an operator sees why without the cell's note.
+    const logRefused = (list: { check: string; reason: string }[]) => {
+      for (const r of list) console.error(`cell API: the repo host refused to re-run the check "${r.check}" on ${sha} for run ${run.run_id}: ${r.reason}`);
+    };
     const { rerun, refused } = await deps.repoHost.rerunChecksOnSha(repo, sha, checks).catch((e: unknown) => {
       // The host re-ran nothing. A 400 rolls the record back and hands the cell the host's reason for its note.
       // A GitHub 5xx keeps its 503.
       if (githubFailed(e)) throw e;
+      if (e instanceof RerunRefused) logRefused(e.refused);
       throw new BadRequest(`the repo host re-ran none of the checks: ${e instanceof Error ? e.message : String(e)}`);
     });
+    logRefused(refused);
     if (refused.length) await c.query("update ci_rerun set checks = $3 where run_id = $1 and sha = $2", [run.run_id, sha, rerun]);
     return { ok: true, rerun, refused };
   },
