@@ -31,6 +31,8 @@
 // exports.
 import { Before, Given, Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { sh, type Shell } from "../../src/cell/engine.ts";
 import type { CiCheck } from "../../src/cell/engine.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
@@ -53,6 +55,10 @@ type Ctx = {
   /** True once the check is at the item's PR's commit, as at "c0ffee1", rather than at Green before any PR. */
   atPr: boolean;
   ran: boolean;
+  /** True when the scenario says every scenario of the item passes: each Green report is checked to say so. */
+  allPass: boolean;
+  /** How many Green reports were checked to have every scenario of the item passed. */
+  greenReports: number;
 };
 
 const COMMANDS: Record<number, string> = { 1: "npm test", 2: "npm run lint" };
@@ -71,7 +77,7 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-382" }, function () {
-  (this as { pbi382?: Ctx }).pbi382 = { codes: {}, first: [], second: [], alone: new Map(), both: null, asks: [], atPr: false, ran: false };
+  (this as { pbi382?: Ctx }).pbi382 = { codes: {}, first: [], second: [], alone: new Map(), both: null, asks: [], atPr: false, ran: false, allPass: false, greenReports: 0 };
 });
 
 /** The lines an agent call asks the judge about, or null when it isn't an ask to the judge. */
@@ -118,7 +124,14 @@ function install(world: object): void {
   }
   c.agent = async (a, base) => {
     const lines = judgedLines(a);
-    if (!lines) return base(a);
+    if (!lines) {
+      const out = await base(a);
+      if (m.allPass && c.stage === "green" && a.agent !== "factory-self-reviewer") {
+        allPassed(c);
+        m.greenReports++;
+      }
+      return out;
+    }
     const k = m.asks.length;
     m.asks.push({ prompt: String(a.prompt), lines, stored: policyCalls(c).length });
     c.agentCalls.push({ stage: c.stage, prompt: a.prompt, agent: a.agent, mode: a.mode, webTools: a.webTools });
@@ -133,6 +146,7 @@ async function runIt(world: object): Promise<void> {
   m.ran = true;
   install(world);
   await runTheCell(world);
+  if (m.allPass) assert.ok(m.greenReports > 0, "Green wrote no report to check every scenario of the item passed");
 }
 
 // ---- what reads the run ----
@@ -302,9 +316,24 @@ Given("on every ask about lines {int} and {int} the judge answers line {int} {st
 });
 
 Given("every scenario of the item passes", function () {
-  // PBI 18's scripted Green writes a report with every scenario of the item passed.
-  mine(this);
+  // PBI 18's scripted Green writes the report Green's gate reads. Each time it does, the agent call this file wraps
+  // checks that report has every scenario of the item passed (allPassed), and the run checks there was such a report.
+  const m = mine(this);
+  const c = cell(this);
+  assert.ok(c.scenarios.length > 0, "the item has no scenarios");
+  assert.ok(!c.greenAtRed, "the run is set up with a scenario that passes at Red");
+  m.allPass = true;
 });
+
+/** Asserts the cucumber report holds every one of the item's scenarios, with every step passed. */
+function allPassed(c: CellCtx): void {
+  const msgs = readFileSync(join(c.fixtures, "run.ndjson"), "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  const named = new Set(msgs.filter((x) => x.pickle).map((x) => String(x.pickle.name)));
+  for (const s of c.scenarios) assert.ok(named.has(s.name), `Green's report has no scenario "${s.name}"`);
+  const steps = msgs.filter((x) => x.testStepFinished).map((x) => String(x.testStepFinished.testStepResult?.status));
+  assert.ok(steps.length > 0, "Green's report has no steps");
+  assert.ok(steps.every((st) => st === "PASSED"), `Green's report has a step that didn't pass: ${steps.join(", ")}`);
+}
 
 // ---- Then: the asks ----
 
