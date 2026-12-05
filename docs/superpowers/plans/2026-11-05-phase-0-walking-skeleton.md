@@ -1026,6 +1026,7 @@ A task that touches one of them follows this section and does not restate it.
       which names each failed check with its URL and failing tests,
       each commit CI failed on,
       how many times Green tried and that the last attempt left the commit unchanged,
+      and the notes the cell made about re-running that commit's checks (PBI 420),
       so the item moves to NeedsInput instead of Failed.
       Green running out of retries still fails the item,
       as PBI 128 has it.
@@ -1094,7 +1095,8 @@ A task that touches one of them follows this section and does not restate it.
       When `/rerun-checks` is refused,
       the red CI is charged as it stands,
       and `refusedNotes` adds a sentence per check saying the factory couldn't re-run it,
-      and why.
+      and why,
+      taking each check's own reason from the cell API's 400 (PBI 420).
       When it answers that some checks were re-run and others refused,
       `refusedNotes` adds a sentence for each refused check with its own reason,
       and the cell waits for and notes only the checks that were re-run.
@@ -4752,7 +4754,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Each of those is asked for apart,
     so one refused leaves the others started.
     It rejects only when none was re-run,
+    with a `RerunRefused` that lists each check's reason,
     and the cell then charges the red CI as it stands.
+    `refusedReason` gives each reason (PBI 420).
+    It always names the HTTP status GitHub answered.
+    When GitHub's message in the response is empty or only blank lines,
+    it names the route GitHub refused too,
+    as in `GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs with no message`.
+    Otherwise it's `GitHub answered <status> to <route>: ` and the first line of the message that has text in it.
+    The message is read from the response's data,
+    since Octokit appends the documentation URL to an empty one.
+    `POST /rerun-checks` logs one line for each check the host refused,
+    naming the run, the commit, the check and the reason.
   - `GET /pending-checks?sha=<sha>` returns `{ checks: string[] }`,
     the names `RepoHost.pendingChecksOnSha` gives for the checks still pending on that commit,
     for the question a cell asks when CI stays pending for 60 minutes (PBI 234).

@@ -37,4 +37,13 @@ describe("ciFailureOf", () => {
     rejects("javascript:alert(1)", null);
     rejects("https://evil.example/x", null);
   });
+
+  // PBI 420: the notes about re-running the commit's checks come back to a later claim with the failure.
+  test("keeps the notes about re-running the commit's checks, and refuses notes that aren't strings", () => {
+    const notes = ['The check "ci" failed on abc1234, and the factory couldn\'t re-run it (GitHub answered 403 to POST /x with no message).'];
+    assert.deepEqual(ciFailureOf({ ...failure(""), rerunNotes: notes }, repo).rerunNotes, notes);
+    assert.equal("rerunNotes" in ciFailureOf(failure(""), repo), false);
+    assert.equal(ciFailureOf({ ...failure(""), rerunNotes: ["x".repeat(600)] }, repo).rerunNotes![0].length, 500);
+    assert.throws(() => ciFailureOf({ ...failure(""), rerunNotes: [1] }, repo), (e: Error) => e.constructor.name === "BadRequest");
+  });
 });
