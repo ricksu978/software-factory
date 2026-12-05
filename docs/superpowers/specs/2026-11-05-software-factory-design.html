@@ -2222,21 +2222,13 @@ stateDiagram-v2
 
       so a reply in one submitted as Request changes sends nothing either.
 
+      It stops counting once the same reviewer submits an approval after it, as GitHub reads a reviewer's newest review as their verdict.
+
       Whether a person's thread sends the item back depends only on whether it is unresolved when the poller reads it,
 
       never on what its comments say,
 
       and an approval with a summary sends nothing back.
-
-      A trusted reviewer's newest word is what counts:
-
-      a change request that reviewer approved over later sends nothing back,
-
-      and one made after their approval still does.
-
-      An approval clears only its own reviewer's change requests,
-
-      and never a comment in a person's thread that is still unresolved (PBI 490).
 
       Each <code>changes_requested</code> event names its cause:
 
