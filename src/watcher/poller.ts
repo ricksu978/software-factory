@@ -4,6 +4,7 @@ import type pg from "pg";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type FactoryItem, type RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
+import type { Clock } from "../clock.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
@@ -54,6 +55,11 @@ export type PollDeps = {
    * says it changes from `main` here, to hold its quoted Before to the rule's text word for word.
    */
   factoryRepo?: FactoryRepo;
+  /**
+   * The clock the poll reads its time on, such as when a re-run of a head's failed checks was asked for and whether
+   * its deadline has passed (PBI 394). Unset, it's the real clock.
+   */
+  clock?: Clock;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */

@@ -67,6 +67,12 @@ export function rerunLedger(pool: pg.Pool, runId: string): RerunLedger {
   };
 }
 
+/**
+ * PBI 394: how long the watcher waits, from when the re-run was asked for, for GitHub to show a new run of each re-run
+ * check. Once it has passed with a re-run check still showing its old failed run, the item goes back to address.
+ */
+export const RERUN_DEADLINE_MS = 30 * 60_000;
+
 const WAIT = Symbol("wait for the re-run");
 
 /**
