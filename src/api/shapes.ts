@@ -68,10 +68,15 @@ export type RunDetail = {
   answered?: boolean;
   /** PBI 329: the decision on an answered item's last question, approve, changes or answer, or null. */
   decision?: string | null;
-  /** An operator's override buttons for this item, or null for anyone else. */
-  controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean } | null;
+  /**
+   * An operator's override buttons for this item, or null for anyone else. `unlockable` says the item offers Unlock
+   * scenarios: its open run has a lock (PBI 358).
+   */
+  controls: { held: boolean; stoppable: boolean; requeueable: boolean; startable?: boolean; movable?: boolean; unlockable?: boolean } | null;
   /** The item's active Start now override (PBI 265), with its reason and who set it, or null when it has none. */
   startNow?: { reason: string; by: string | null } | null;
+  /** PBI 358: the item's active Unlock scenarios override, with its reason, who set it and when, or null. */
+  unlocked?: { reason: string; by: string | null; at: Date } | null;
   /** PBI 311: the item's latest Move up or Move down, when a change to the board's order ended it, or null. */
   moveEnded?: { control: "Move up" | "Move down"; at: Date } | null;
   /** The item's claim key (PBI 320): its priority and whether it's final-stage, and the items they come from. */

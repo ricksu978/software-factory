@@ -4,9 +4,12 @@ import type pg from "pg";
 
 // start_now, move_up and move_down are PBI 265's selection overrides (spec §8): Start now takes the next free slot ahead
 // of every other item, and Move up and Move down change an item's place in the factory queue, never the board's.
+// unlock_scenarios is PBI 358's: it clears the open run's lock and sends the item back to Specify and sign-off, applied
+// as the API takes it (src/control/unlock.ts). Its row stays active, so Floor and Run detail badge the item, until the
+// item ends.
 export type OverrideKind =
   | "pause" | "resume" | "drain" | "hold" | "unhold" | "stop_run" | "requeue" | "kill" | "restart"
-  | "start_now" | "move_up" | "move_down" | "wip";
+  | "start_now" | "move_up" | "move_down" | "wip" | "unlock_scenarios";
 export type Override = {
   id: string; scope: "factory" | "backlog" | "item"; targetId: string | null; kind: OverrideKind;
   reason: string; createdBy: string | null; createdAt: Date; expiresAt: Date | null;
@@ -18,7 +21,11 @@ export type Override = {
  */
 export async function setOverride(
   c: pg.Pool | pg.PoolClient,
-  o: { scope: "factory" | "item"; targetId: string | null; kind: OverrideKind; reason: string; createdBy: string; expiresAt: Date | null; value?: number },
+  o: {
+    scope: "factory" | "item"; targetId: string | null; kind: OverrideKind; reason: string; createdBy: string; expiresAt: Date | null; value?: number;
+    /** When it was set, the database's clock when left out. */
+    createdAt?: Date;
+  },
 ): Promise<void> {
   if (!o.reason.trim()) throw new Error("an override needs a reason");
   if ((o.scope === "item") !== (o.targetId !== null)) throw new Error("an item override names its item, and a factory override names none");
@@ -34,9 +41,9 @@ export async function setOverride(
     await c.query("update override set cleared_at = now(), cleared_by = $1 where cleared_at is null and scope = 'factory' and kind in ('pause', 'drain', 'kill', 'restart')", [o.createdBy]);
   }
   await c.query(
-    `insert into override (scope, target_id, kind, reason, created_by, expires_at, cleared_at, cleared_by, value)
-     values ($1, $2, $3, $4, $5, $6, case when $7 then now() end, case when $7 then $5::uuid end, $8::jsonb)`,
-    [o.scope, o.targetId, o.kind, o.reason, o.createdBy, o.expiresAt, resume, o.value === undefined ? null : JSON.stringify(o.value)],
+    `insert into override (scope, target_id, kind, reason, created_by, expires_at, cleared_at, cleared_by, value, created_at)
+     values ($1, $2, $3, $4, $5, $6, case when $7 then now() end, case when $7 then $5::uuid end, $8::jsonb, coalesce($9, now()))`,
+    [o.scope, o.targetId, o.kind, o.reason, o.createdBy, o.expiresAt, resume, o.value === undefined ? null : JSON.stringify(o.value), o.createdAt ?? null],
   );
 }
 

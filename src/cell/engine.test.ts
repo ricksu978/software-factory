@@ -871,6 +871,30 @@ describe("runCell", () => {
     assert.equal(s.transitions().at(-1).event, "scenarios_written");
   });
 
+  // PBI 358: after an unlock the signed-off file is on the branch too, so Specify must change one, and its brief
+  // carries the operator's reason.
+  test("after an unlock, a specify that leaves every feature file as it was blocks", async () => {
+    const s = harness({ nextStage: "specify", signedOff: true, ctx: { decision: { kind: "unlocked", text: "main renamed github-app-key" } } });
+    assert.equal(await s.run(), "waiting");
+    const t = s.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /an operator unlocked the scenarios, and no feature file changed/);
+  });
+
+  test("after an unlock, Specify's brief carries the operator's reason, and a revised file posts the new scenarios", async () => {
+    let briefed = "";
+    const s = harness({ nextStage: "specify", signedOff: true, ctx: { decision: { kind: "unlocked", text: "main renamed github-app-key" } },
+      script: (a, stage) => {
+        if (stage !== "specify") return;
+        briefed = a.prompt;
+        writeFileSync(join(a.cwd, FEATURE), "@pbi-482\nFeature: Item 482, revised\n");
+      } });
+    assert.equal(await s.run(), "waiting");
+    assert.equal(s.transitions().at(-1).event, "scenarios_written");
+    assert.match(briefed, /An operator unlocked the signed-off scenarios/);
+    assert.match(briefed, /main renamed github-app-key/);
+  });
+
   // PBI 105: a cell that resumed past green started from a fresh clone, so open-pr's dod.md check exited 127.
   test("commands.setup runs in the checkout before any stage, even on a resume at open-pr", async () => {
     const h = harness({ nextStage: "open-pr" });
