@@ -22,9 +22,11 @@ import type { BacklogAdapter, FactoryItem } from "../../src/adapters/types.ts";
 import type { Policy } from "../../src/policy/policy.ts";
 import { createPool } from "../../src/store/db.ts";
 import { TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
+import { startedWorker } from "../support/started-workers.ts";
 import { passUntil } from "../support/worker-clocks.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as p17, freshDb, newItem } from "./pbi-17.steps.ts";
+import type { Proxy } from "./pbi-157.steps.ts";
 
 const REPO = "ricksu978/software-factory";
 const IMAGE = "factory-cell:scenario";
@@ -69,6 +71,11 @@ export type Ctx = {
   env?: Record<string, string>;
   worker?: Running;
   workerError?: unknown;
+  /**
+   * The pool the worker runs on and the proxy under it, which halting the worker closes (PBI 419). PBI 157's hook puts
+   * its own here and closes them itself; otherwise the worker's steps open them.
+   */
+  db?: { pool: pg.Pool; proxy: Proxy };
   control?: { stop(): Promise<void> };
   controlPool?: pg.Pool;
   /** Why a module this feature needs couldn't be loaded. */
@@ -85,6 +92,9 @@ export function ctx(world: object): Ctx {
 }
 
 const pool = () => need().pool;
+// PBI 157's steps import this file, so a static import of theirs would load them first and change the order their hooks
+// run in. They're loaded by the time a step runs.
+const p157 = () => import("./pbi-157.steps.ts");
 const host = (world: object) => p17(world).repoHost as unknown as Host;
 
 Before({ tags: "@pbi-156 or @pbi-158" }, function () {
@@ -101,7 +111,8 @@ Before({ tags: "@pbi-156 or @pbi-158" }, function () {
 
 After({ tags: "@pbi-156 or @pbi-158", ...long }, async function () {
   const c = ctx(this);
-  await c.worker?.stop();
+  // The worker is ended by features/support/started-workers.ts, whose After hook runs after this one and halts it if it
+  // doesn't stop in time (PBI 419).
   await c.control?.stop();
   await c.controlPool?.end();
   for (const r of c.restore.reverse()) r();
@@ -263,8 +274,15 @@ export async function startWorker(world: object, n: number): Promise<void> {
   }
   // PBI 17's state steps check that a scheduler ran. Here it's the worker's, once it has been started.
   p17(world).ticked = true;
+  // The worker runs on a pool of its own, through a proxy, and is handed over so it has stopped ticking before the next
+  // scenario starts, even when its stop hangs (PBI 419). PBI 157's hook gives it theirs.
+  const { handOver, ownPool } = await p157();
+  const owned = !c.db;
+  const db = (c.db ??= await ownPool("the worker"));
+  let running: Running | undefined;
+  handOver(world, "the worker", () => running, db, { closeOnStop: owned });
   try {
-    c.worker = await mod.startWorker({ pool: pool(), ...(await fakes(world)), ...c.deps });
+    c.worker = running = await mod.startWorker({ pool: db.pool, ...(await fakes(world)), ...c.deps });
   } catch (e) {
     c.workerError = e;
     // A worker that went ahead anyway would tick by now.
@@ -457,8 +475,26 @@ When("the worker starts", long, async function () {
     return;
   }
   p17(this).ticked = true;
+  // main opens its own pool from FACTORY_DB_URI, so the worker reaches the database through a proxy, which halting it
+  // closes (PBI 419).
+  const { proxied, startProxy } = await p157();
+  const env = { ...c.env };
+  const proxy = env.FACTORY_DB_URI ? await startProxy(env.FACTORY_DB_URI) : undefined;
+  if (proxy) env.FACTORY_DB_URI = proxied(env.FACTORY_DB_URI, proxy.port, "pbi156-main");
+  let running: Running | undefined;
+  startedWorker(this, {
+    name: "the worker from main",
+    async stop() {
+      try {
+        await running?.stop();
+      } finally {
+        await proxy?.close();
+      }
+    },
+    halt: async () => void (await proxy?.close()),
+  });
   try {
-    c.worker = await mod.main(c.env, async (cfg) => void c.egressCalls.push(cfg as Record<string, unknown>));
+    c.worker = running = await mod.main(env, async (cfg) => void c.egressCalls.push(cfg as Record<string, unknown>));
   } catch (e) {
     c.workerError = e;
   }
