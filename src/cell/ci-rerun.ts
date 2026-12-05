@@ -27,8 +27,34 @@ export function rerunNotes(sha: string, rerun: string[], status: "success" | "fa
   });
 }
 
+const NONE_RERUN = "the repo host re-ran none of the checks: ";
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * PBI 420: each check's reason in the cell API's answer that the repo host re-ran none of `checks`, which reads
+ * "<check>: <reason>; <check>: <reason>". A reason runs up to "; " and another of the checks, so one may hold "; ".
+ * Empty when the error isn't that answer.
+ */
+function reasonsOf(e: unknown, checks: string[]): Map<string, string> {
+  const text = e instanceof Error ? e.message : String(e);
+  let error = text;
+  const brace = text.indexOf("{");
+  if (brace >= 0) {
+    try { error = String((JSON.parse(text.slice(brace)) as { error?: unknown }).error ?? text); } catch { /* not JSON */ }
+  }
+  const at = error.indexOf(NONE_RERUN);
+  if (at < 0 || !checks.length) return new Map();
+  const names = checks.map(escapeRe).join("|");
+  const re = new RegExp(`(?:^|; )(${names}): ([\\s\\S]*?)(?=; (?:${names}): |$)`, "g");
+  return new Map([...error.slice(at + NONE_RERUN.length).matchAll(re)].map((m) => [m[1], m[2]]));
+}
+
 /** One sentence per check the repo host wouldn't re-run, with why, so the failure is charged as it stands. */
 export function refusedNotes(sha: string, checks: string[], e: unknown): string[] {
   const why = (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
-  return checks.map((name) => `The check "${name}" failed on ${short(sha)}, and the factory couldn't re-run it${why ? ` (${why})` : ""}, so the failure stands.`);
+  const reasons = reasonsOf(e, checks);
+  return checks.map((name) => {
+    const reason = reasons.get(name) ?? why;
+    return `The check "${name}" failed on ${short(sha)}, and the factory couldn't re-run it${reason ? ` (${reason})` : ""}, so the failure stands.`;
+  });
 }

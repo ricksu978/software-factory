@@ -34,6 +34,7 @@ import { fakeClock, type FakeClock } from "../../src/clock.ts";
 import { RERUN_DEADLINE_MS } from "../../src/watcher/ci-head.ts";
 import { ctx as pbi12, polled } from "./pbi-12.steps.ts";
 import { ctx as pbi292, namesWord } from "./pbi-292.steps.ts";
+import { pbi420 } from "./pbi-420.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "acme/widgets";
@@ -243,6 +244,8 @@ function neverShowed(world: object, ext: number): string[] {
 }
 
 function thatLine(world: object): string {
+  // PBI 420's scenarios share these words for the line the cell API logs about a refused re-run.
+  if (pbi420.active(world)) return pbi420.thatLine(world);
   const ext = Number(pbi12(world).extIds[0]);
   const lines = neverShowed(world, ext);
   assert.ok(lines.length > 0, `no log line says a re-run never showed for item ${ext}`);
