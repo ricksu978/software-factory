@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { parseCriteria, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
+import { parseCriteria, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { checkDefinitionOfDone, gateCover, gateNote, type CiCheck, type GateRun } from "./engine.ts";
 
 const dirs: string[] = [];
@@ -14,7 +14,7 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 
 const URL = "https://github.com/acme/widgets/actions/runs/7001";
 
-async function check(lines: string[], ci: CiCheck[] | null | "no-pr", judge?: (j: Criterion[]) => Promise<Verdict[]>) {
+async function check(lines: string[], ci: CiCheck[] | null | "no-pr", judge?: (j: Criterion[], earlier?: Answer[]) => Promise<(Verdict | Judged)[]>) {
   const dir = mkdtempSync(join(tmpdir(), "dod-check-"));
   dirs.push(dir);
   const text = lines.map((l) => `- [ ] ${l}`).join("\n");
@@ -233,5 +233,45 @@ describe("checkDefinitionOfDone with a failed run: line", () => {
   test("keeps `exit N: <output>` when the output names no test", async () => {
     const r = await check([`Types check. \`run: ${prints("src/a.ts(3,1): error TS2304", 2)}\``], null);
     assert.equal(r.verdicts[0].reason, "exit 2: src/a.ts(3,1): error TS2304");
+  });
+});
+
+// PBI 382: a judged line that fails is asked about once more, alone, naming the earlier answers, before it fails.
+describe("checkDefinitionOfDone with a failed judged line", () => {
+  const judged = (c: Criterion, status: Verdict["status"], reason: string, answers: Answer[] = [{ status, reason }]): Judged =>
+    ({ index: c.index, criterion: c.text, status, reason, answers });
+
+  test("asks about a failed line alone with its earlier answers, and a passed second answer passes it", async () => {
+    const asks: { lines: number[]; earlier?: Answer[] }[] = [];
+    const r = await check(["A.", "B."], null, async (j, earlier) => {
+      asks.push({ lines: j.map((c) => c.index), earlier });
+      if (asks.length === 1) return [judged(j[0], "failed", "no"), judged(j[1], "passed", "fine")];
+      return [judged(j[0], "passed", "yes")];
+    });
+    assert.deepEqual(asks, [{ lines: [1, 2], earlier: undefined }, { lines: [1], earlier: [{ status: "failed", reason: "no" }] }]);
+    assert.deepEqual(r.verdicts.map((v) => [v.index, v.status, v.reason]), [[1, "passed", "yes"], [2, "passed", "fine"]]);
+    assert.ok(r.verdicts.every((v) => !("answers" in v)), "the stored verdicts carry no answers");
+  });
+
+  test("a line failed again quotes every answer and says it was judged, not run", async () => {
+    const r = await check(["A."], null, async (j, earlier) => earlier
+      ? [judged(j[0], "failed", "still no")]
+      : [judged(j[0], "failed", "no", [{ status: "passed", reason: "ok" }, { status: "failed", reason: "no" }])]);
+    const v = r.verdicts[0];
+    assert.equal(v.status, "failed");
+    assert.match(v.reason, /judged, not run/);
+    for (const q of [`"passed": "ok"`, `"failed": "no"`, `"failed": "still no"`]) assert.ok(v.reason.includes(q), v.reason);
+  });
+
+  test("a judge that gives no verdicts on the second ask leaves the line failed, not judged", async () => {
+    const r = await check(["A."], null, async (j, earlier) => earlier ? [] : [judged(j[0], "failed", "no")]);
+    assert.equal(r.verdicts[0].status, "failed");
+    assert.match(r.verdicts[0].reason, /"failed": "no"/);
+  });
+
+  test("a passed or person line isn't asked again", async () => {
+    let n = 0;
+    await check(["A.", "B."], null, async (j) => { n++; return [judged(j[0], "passed", "ok"), judged(j[1], "person", "after merge")]; });
+    assert.equal(n, 1);
   });
 });

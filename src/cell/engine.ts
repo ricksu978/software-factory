@@ -18,7 +18,7 @@ import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, type Sop, type SopStage, type StageId } from "../config/sop.ts";
-import { jsonLines, loadPolicy, parseJudgement, PolicyError, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
+import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
 import { LeaseLost, type CellApi, type CheckAnswer, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
@@ -734,12 +734,16 @@ export function gateNote(g: GateRun | null, tag: string): string {
  * `missing` as well, since a missing check alone fails nothing: the caller fails the stage on the failed lines.
  * PBI 389: when `gate` passed at `head`, a `run:` line its commands cover isn't run again. Only the parts it didn't
  * cover run, and the line's reason names the gate's run. A gate run at any other commit stands in for nothing.
+ * PBI 382: a judged line that fails, on a `failed` answer, on answers that disagree or with none, is asked about once
+ * more, alone, with `earlier` naming the answers it had. The second answer decides it. A line failed again gets a
+ * reason that quotes every answer and says it was judged, not run. A `run:` or `ci:` line is never asked about.
  */
 export async function checkDefinitionOfDone(d: {
   dir: string; head: string; dod: Policy;
   ciChecks: ((sha: string) => Promise<CiCheck[] | null>) | null;
   gate?: GateRun | null;
-  judge: (judged: Criterion[]) => Promise<Verdict[]>;
+  /** Judges lines. `earlier`, given on the second ask about one line, is what the judge answered for it the first time. */
+  judge: (judged: Criterion[], earlier?: Answer[]) => Promise<(Verdict | Judged)[]>;
   store: (checkedSha: string, verdicts: Verdict[]) => Promise<void>;
   /** PBI 215: called when a run: line's command fails. A string it returns goes before the line's reason. */
   onRunFailed?: (c: Criterion, r: { code: number; out: string; all: string }) => Promise<string | undefined>;
@@ -805,10 +809,29 @@ export async function checkDefinitionOfDone(d: {
     verdicts.push({ index: c.index, criterion: c.text, status: r.code === 0 ? "passed" : "failed", reason });
   }
   const judged = rest.filter((x) => !x.run);
-  if (judged.length) verdicts.push(...await d.judge(judged));
+  if (judged.length) {
+    for (const v of await d.judge(judged)) {
+      const c = judged.find((x) => x.index === v.index);
+      verdicts.push(v.status === "failed" && c ? await judgeAgain(d.judge, c, v) : plain(v));
+    }
+  }
   verdicts.sort((a, b) => a.index - b.index);
   await d.store(head, verdicts);
   return { verdicts, findings: [...dodFindings(verdicts), ...missing], missing, checkedSha: head };
+}
+
+const plain = (v: Verdict | Judged): Verdict => ({ index: v.index, criterion: v.criterion, status: v.status, reason: v.reason });
+const answersOf = (v: Verdict | Judged): Answer[] => ("answers" in v ? v.answers : [{ status: v.status, reason: v.reason }]);
+const quoteAnswers = (a: Answer[]) => a.length ? a.map((x) => `${JSON.stringify(x.status)}: ${JSON.stringify(x.reason)}`).join(" and ") : "no answer";
+
+/** PBI 382: asks the judge once more about the failed judged line `c` alone, naming its first answers `first`. */
+async function judgeAgain(judge: (judged: Criterion[], earlier?: Answer[]) => Promise<(Verdict | Judged)[]>, c: Criterion, first: Verdict | Judged): Promise<Verdict> {
+  const earlier = answersOf(first);
+  const second = (await judge([c], earlier)).find((x) => x.index === c.index)
+    ?? { index: c.index, criterion: c.text, status: "failed" as const, reason: "not judged", answers: [] };
+  if (second.status !== "failed") return plain(second);
+  const reason = `judged, not run: the judge first answered ${quoteAnswers(earlier)}, then, asked again about this line alone, answered ${quoteAnswers(answersOf(second))}`;
+  return { index: c.index, criterion: c.text, status: "failed", reason };
 }
 
 export async function runCell(d: CellDeps): Promise<Outcome> {
@@ -1144,16 +1167,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const ciChecks = (ctx.prNumber !== null || opened !== null) && api.ciChecks ? api.ciChecks.bind(api) : null;
     const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
       dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes,
-      judge: async (judged) => {
+      judge: async (judged, earlier) => {
         const r = await ask(stageId, brief(
           "# Definition of Done",
           "Judge whether this branch meets each line of the team's Definition of Done, which follows whole.",
           fenced(dod.text, "markdown"),
           "The lines to judge, one JSON line each:",
           judged.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n"),
+          // PBI 382: the second ask about a failed line names what the judge answered the first time.
+          earlier ? [
+            "You were asked about this line before and answered as follows, one JSON line per answer. Judge it again, afresh, and give one answer only.",
+            fenced(earlier.map((a) => JSON.stringify({ index: judged[0]!.index, status: a.status, reason: a.reason })).join("\n") || "(no answer)", "json"),
+          ].join("\n\n") : "",
           'Answer one JSON line per criterion, {"index":<n>,"status":"passed"|"failed"|"person","reason":"<why>"}. Use "person" for a line only a person can check, or one that can only hold after merge, such as a deploy. Write nothing else, and change no file.',
         ));
-        return parseJudgement(r.text, { ...dod, criteria: judged });
+        return parseAnswers(r.text, { ...dod, criteria: judged });
       },
       onRunFailed: async (c, r) => {
         const tests = failingTests(r.all);
@@ -2160,7 +2188,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     if (e instanceof Exhausted) {
       await end("failed");
-      await transition({ event: "retries_exhausted" });
+      // PBI 382: what the stage failed on goes with the move to Failed, so the board's Failed comment quotes it.
+      await transition({ event: "retries_exhausted", question: { kind: "needs_input", body: e.message } });
       return "failed";
     }
     // Any other error ends the open attempt failed with its message, so no attempt is left looking as if it still
