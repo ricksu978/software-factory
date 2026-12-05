@@ -148,16 +148,20 @@ export function ciChangeDetail(f: CiFailure): { cause: Extract<ChangeCause, { ki
 /**
  * Moves the InReview item to Queued with its run's next stage at address, naming the CI failure. An item another path
  * moved first, a review, a merge or an earlier poll or delivery of the same failure, is left alone. Returns whether it
- * moved the item.
+ * moved the item. A move for checks whose re-run GitHub never showed by the deadline logs the item, the sha and
+ * those checks, whether the poller or a webhook delivery moved it (PBI 394).
  */
 export async function sendBackForCi(
-  pool: pg.Pool, item: { itemId: string; runId: string }, f: CiFailure, actor: { actor: "system"; actorId: string },
+  pool: pg.Pool, item: { itemId: string; runId: string; externalId: string }, f: HeadCiFailure, actor: { actor: "system"; actorId: string },
 ): Promise<boolean> {
   try {
     await withTx(pool, async (c) => {
       await transitionItem(c, item.itemId, "changes_requested", actor, ciChangeDetail(f));
       await c.query("update run set next_stage = 'address' where id = $1", [item.runId]);
     });
+    if (f.neverRerun?.length) {
+      console.log(`item ${item.externalId}: GitHub never showed a re-run of ${f.neverRerun.map((n) => `"${n}"`).join(", ")} on ${f.sha} by the re-run deadline, so the item goes back to address`);
+    }
     return true;
   } catch (e) {
     if (e instanceof IllegalTransition) return false;

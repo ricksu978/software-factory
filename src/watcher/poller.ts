@@ -375,9 +375,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       // A failure on an older commit of the PR never counts, so a person's push that CI hasn't judged yet waits.
       // The failed checks are re-run once first, and only a check still red after its re-run sends the item back (PBI 233).
       // A re-run GitHub never showed by the deadline sends it back too, and the log names the checks (PBI 394).
-      if ((await sendBackForCi(pool, { itemId: row.id, runId: row.run_id! }, failed, system)) && failed.neverRerun?.length) {
-        console.log(`item ${row.external_id}: GitHub never showed a re-run of ${failed.neverRerun.map((n) => `"${n}"`).join(", ")} on ${failed.sha} by the re-run deadline, so the item goes back to address`);
-      }
+      await sendBackForCi(pool, { itemId: row.id, runId: row.run_id!, externalId: row.external_id }, failed, system);
     } else if ((row.state === "InReview" || row.state === "NeedsInput") && !row.held && eligible(fi) && (row.criteria_hash === null || row.criteria_hash === criteriaHash(fi!.acceptanceCriteria))
       && !(await rulesEdited(pool, row.id, fi!))) {
       // An item withdrawn from the board, or whose criteria or rules section changed, is left for step 3 to close its

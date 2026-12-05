@@ -226,6 +226,36 @@ describe("handleWebhook", dbTest, () => {
       assert.equal((await db.pool.query("select next_stage from run where item_id = $1", [item])).rows[0].next_stage, "address");
     });
 
+    test("a delivery after the re-run deadline that sends the item to address logs the checks never re-run (PBI 394)", async () => {
+      const host = fakeRepoHost();
+      const { item, pr } = await inReview(null);
+      host.prs.push({
+        number: pr, repo: "o/r", branch: "b", base: "main", title: "t", body: "", headSha: "h394", open: true, merged: false,
+        mergeSha: null, mergeable: true, reviewers: [], comments: [], reviews: [],
+      });
+      const asked = new Date(Date.now() - 2 * 60 * 60_000);
+      host.checks.set("o/r@h394", "failure");
+      host.ciChecks.set("o/r@h394", [{
+        name: "ci", conclusion: "failure", url: "https://github.com/o/r/actions/runs/7", failingTests: [], completedAt: new Date(asked.getTime() - 60_000).toISOString(),
+      }]);
+      await db.pool.query("insert into ci_rerun (run_id, sha, checks, requested_at) select id, 'h394', $2, $3 from run where item_id = $1", [item, ["ci"], asked]);
+      const ext = (await db.pool.query("select external_id from item where id = $1", [item])).rows[0].external_id;
+      const lines: string[] = [];
+      const log = console.log;
+      console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
+      try {
+        await handleWebhook({ pool: db.pool, secret, parse: () => ({ kind: "checks_completed", sha: "h394", repo: "o/r" }), repoHost: host },
+          { headers: headers(`d-${++n}`, sign("sha256", body)), rawBody: body });
+      } finally {
+        console.log = log;
+      }
+      assert.equal(await state(item), "Queued");
+      const said = lines.filter((l) => l.includes("never"));
+      assert.equal(said.length, 1);
+      assert.match(said[0], new RegExp(`^item ${ext}\\b`));
+      assert.match(said[0], /"ci" on h394/);
+    });
+
     test("a PR no open run holds changes nothing", async () => {
       const { item } = await inReview(null);
       await send({ kind: "pr_merged", prNumber: 999, repo: "o/r", mergeSha: "abc1234" });
