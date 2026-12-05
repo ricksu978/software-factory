@@ -218,6 +218,16 @@ describe("sh's time limit (PBI 399)", () => {
     assert.equal(r.stopped, true);
     assert.ok(Date.now() - t < 10_000, "sh waited for the command's children");
   });
+
+  test("a command whose signal aborts is stopped, its children too, and isn't counted stopped at its limit (PBI 437)", async () => {
+    const t = Date.now();
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 200);
+    const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 60_000, ac.signal);
+    assert.equal(r.stopped, false);
+    assert.notEqual(r.code, 0);
+    assert.ok(Date.now() - t < 10_000, "sh kept running after its signal aborted");
+  });
 });
 
 describe("the findings for a command the cell stopped (PBI 399)", () => {
@@ -2793,6 +2803,48 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
     const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
     assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("a call that ends abnormally stops its background runs and waits for them before the cell goes on", async () => {
+    const seen: { aborted: boolean; settled: boolean }[] = [];
+    const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
+      if (command !== "npm test") return sh(command, cwd, limitMs);
+      const run = { aborted: false, settled: false };
+      seen.push(run);
+      await new Promise((res) => signal?.addEventListener("abort", res, { once: true }));
+      run.aborted = true;
+      run.settled = true;
+      return { code: 143, out: "", all: "" };
+    };
+    const h = harness({ nextStage: "green", signedOff: true, script: (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      return { ok: false, text: "", limit: { resetsAt: 1 } };
+    }, deps: { shell } });
+    await h.run();
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0], { aborted: true, settled: true });
+  });
+
+  test("a background run starts in the agent's directory within the checkout, and in the checkout's root otherwise", async () => {
+    const cwds: string[] = [];
+    let root = "";
+    const shell = async (command: string, cwd: string, limitMs: number) => {
+      if (command !== "npm test") return sh(command, cwd, limitMs);
+      cwds.push(cwd);
+      return { code: 0, out: "ok\n", all: "ok\n" };
+    };
+    let started = false;
+    const h = harness({ nextStage: "green", signedOff: true, script: (a, stage) => {
+      if (started || stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      started = true;
+      root = a.cwd;
+      a.backgroundRun("npm test", join(a.cwd, "web"));
+      a.backgroundRun("npm test", "/somewhere/else");
+      a.backgroundRun("npm test");
+    }, deps: { shell } });
+    await h.run();
+    assert.deepEqual(cwds, [join(root, "web"), root, root]);
   });
 
   test("a call with no session to resume is handed its brief again with the run's result", async () => {

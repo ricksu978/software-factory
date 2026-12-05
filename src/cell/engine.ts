@@ -4,7 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
@@ -107,8 +107,11 @@ export type CellDeps = {
 
 /** What a command the cell ran ended with. `stopped` is true when the cell stopped it at its time limit (PBI 399). */
 export type ShResult = { code: number; out: string; all: string; stopped?: boolean };
-/** Runs `command` in `cwd` as `sh` does, and stops it once it has run for `limitMs` (PBI 399). */
-export type Shell = (command: string, cwd: string, limitMs: number) => Promise<ShResult>;
+/**
+ * Runs `command` in `cwd` as `sh` does, and stops it once it has run for `limitMs` (PBI 399), or once `signal` aborts,
+ * as when the call that started a background test run ends abnormally (PBI 437).
+ */
+export type Shell = (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => Promise<ShResult>;
 
 const RENEW_MS = 60_000;
 const RENEW_GIVE_UP = 3; // a cell stops itself after 3 minutes of failed renewals
@@ -210,7 +213,7 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string,
  * stop reaches what it started, such as the node that `npm test` runs or cucumber-js's workers, and not only `sh`:
  * SIGTERM first, then SIGKILL for whatever is left after STOP_GRACE_MS.
  */
-export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS): Promise<ShResult> {
+export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, signal?: AbortSignal): Promise<ShResult> {
   return new Promise((resolve) => {
     const child = spawn("sh", ["-c", command], { cwd, env: commandEnv(), detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const stdout: Buffer[] = [];
@@ -237,14 +240,19 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS): 
     child.stdout.on("data", take(stdout));
     child.stderr.on("data", take(stderr));
     let grace: NodeJS.Timeout | undefined;
-    const timer = setTimeout(() => {
-      stopped = true;
+    const stop = () => {
+      if (grace) return;
       kill("SIGTERM");
       grace = setTimeout(() => kill("SIGKILL"), STOP_GRACE_MS);
-    }, Math.min(limitMs, MAX_TIMER_MS));
+    };
+    const timer = setTimeout(() => { stopped = true; stop(); }, Math.min(limitMs, MAX_TIMER_MS));
+    // PBI 437: a run whose caller is gone is stopped as one at its limit is, its whole group.
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
     const done = (code: number, extra = "") => {
       clearTimeout(timer);
       clearTimeout(grace);
+      signal?.removeEventListener("abort", stop);
       const all = `${Buffer.concat(stdout).toString()}${Buffer.concat(stderr).toString()}${extra}`;
       resolve({ code, out: all.slice(-2000), all, stopped });
     };
@@ -860,7 +868,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 399: every command the cell runs, the gate's, the Definition of Done's and setup, gets the repo's limit.
   const limitMinutes = config.commandTimeoutMinutes ?? DEFAULT_COMMAND_TIMEOUT_MINUTES;
   const shell = d.shell ?? sh;
-  const exec = (command: string, cwd = dir) => shell(command, cwd, limitMinutes * 60_000);
+  const exec = (command: string, cwd = dir, signal?: AbortSignal) => shell(command, cwd, limitMinutes * 60_000, signal);
   // What a gate command that didn't pass says: that the cell stopped it, or its exit code and output as before.
   const failedRun = (what: string, command: string, r: ShResult) =>
     r.stopped ? stoppedFinding(what, command, limitMinutes, r.out) : `${what} exited ${r.code}: ${r.out.trim()}`;
@@ -1037,14 +1045,24 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     for (;;) {
       const runs: Promise<string>[] = [];
       const call = new AbortController();
+      // Stops the call's background runs when the call ends abnormally, so none outlives it in the checkout.
+      const cancel = new AbortController();
       let over = false;
-      const backgroundRun = (command: string) => {
-        const ended = exec(command).then((r) => backgroundRunResult(command, r, limitMinutes));
+      const backgroundRun = (command: string, cwd?: string) => {
+        const ended = exec(command, withinCheckout(cwd), cancel.signal).then((r) => backgroundRunResult(command, r, limitMinutes));
         runs.push(ended);
         void ended.then(() => graceSleep(RUN_GRACE_MS)).then(() => { if (!over) call.abort(new Error(`the agent's call was still going ${RUN_GRACE_MS / 60_000} minutes after its test run \`${command}\` ended`)); });
       };
-      const r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
-        signal: AbortSignal.any([abort.signal, call.signal]), backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
+      let r: AgentResult;
+      try {
+        r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
+          signal: AbortSignal.any([abort.signal, call.signal]), backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
+      } catch (e) {
+        // A stop, a usage limit, a lost lease or a failed call: the call's runs are stopped and over before the cell goes on.
+        cancel.abort();
+        await Promise.allSettled(runs);
+        throw e;
+      }
       if (!runs.length) return r;
       const results = (await Promise.all(runs)).join("\n\n");
       session = r.sessionId ?? session;
@@ -1053,6 +1071,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       next = session || rebriefed ? results : `${prompt}\n\n${results}`;
       rebriefed ||= !session;
     }
+  };
+  // PBI 437: the directory a background run starts in, the agent's own when it lies within the checkout, else the root.
+  const withinCheckout = (cwd?: string) => {
+    if (!cwd) return dir;
+    const to = resolve(dir, cwd);
+    const rel = relative(dir, to);
+    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)) ? to : dir;
   };
   // A stage's own prompted call, or the merge pass's. Its text is the stage's message on Floor, so a judge's or the
   // risk classifier's output, which go through ask or settle alone, never shows there.

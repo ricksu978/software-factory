@@ -328,7 +328,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   const preToolUse = (o: ReturnType<typeof agentOptions>) => {
     const m = o.hooks?.PreToolUse?.find((x) => x.matcher === "Bash");
     assert.ok(m, "no PreToolUse hook on Bash");
-    return (tool_input: unknown) => m.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input, tool_use_id: "t", session_id: "s", transcript_path: "", cwd: "." } as never,
+    return (tool_input: unknown, cwd = ".") => m.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input, tool_use_id: "t", session_id: "s", transcript_path: "", cwd } as never,
       "t", { signal: new AbortController().signal });
   };
 
@@ -339,6 +339,13 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     assert.deepEqual(runs, ["npm run bdd 2>&1 | tee /tmp/bdd.log"]);
     assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
     assert.match(out.hookSpecificOutput.permissionDecisionReason, /cell/);
+  });
+
+  test("a background test run goes to the cell with the agent's working directory", async () => {
+    const runs: [string, string | undefined][] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => runs.push([c, cwd]) }));
+    await hook({ command: "npm test", run_in_background: true }, "/repo/web");
+    assert.deepEqual(runs, [["npm test", "/repo/web"]]);
   });
 
   test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {

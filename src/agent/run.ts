@@ -36,9 +36,10 @@ export type AgentArgs = {
   /**
    * PBI 437: the cell's hand on each test run the call starts in the background, by its command, so the cell runs it
    * within `command_timeout_minutes` and, once it has ended, the stage goes on within 5 minutes with its result, however
-   * the call waits on the run's log. A call given none runs its test runs itself.
+   * the call waits on the run's log. `cwd` is the agent's working directory when it started the run. A call given none
+   * runs its test runs itself.
    */
-  backgroundRun?: (command: string) => void;
+  backgroundRun?: (command: string, cwd?: string) => void;
 };
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
@@ -61,12 +62,13 @@ export const BACKGROUND_RUN_TAKEN = (command: string) =>
   `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.`;
 
 /** PBI 437: a PreToolUse hook that hands each background test run the call starts to `backgroundRun`, in its place. */
-function backgroundRunHooks(backgroundRun: (command: string) => void): Options["hooks"] {
+function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => void): Options["hooks"] {
   return { PreToolUse: [{ matcher: "Bash", hooks: [async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const command = backgroundTestRun(input.tool_input);
     if (command === null) return {};
-    backgroundRun(command);
+    // The agent's Bash keeps its working directory between calls, so the run starts where the agent is.
+    backgroundRun(command, input.cwd);
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command) } };
   }] }] };
 }
