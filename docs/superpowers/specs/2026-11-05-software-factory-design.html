@@ -2562,6 +2562,10 @@ Feature: Export invoices to CSV
 
     so every later gate compares the feature files against the new lock.
 
+    When the branch's head already holds every proposed file as proposed, no commit is added and the lock moves to the head,
+
+    so a decision handled again after its transaction rolled back leaves the one approval commit it made the first time (PBI 412).
+
     <code>/changes</code> keeps the lock where it was,
 
     and the stage that asked gets the note in its findings.
@@ -6022,6 +6026,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       <td>Unlock signed-off scenarios,
 
       which sends the item back to Specify and then to the Product Owner again.
+
+      Run detail's Controls offer Unlock scenarios only while the item's open run has a lock,
+
+      and it needs a reason.
+
+      The unlock clears the run's lock,
+
+      the files it locked and its sign-off,
+
+      sets the run's next stage to Specify,
+
+      and moves the item to Queued on the same run,
+
+      with its branch and its PR.
+
+      An open question on the item closes,
+
+      with a note saying the scenarios were unlocked.
+
+      An attempt the unlock stopped is never resumed,
+
+      so the next claim at its stage starts the stage afresh.
+
+      Specify rewrites the scenarios from the branch as it stands,
+
+      and its brief carries the operator's reason.
+
+      As after <code>/changes</code>, it must change or delete a feature file,
+
+      or the attempt fails with "an operator unlocked the scenarios, and no feature file changed".
+
+      Red and every later stage wait for a new <code>/approve</code>.
 
       Only the Product Owner signs off scenarios,
 

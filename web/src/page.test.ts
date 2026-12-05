@@ -172,3 +172,20 @@ test("Run detail shows a proposed rewrite beside the current body, the changed w
   assert.match(owner, /<form aria-label="Rewrite acceptance"[^>]*>.*<input[^>]*name="rewrite"[^>]*value="rw-1".*<button[^>]*>Accept rewrite<\/button>/);
   assert.doesNotMatch(renderToString(createElement(RunDetail, { data: { ...data, rewrite: null }, zone: "UTC", now: at })), /Proposed rewrite/);
 });
+
+test("Run detail shows an unlock as an override badge, with who set it, when and why, and an operator's Unlock scenarios button (PBI 358)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-11-30T10:15:00Z");
+  const base = {
+    item: { id: "i", external_id: "358", repo: null, title: "t", state: "Queued" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const render = (d: object) => renderToString(createElement(RunDetail, { data: { ...base, ...d }, zone: "UTC", now: at })).replace(/<!-- -->/g, "");
+  const unlocked = render({ unlocked: { reason: "the refund rule changed", by: "octo", at: at.toISOString() } });
+  assert.match(unlocked, /<p[^>]*><span[^>]*>override<\/span> Unlock scenarios, by octo, at <time[^>]*>2026-11-30 10:15<\/time>: the refund rule changed\./);
+  assert.doesNotMatch(render({}), />override</);
+  const controls = { held: false, stoppable: false, requeueable: false };
+  assert.match(render({ controls: { ...controls, unlockable: true } }), /<form aria-label="Controls"[\s\S]*>Unlock scenarios<\/button>/);
+  assert.doesNotMatch(render({ controls: { ...controls, unlockable: false } }), /Unlock scenarios/);
+});

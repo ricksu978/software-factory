@@ -52,9 +52,12 @@ export async function transitionItem(c: pg.PoolClient, itemId: string, event: It
  * An operator's move to any state, such as a stopped run going to Failed (overrideTo, plan Task 3). It writes like
  * transitionItem, fences the old cell when leaving InProgress, and logs an override event with the reason and its board
  * mirror outbox row, so the worker mirrors it onto the board. An override into SignOff or NeedsInput records the open
- * question of that kind in its payload, so the board's waiting comment quotes it.
+ * question of that kind in its payload, so the board's waiting comment quotes it. `detail.kind` names the item
+ * override behind the move in the payload, such as PBI 358's unlock_scenarios, and `detail.at` times the event.
  */
-export async function overrideItem(c: pg.PoolClient, itemId: string, to: ItemState, actor: Actor, reason: string): Promise<ItemState> {
+export async function overrideItem(
+  c: pg.PoolClient, itemId: string, to: ItemState, actor: Actor, reason: string, detail: { kind?: string; at?: Date } = {},
+): Promise<ItemState> {
   if (!inTx(c)) throw new Error("overrideItem needs a client inside withTx");
   const r = await c.query<{ state: ItemState; external_id: string }>("select state, external_id from item where id = $1 for update", [itemId]);
   if (r.rowCount === 0) throw new Error(`no item ${itemId}`);
@@ -74,7 +77,10 @@ export async function overrideItem(c: pg.PoolClient, itemId: string, to: ItemSta
         [itemId, waitKind],
       )).rows[0]?.body
     : undefined;
-  const eventId = await appendEvent(c, { ...actor, itemId, kind: "override", payload: { from, to: target, reason, ...(question ? { question } : {}) } });
+  const eventId = await appendEvent(c, {
+    ...actor, itemId, kind: "override", at: detail.at,
+    payload: { from, to: target, reason, ...(question ? { question } : {}), ...(detail.kind ? { kind: detail.kind } : {}) },
+  });
   await writeOutboxRows(c, CONSUMER.boardMirror, eventId, [itemId]);
   logAfterCommit(c, r.rows[0].external_id, from, target, "override");
   return target;

@@ -280,6 +280,7 @@ export interface RepoHost {
   /**
    * PBI 365: commits `files` to `branch` in one commit on top of the branch's head, each file's text its whole new
    * content, and answers the new commit's sha. The control plane writes an approved feature change request this way.
+   * When every file already reads the same at the head, no commit is made and the head's sha is answered (PBI 412).
    */
   commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>;
   defaultBranchSha(repo: string): Promise<string>;

@@ -381,6 +381,17 @@ describe("githubRepoHost", () => {
     assert.deepEqual(by("PATCH /repos/{owner}/{repo}/git/refs/{ref}"), { owner: "o", repo: "r", ref: "heads/factory/x-r1", sha: "new1", force: false });
   });
 
+  test("commitFiles makes no commit and answers the head when the new tree is the head's (PBI 412)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "head1" } }),
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": () => ({ tree: { sha: "tree1" } }),
+      "POST /repos/{owner}/{repo}/git/trees": () => ({ sha: "tree1" }),
+    });
+    const sha = await host.commitFiles({ repo: "o/r", branch: "factory/x-r1", message: "m", files: [{ path: "a.feature", text: "A" }] });
+    assert.equal(sha, "head1");
+    assert.deepEqual(calls.filter((c) => c.route.startsWith("POST /repos/{owner}/{repo}/git/commits") || c.route.startsWith("PATCH")), []);
+  });
+
   test("readFile decodes a file and gives null for a missing one", async () => {
     const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/contents/{path}": (p) => (p.path === "a.txt" ? { type: "file", content: b64("hi") } : (() => { throw Object.assign(new Error("404"), { status: 404 }); })()) });
     assert.equal(await host.readFile("o/r", "main", "a.txt"), "hi");
