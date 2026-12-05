@@ -218,6 +218,10 @@ Given(
   /^item "([^"]+)"(?: titled "([^"]+)")? moved to FeatureChangeRequest (\d+ (?:days?|hours?)(?: and \d+ (?:days?|hours?))?) ago(?:, then the Product Owner approved the change and it is "([^"]+)")?$/,
   long,
   async function (name: string, title: string | undefined, ago: string, approved: string | undefined) {
+    // PBI 407's scenarios set up their items on PBI 89's control plane, through `movedToFeatureChangeRequest`.
+    type Own = (name: string, agoMs: number, title: string | undefined, approved: string | undefined) => Promise<void>;
+    const own = (this as { movedToFeatureChangeRequest?: Own }).movedToFeatureChangeRequest;
+    if (own) return own(name, duration(ago), title, approved);
     await moveToFeatureChangeRequest(this, name, duration(ago), title);
     if (approved) await approve(this, name, approved);
   },
