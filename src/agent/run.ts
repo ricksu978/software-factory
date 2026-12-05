@@ -43,6 +43,34 @@ export type AgentArgs = {
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 
+/** A command that runs a test suite: a test runner, or an npm script or make target named for one (PBI 437). */
+const TEST_RUN = /\b(test|tests|bdd|spec|cucumber(-js)?|jest|vitest|mocha|pytest|playwright)\b/;
+
+/**
+ * PBI 437: the Bash command a tool call starts in the background, when it is a test run, or null. An agent that starts a
+ * test run in the background may then wait on its log for a line that never comes, so the cell runs those itself.
+ */
+export function backgroundTestRun(input: unknown): string | null {
+  const i = input as { command?: unknown; run_in_background?: unknown } | null;
+  if (!i || i.run_in_background !== true || typeof i.command !== "string") return null;
+  return TEST_RUN.test(i.command) ? i.command : null;
+}
+
+/** What the agent hears in place of its background test run's output: the cell runs it, and says how it ended. */
+export const BACKGROUND_RUN_TAKEN = (command: string) =>
+  `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.`;
+
+/** PBI 437: a PreToolUse hook that hands each background test run the call starts to `backgroundRun`, in its place. */
+function backgroundRunHooks(backgroundRun: (command: string) => void): Options["hooks"] {
+  return { PreToolUse: [{ matcher: "Bash", hooks: [async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const command = backgroundTestRun(input.tool_input);
+    if (command === null) return {};
+    backgroundRun(command);
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command) } };
+  }] }] };
+}
+
 // Unix seconds, as the SDK reports resetsAt. A rejection with no reset time waits 5 hours, as Task 12 does for usage.
 const FALLBACK_WAIT_S = 5 * 3600;
 
@@ -92,7 +120,8 @@ export function agentOptions(a: AgentArgs): Options {
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
   const agents = factoryAgent(a.agent);
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
-    disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}) };
+    disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}),
+    ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}) };
 }
 
 /** Folds a call's messages into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */

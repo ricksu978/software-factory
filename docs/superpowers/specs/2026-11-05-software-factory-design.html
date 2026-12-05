@@ -4789,6 +4789,16 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     The next attempt's brief carries that finding (PBI 399).
 
+    A test run a stage's agent starts in the background gets the same limit, since the cell runs it in the agent's place.
+
+    Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
+
+    so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.
+
+    The stage goes on with the run's exit status and its last lines of output,
+
+    or, when the cell stopped the run at its limit, with the message a gate command gets then (PBI 437).
+
     This repo sets 40.
 
     <span class="tag call">My call</span></li>

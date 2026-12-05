@@ -4455,6 +4455,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `{"type":"factory_brief","prompt":...}` from `src/agent/brief.ts`,
     which `onMessage` hears first,
     so the transcript page shows the brief each call was given.
+  - Since PBI 437 a cell call given `AgentArgs.backgroundRun` gets a `PreToolUse` hook on `Bash`.
+    A tool call with `run_in_background: true` whose command is a test run,
+    one that names a test runner or a script such as `test` or `bdd`,
+    is denied,
+    and its command goes to `backgroundRun`,
+    with a reason that tells the agent the cell runs it and hands it the run's result once it has ended.
+    The engine's `ask` runs each such command through its `shell` within `command_timeout_minutes`.
+    Once a run has ended,
+    a call still going 5 minutes later (`RUN_GRACE_MS`, on the engine's `sleep`),
+    as one waiting on the run's log for a line that never comes,
+    is aborted on a signal of its own,
+    so the run's abort stays for stops and lost leases.
+    Once the call is over and every run it started has ended,
+    `ask` makes a next call, resuming the session,
+    whose prompt is `backgroundRunResult`'s:
+    the run's exit status and its last 40 lines,
+    the last one whether or not a line end follows it,
+    or `stoppedFinding`'s message when the cell stopped the run at its limit.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

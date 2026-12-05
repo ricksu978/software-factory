@@ -262,6 +262,25 @@ export function stoppedFinding(what: string, command: string, minutes: number, o
   return `${stoppedAt(what, command, minutes)}: it was still running, so it neither passed nor failed. Make it finish within ${minutes} minute${minutes === 1 ? "" : "s"}, or, if it needs longer, raise \`command_timeout_minutes\` in .factory/config.yml.${tail ? ` The last of its output:\n${tail}` : ""}`;
 }
 
+/** How long a call may go on after a test run it started in the background has ended, before the cell aborts it (PBI 437). */
+export const RUN_GRACE_MS = 5 * 60_000;
+/** How many of a background test run's last lines of output the stage gets with its exit status (PBI 437). */
+const RUN_TAIL_LINES = 40;
+
+/**
+ * PBI 437: what the stage hears once a test run its agent started in the background has ended: its exit status and its
+ * last lines of output, the last one whether or not a line end follows it, or the gate's message when the cell stopped
+ * the run at its time limit.
+ */
+export function backgroundRunResult(command: string, r: ShResult, minutes: number): string {
+  const what = "the test run you started in the background";
+  if (r.stopped) return `${stoppedFinding(what, command, minutes, r.out)}\n\nThe run is over, so carry on with your stage from here.`;
+  const tail = r.all.replace(/\s+$/, "").split("\n").slice(-RUN_TAIL_LINES).join("\n").slice(-2000);
+  return [`The cell ran ${what}, \`${command}\`, and it has ended: it exited ${r.code}.`,
+    tail ? `The last lines of its output:\n\n${fenced(tail)}` : "It printed nothing.",
+    "The run is over and its log will say no more, so carry on with your stage from here."].join("\n\n");
+}
+
 const stoppedAt = (what: string, command: string, minutes: number) =>
   `the cell stopped ${what} \`${command}\` at its time limit of ${minutes} minute${minutes === 1 ? "" : "s"}`;
 
@@ -846,6 +865,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const failedRun = (what: string, command: string, r: ShResult) =>
     r.stopped ? stoppedFinding(what, command, limitMinutes, r.out) : `${what} exited ${r.code}: ${r.out.trim()}`;
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // The wait after a background test run ends never holds the process open once the call it waits on is over (PBI 437).
+  const graceSleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref()));
   const started = d.now().getTime();
   const abort = new AbortController();
   // Aborted only when the lease is lost or can't be renewed, never by a stop: a stopped cell still pushes its work in
@@ -1006,9 +1027,28 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // `resume` carries on an earlier call's session, as the PR review's restate does (PBI 190).
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string): Promise<AgentResult> =>
-    settle(await meter.ask({ prompt, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools, signal: abort.signal,
-      ...(resume ? { resume } : {}) }));
+  // PBI 437: each test run the call starts in the background, the cell runs within the repo's limit. Once one has ended,
+  // a call still going RUN_GRACE_MS later, as one waiting on the run's log for a line that never comes, is aborted. Once
+  // the call is over and its runs have ended, the stage goes on with a call that hands it their results.
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string): Promise<AgentResult> => {
+    let next = prompt;
+    let session = resume;
+    for (;;) {
+      const runs: Promise<string>[] = [];
+      const call = new AbortController();
+      let over = false;
+      const backgroundRun = (command: string) => {
+        const ended = exec(command).then((r) => backgroundRunResult(command, r, limitMinutes));
+        runs.push(ended);
+        void ended.then(() => graceSleep(RUN_GRACE_MS)).then(() => { if (!over) call.abort(new Error(`the agent's call was still going ${RUN_GRACE_MS / 60_000} minutes after its test run \`${command}\` ended`)); });
+      };
+      const r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
+        signal: AbortSignal.any([abort.signal, call.signal]), backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
+      if (!runs.length) return r;
+      next = (await Promise.all(runs)).join("\n\n");
+      session = r.sessionId ?? session;
+    }
+  };
   // A stage's own prompted call, or the merge pass's. Its text is the stage's message on Floor, so a judge's or the
   // risk classifier's output, which go through ask or settle alone, never shows there.
   const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string): Promise<AgentResult> => {

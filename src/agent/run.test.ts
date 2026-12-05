@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
 import { agentOptions, foldMessages, haikuJudge, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
@@ -316,4 +316,36 @@ test("a call's transcript starts with the brief it was given, which onMessage he
   const lines = r.transcript.trimEnd().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(lines, [{ type: BRIEF_TYPE, prompt: "Write the <b>feature</b> files" }, ...msgs]);
   assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
+});
+
+describe("a test run the call starts in the background (PBI 437)", () => {
+  const preToolUse = (o: ReturnType<typeof agentOptions>) => {
+    const m = o.hooks?.PreToolUse?.find((x) => x.matcher === "Bash");
+    assert.ok(m, "no PreToolUse hook on Bash");
+    return (tool_input: unknown) => m.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input, tool_use_id: "t", session_id: "s", transcript_path: "", cwd: "." } as never,
+      "t", { signal: new AbortController().signal });
+  };
+
+  test("a background test run goes to the cell, and the agent is told the cell hands it the run's result", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const out = await hook({ command: "npm run bdd 2>&1 | tee /tmp/bdd.log", run_in_background: true }) as any;
+    assert.deepEqual(runs, ["npm run bdd 2>&1 | tee /tmp/bdd.log"]);
+    assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /cell/);
+  });
+
+  test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    assert.deepEqual(await hook({ command: "npm test" }), {});
+    assert.deepEqual(await hook({ command: "npm test", run_in_background: false }), {});
+    assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
+    assert.deepEqual(runs, []);
+  });
+
+  test("a call given no hand, and a judge, get no hook", () => {
+    assert.equal(agentOptions({ ...base, mode: "cell" }).hooks, undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);
+  });
 });
