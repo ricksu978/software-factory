@@ -8320,18 +8320,21 @@ from spec §6 rows 1 to 7:
 
 **Retro after close (PBI 451).**
 `src/control/retro.ts` runs a Retro on each PBI after it closes.
-- Every close goes through the state machine. `transitionItem` and `overrideItem` call `settleFinalStage` on every move, in the move's transaction.
+- Every close goes through the state machine.
+  `transitionItem` and `overrideItem` call `settleFinalStage` on every move, in the move's transaction.
   A move to Done stores `item.final_stage` Done, as the scheduler's `dod_verified` or an operator's override does.
   A move to Abandoned from Queued or later stores Not Done: the Product Owner's withdrawal (issue closed, label off, PR closed) or a timed-out wait.
   A move to Abandoned from Eligible or NotReady stores nothing, since that item was never worked on and may return.
-  A close queues a `retro` row due at once, unless the item is a Split parent. A close handled twice queues no second Retro.
+  A close queues a `retro` row due at once, unless the item is a Split parent.
+  A close handled twice queues no second Retro.
   A move from Done or Abandoned to an open state clears `final_stage`, so the next close queues a new Retro.
   A move between Done and Abandoned only changes it.
 - The poller's "closing split parents" step closes a Split parent once every child it filed has closed (`closedChildren`, `closeSplitParent`).
   All Done goes through `children_done` to Done, as before.
   A mix goes through `children_done` to Done with the final stage Partially Done.
   All Not Done goes through the new `children_not_done` edge to Abandoned, and the parent issue is left open.
-  The comment names each child that closed as Not Done. A parent that is itself a child closes its own parent on a later poll.
+  The comment names each child that closed as Not Done.
+  A parent that is itself a child closes its own parent on a later poll.
 - The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
