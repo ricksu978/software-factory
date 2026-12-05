@@ -383,6 +383,20 @@ async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: str
   }
 }
 
+const JOB = "GET /repos/{owner}/{repo}/actions/jobs/{job_id}";
+const REREQUEST = "POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest";
+const RERUN_FAILED_JOBS = "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs";
+
+/**
+ * PBI 420: why GitHub refused `request`, one of the re-run's requests by its route, such as
+ * "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs", from the error Octokit threw.
+ * Stub: for now this is the first line of the error's message, as before PBI 420.
+ */
+export function refusedReason(e: unknown, request: string): string {
+  void request;
+  return (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
+}
+
 /**
  * PBI 233: re-runs each named check that failed on `sha`. A named check that didn't fail on `sha` is refused before any
  * re-run starts. A GitHub Actions check run's id is its job's id. Re-running one job starts a new attempt of its whole
@@ -401,27 +415,28 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   if (missing.length) throw new Error(`no failed check named ${missing.join(", ")} on ${sha}`);
   const rerun = new Set<string>();
   const refused = new Map<string, string>();
-  const why = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
   const byWorkflowRun = new Map<number, string[]>();
   for (const c of failed.filter((x) => names.includes(x.name))) {
+    let request = JOB;
     try {
       if (c.app?.slug === "github-actions") {
-        const runId = (await gh.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}", { ...r, job_id: c.id })).data.run_id as number;
+        const runId = (await gh.request(JOB, { ...r, job_id: c.id })).data.run_id as number;
         byWorkflowRun.set(runId, [...(byWorkflowRun.get(runId) ?? []), c.name]);
       } else {
-        await gh.request("POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest", { ...r, check_run_id: c.id });
+        request = REREQUEST;
+        await gh.request(REREQUEST, { ...r, check_run_id: c.id });
         rerun.add(c.name);
       }
     } catch (e) {
-      refused.set(c.name, why(e));
+      refused.set(c.name, refusedReason(e, request));
     }
   }
   for (const [runId, checks] of byWorkflowRun) {
     try {
-      await gh.request("POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs", { ...r, run_id: runId });
+      await gh.request(RERUN_FAILED_JOBS, { ...r, run_id: runId });
       for (const x of checks) rerun.add(x);
     } catch (e) {
-      for (const x of checks) refused.set(x, why(e));
+      for (const x of checks) refused.set(x, refusedReason(e, RERUN_FAILED_JOBS));
     }
   }
   // A name two check runs share counts as re-run when either was.
