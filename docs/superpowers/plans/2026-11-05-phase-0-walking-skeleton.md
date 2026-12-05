@@ -2656,7 +2656,7 @@ export interface RepoHost {
   prState(repo: string, prNumber: number, trustedLogins: string[]): Promise<{ merged: boolean; mergeSha: string | null; open: boolean; mergeable: boolean | null; lastChangesRequestedAt: string | null }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
-  commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>; // one commit of every file on the branch's head, the ref moved without force, answering the new sha (PBI 365)
+  commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>; // one commit of every file on the branch's head, the ref moved without force, answering the new sha (PBI 365), or the head's when every file already reads the same there (PBI 412)
   defaultBranchSha(repo: string): Promise<string>;
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>; // every comment in the PR's unresolved review threads, then the standing review summaries (Run contract 10)
   prReviews(repo: string, prNumber: number): Promise<Review[]>; // the PR's submitted reviews, oldest first, so the PR review finds the last round the factory posted (PBI 318)
@@ -7574,6 +7574,9 @@ from spec §6 rows 1 to 7:
       Approve commits each file's proposed version to the run's branch with `RepoHost.commitFiles`,
       in one commit on top of the branch's head,
       and moves `features_lock_sha` to it.
+      When every file already reads the same at the head, `commitFiles` adds no commit and answers the head,
+      the GitHub adapter when the new tree is the head's and the fake when each file reads the same at the head or below it,
+      so a decision handled again after its transaction rolled back leaves one approval commit (PBI 412).
       Changes keeps the lock,
       and sets `retry_carry` on the run's last attempt,
       other than a merge pass,
