@@ -56,6 +56,29 @@ describe("fakeRepoHost", () => {
     assert.deepEqual(await host.openReviewComments("octo/repo", 1), [{ ...comment, threadId: "open" }]);
   });
 
+  test("commitFiles adds no commit and answers the head when every file reads the same there, below the head included (PBI 412)", async () => {
+    const host = fakeRepoHost();
+    host.files.set("o/r@c1:a.feature", "A");
+    host.files.set("o/r@c2:src/x.ts", "x");
+    host.parents.set("o/r@c2", "c1");
+    host.branches.set("o/r@b", ["c1", "c2"]);
+    assert.equal(await host.commitFiles({ repo: "o/r", branch: "b", message: "m", files: [{ path: "a.feature", text: "A" }] }), "c2");
+    assert.deepEqual(host.branches.get("o/r@b"), ["c1", "c2"]);
+  });
+
+  test("commitFiles adds one commit when any file differs, and none when the same files come again (PBI 412)", async () => {
+    const host = fakeRepoHost();
+    host.files.set("o/r@c1:a.feature", "A");
+    host.files.set("o/r@c1:b.feature", "B");
+    host.branches.set("o/r@b", ["c1"]);
+    const files = [{ path: "a.feature", text: "A" }, { path: "b.feature", text: "B2" }];
+    const first = await host.commitFiles({ repo: "o/r", branch: "b", message: "m", files });
+    assert.notEqual(first, "c1");
+    assert.equal(await host.commitFiles({ repo: "o/r", branch: "b", message: "m", files }), first);
+    assert.deepEqual(host.branches.get("o/r@b"), ["c1", first]);
+    assert.equal(await host.readFile("o/r", first, "b.feature"), "B2");
+  });
+
   const repo = "octo/repo";
 
   test("a posted review is one of the PR's reviews, by the factory's bot, and prReviews lists them oldest first (PBI 318)", async () => {

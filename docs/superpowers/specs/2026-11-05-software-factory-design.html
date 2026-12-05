@@ -2562,6 +2562,10 @@ Feature: Export invoices to CSV
 
     so every later gate compares the feature files against the new lock.
 
+    When the branch's head already holds every proposed file as proposed, no commit is added and the lock moves to the head,
+
+    so a decision handled again after its transaction rolled back leaves the one approval commit it made the first time (PBI 412).
+
     <code>/changes</code> keeps the lock where it was,
 
     and the stage that asked gets the note in its findings.

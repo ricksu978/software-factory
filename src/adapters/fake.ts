@@ -202,6 +202,14 @@ export function fakeRepoHost(): RepoHost & {
     return found;
   };
   const url = (p: FakePr) => `https://github.com/${p.repo}/pull/${p.number}`;
+  /** A file's text at a commit: the nearest commit at or below it, by `parents`, that holds the file (PBI 412). */
+  const fileAt = (repo: string, sha: string, path: string): string | null => {
+    for (let at: string | undefined = sha; at; at = parents.get(`${repo}@${at}`)) {
+      const text = files.get(`${repo}@${at}:${path}`);
+      if (text !== undefined) return text;
+    }
+    return null;
+  };
 
   return {
     prs,
@@ -302,9 +310,12 @@ export function fakeRepoHost(): RepoHost & {
       return files.get(`${repo}@${ref}:${path}`) ?? null;
     },
     async commitFiles({ repo, branch, files: changed }) {
-      // A branch's line in `branches`, oldest first: the new commit goes on its head, holding the files given.
+      // A branch's line in `branches`, oldest first: the new commit goes on its head, holding the files given. When every
+      // file already reads the same at the head, no commit is added and the head is answered (PBI 412).
       const line = branches.get(`${repo}@${branch}`);
       if (!line?.length) throw new Error(`no branch ${branch} in ${repo}`);
+      const top = line.at(-1)!;
+      if (changed.every((f) => fileAt(repo, top, f.path) === f.text)) return top;
       const sha = `commit-${branch}-${line.length + 1}`;
       parents.set(`${repo}@${sha}`, line.at(-1)!);
       for (const f of changed) files.set(`${repo}@${sha}:${f.path}`, f.text);
