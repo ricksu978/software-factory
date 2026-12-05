@@ -116,10 +116,18 @@ const LATEST_DECISION = `(select q.decision from question q where q.item_id = i.
 const MAIN_BREAK_BUG = `exists (select from main_break b where b.bug_item_id = i.id and b.cleared_at is null)`;
 // PBI 320: an item is final-stage on its own while its open run's PR is open and it's in the review loop: InReview,
 // or Queued or InProgress with next_stage at address. A passed address leaves next_stage there (stageAfter), so the
-// pr-review the same claim runs after it counts too.
+// pr-review the same claim runs after it counts too. PBI 494: a CI failure on address's commit sends the run back to
+// Green, and the same claim runs green, self-review and open-pr before the PR review. An item at the green, self-review
+// or open-pr that address runs again is final-stage too, Queued because its claim ended at a boundary or InProgress,
+// with its PR still open. The run having an address attempt is what tells it apart from a first claim's: open-pr
+// records pr_number before it passes, and open-pr's or the first pr-review's findings send that claim back to green
+// with the PR open, but nobody has reviewed it yet. The attempt needn't have passed: address ends it failed when CI
+// fails on a commit it didn't change. Before its PR first opened the run has no pr_number, so an item isn't either.
 const OWN_FINAL_STAGE = `exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null
          and (i.state = 'InReview'
-           or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')))`;
+           or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')
+           or (i.state in ('Queued', 'InProgress') and r.next_stage in ('green', 'self-review', 'open-pr')
+             and exists (select from stage_run s where s.run_id = r.id and s.stage_id = 'address'))))`;
 // The states in which an item's dependencies stand. A Done, Accepted, Failed, Abandoned or Split item lends no one its
 // group or priority, and a dependency isn't followed through it.
 const LIVE = `i.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview')`;
