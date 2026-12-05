@@ -1383,6 +1383,96 @@ stateDiagram-v2
 
     <span class="tag yours">Yours</span></li>
 
+    <li><b>Retro.</b>
+
+    When a PBI closes as Done, Not Done or Partially Done,
+
+    it keeps that final stage,
+
+    and the factory queues a Retro on it in the same transaction (PBI 451).
+
+    The close,
+
+    its final stage and its board status never wait for the Retro.
+
+    The worker sweeps the queued Retros on its tick.
+
+    Each is one agent call on the coding model,
+
+    at the effort set when it runs,
+
+    with no tools.
+
+    The call gets the PBI's title and the records of its run,
+
+    today each stage attempt's transcript by stage and attempt,
+
+    with how it ended and what it spent.
+
+    It answers with one JSON object holding "What went well" and "What can be improved".
+
+    Each item under "What can be improved" says whether it is a mistake or an inefficiency,
+
+    the stage it was in,
+
+    and the record that shows it.
+
+    A reply missing a section,
+
+    or with an improvement missing its kind,
+
+    stage or record,
+
+    or with a kind other than those two,
+
+    isn't recorded.
+
+    A call that fails,
+
+    can't be read or never starts is tried again 15 minutes later,
+
+    and each later try waits twice as long,
+
+    up to a day.
+
+    One stopped by a usage limit is tried again when the limit resets.
+
+    A Retro never changes the PBI's final stage.
+
+    A split parent gets no Retro of its own,
+
+    since each of its children gets one.
+
+    It closes once every child it filed has closed:
+
+    Done when they all closed as Done,
+
+    Not Done when they all closed as Not Done,
+
+    and Partially Done otherwise.
+
+    A Split parent that reaches Done through <code>children_done</code> closes the same way.
+
+    A close handled twice queues one Retro.
+
+    Each Retro call records its model,
+
+    effort,
+
+    tokens,
+
+    cost and time in <code>retro_call</code>,
+
+    a failed one included,
+
+    as a readiness check does.
+
+    Until Not Done is a state of its own,
+
+    a PBI closed as Not Done is stored as Abandoned with its final stage.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Assignment.</b>
 
     While an item is in the factory,
@@ -8114,7 +8204,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       lease_generation,
 
-      lease_expires</td></tr>
+      lease_expires,
+
+      final_stage (Done, Not Done or Partially Done once the item closes, null while it is open, PBI 451)</td></tr>
 
       <tr><td>run</td>
 
@@ -8325,6 +8417,62 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       <code>child</code> is the title of the proposed split child it judged.
 
       Both are null on a split call and on a check recorded before PBI 348.</td></tr>
+
+      <tr><td>retro</td>
+
+      <td>id,
+
+      item_id,
+
+      queued_at,
+
+      due_at,
+
+      tries,
+
+      body,
+
+      recorded_at.
+
+      The Retro queued for an item in the transaction that closed it (PBI 451).
+
+      <code>due_at</code> is when the sweep next tries it,
+
+      <code>tries</code> counts its calls,
+
+      and <code>body</code> holds its "What went well" and "What can be improved" once a reply could be read.
+
+      An item has at most one Retro waiting.</td></tr>
+
+      <tr><td>retro_call</td>
+
+      <td>id,
+
+      retro_id,
+
+      item_id,
+
+      outcome,
+
+      model,
+
+      effort,
+
+      tokens_in,
+
+      tokens_out,
+
+      cost_usd,
+
+      ran_at.
+
+      One row per Retro agent call,
+
+      written whether it was recorded, unreadable, failed or stopped by a usage limit,
+
+      as <code>readiness_check</code> is for the gate (PBI 451).
+
+      A call that never started records no tokens and a cost of nothing.</td></tr>
 
       <tr><td>item_split</td>
 

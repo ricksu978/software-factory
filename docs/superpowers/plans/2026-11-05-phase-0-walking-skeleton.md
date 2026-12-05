@@ -8318,6 +8318,29 @@ from spec §6 rows 1 to 7:
 - [ ] **Step 5:
   Commit** `test: walking skeleton end to end`.
 
+**Retro after close (PBI 451).**
+`src/control/retro.ts` runs a Retro on each PBI after it closes.
+- `closeItem` closes an item as Done or Not Done in one transaction.
+  It stores `item.final_stage`, moves the item to Done, or to Abandoned for Not Done, queues a `retro` row due at once, and logs a `closed` event.
+  After the commit it sets the board status to the final stage's name.
+  A close handled twice changes nothing and queues no second Retro.
+- Each split parent that filed the item as a child closes with it once all its filed children have closed: Done, Not Done, or Partially Done for a mix.
+  A parent gets no Retro, and a parent that is itself a child closes its own parent the same way.
+- `transitionItem` and `overrideItem` call `recordClose` on any move into Done, so the scheduler's `dod_verified` queues a Retro.
+  A Split parent's `children_done` stores Done and queues none.
+- The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
+  `stageRecords` names each stage attempt's transcript with its status, tokens, cost and last message.
+  The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
+- The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.
+  `parseRetro` takes one JSON object with both sections.
+  Every improvement must have a kind of `mistake` or `inefficiency`, a stage and a record.
+- Each call writes a `retro_call` row with its outcome, model, effort, tokens, cost and time.
+  A call that throws before it starts records no tokens and no cost.
+  A reply that fails or can't be read is tried again after `retryDelayMs`: 15 minutes, doubling, up to a day.
+  A usage limit waits for its reset.
+  A Retro never touches the final stage.
+- Tests: `src/control/retro.test.ts` and `features/pbi-451-retro-after-close.feature`.
+
 ---
 
 ### Task 18: First live item, locally

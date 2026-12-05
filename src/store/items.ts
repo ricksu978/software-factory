@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { next, overrideTo, type ItemEvent, type ItemState } from "../core/states.ts";
 import { transitionLine } from "../control/console-log.ts";
+import { recordClose } from "../control/retro.ts";
 import { inTx, runAfterCommit } from "./db.ts";
 import { appendEvent, type Actor } from "./events.ts";
 import { CONSUMER, writeOutboxRows } from "./outbox.ts";
@@ -42,6 +43,9 @@ export async function transitionItem(c: pg.PoolClient, itemId: string, event: It
   if (from === "NeedsInput" && to === "Accepted") {
     await c.query("update question set closed_at = now() where item_id = $1 and answer is null and closed_at is null", [itemId]);
   }
+  // An item that reaches Done closes there, and its Retro is queued in the same commit (PBI 451). A Split parent closes
+  // with no Retro of its own, since each of its children gets one.
+  if (to === "Done") await recordClose(c, itemId, "Done", null, from !== "Split");
   const eventId = await appendEvent(c, { ...actor, itemId, kind: "transition", payload: { ...detail, from, to, event } });
   await writeOutboxRows(c, CONSUMER.boardMirror, eventId, [itemId]);
   logAfterCommit(c, r.rows[0].external_id, from, to, event);
@@ -68,6 +72,8 @@ export async function overrideItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, target]);
   }
+  // An operator's move to Done closes the item there too, and queues its Retro unless it is a Split parent (PBI 451).
+  if (target === "Done") await recordClose(c, itemId, "Done", detail.at ?? null, from !== "Split");
   // An override into a wait quotes the item's open question on the board, as a transition into one does, so the
   // worker's board mirror reads it from the payload as it was when the override committed.
   const waitKind = target === "SignOff" ? "sign_off" : target === "NeedsInput" ? "needs_input" : null;

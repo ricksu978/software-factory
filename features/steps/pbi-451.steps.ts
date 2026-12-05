@@ -19,6 +19,7 @@
 // - A call that ends in an API error is a result that isn't ok, and a call stopped by a usage limit is one with
 //   `limit.resetsAt`, as runAgent reports them. A call that fails before using any tokens throws, as a run that never
 //   started does. A call nothing is scripted for ends in an API error.
+// - The sweep runs every Retro due in the database, so each scenario starts with none waiting.
 // - Retros recorded are retrosOf's, calls recorded are retroCalls's, and a Retro waiting to finish or to be tried
 //   again is retroWaiting's: waiting to be tried again means at least one call was made for it.
 import { After, Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
@@ -182,6 +183,10 @@ async function splitInto(world: object, parent: string, children: string[]): Pro
 Before({ tags: "@pbi-451", ...long }, async function () {
   const db = await testDb();
   assert.ok(db, "src/store/test-db.ts doesn't exist");
+  // A worker's scenarios share its database one at a time, and the sweep runs every Retro due in it. Retros an earlier
+  // scenario left waiting, this feature's or any item another feature moved to Done, are cleared, so no scenario's
+  // agent is called for an item it doesn't hold.
+  await db.pool.query("delete from retro where recorded_at is null");
   const c = ctx(this);
   c.sourceId = (await db.pool.query<{ id: string }>(
     "insert into backlog_source (adapter, url) values ('fake', 'test:pbi-451:' || gen_random_uuid()) returning id",

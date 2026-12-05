@@ -1,0 +1,179 @@
+// PBI 451: a Retro runs after each PBI closes.
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { fakeBacklog } from "../adapters/fake.ts";
+import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { withTx } from "../store/db.ts";
+const system = { actor: "system" as const, actorId: "unit" };
+import { transitionItem } from "../store/items.ts";
+import { dbTest, startTestDb } from "../store/test-db.ts";
+import {
+  closeItem, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
+  runDueRetros, stageRecords, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps,
+} from "./retro.ts";
+
+const readable = JSON.stringify({
+  "What went well": [{ text: "Specify covered every criterion" }],
+  "What can be improved": [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript" }],
+});
+
+describe("parseRetro", () => {
+  test("reads both sections", () => {
+    assert.deepEqual(parseRetro(readable), {
+      wentWell: [{ text: "Specify covered every criterion" }],
+      canBeImproved: [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript" }],
+    });
+  });
+
+  test("reads the object out of prose or a code fence around it", () => {
+    assert.ok(parseRetro("Here it is:\n```json\n" + readable + "\n```"));
+  });
+
+  test("takes empty sections, but not a missing one", () => {
+    assert.deepEqual(parseRetro('{"What went well": [], "What can be improved": []}'), { wentWell: [], canBeImproved: [] });
+    assert.equal(parseRetro('{"What went well": []}'), null);
+    assert.equal(parseRetro('{"What can be improved": []}'), null);
+  });
+
+  test("turns down text that isn't one JSON object", () => {
+    for (const t of ["I am not sure", "[]", "{not json}", ""]) assert.equal(parseRetro(t), null, t);
+  });
+
+  test("turns down an improvement without a known kind, a stage or a record", () => {
+    const improvement = { text: "t", kind: "mistake", stage: "Green", record: "r" };
+    for (const broken of [{ kind: undefined }, { kind: "bad luck" }, { stage: "" }, { record: " " }, { text: "" }]) {
+      const reply = JSON.stringify({ "What went well": [], "What can be improved": [{ ...improvement, ...broken }] });
+      assert.equal(parseRetro(reply), null, JSON.stringify(broken));
+    }
+    const ok = JSON.stringify({ "What went well": [], "What can be improved": [{ ...improvement, kind: "inefficiency" }] });
+    assert.equal(parseRetro(ok)?.canBeImproved[0].kind, "inefficiency");
+  });
+});
+
+describe("retroPrompt", () => {
+  test("names the item, each record by stage and the reply asked for", () => {
+    const p = retroPrompt("Checkout", [{ stage: "Green", record: "Green attempt 2 transcript", detail: "failed" }]);
+    for (const s of ['"Checkout"', "Stage: Green. Record: Green attempt 2 transcript. failed", "What went well", "What can be improved", "mistake", "inefficiency"]) {
+      assert.ok(p.includes(s), s);
+    }
+  });
+});
+
+describe("parentFinal", () => {
+  test("is Done or Not Done when every child agrees, and Partially Done for a mix", () => {
+    assert.equal(parentFinal(["Done", "Done"]), "Done");
+    assert.equal(parentFinal(["Not Done", "Not Done"]), "Not Done");
+    assert.equal(parentFinal(["Done", "Not Done"]), "Partially Done");
+    assert.equal(parentFinal(["Partially Done", "Partially Done"]), "Partially Done");
+  });
+});
+
+describe("retryDelayMs", () => {
+  test("doubles from the base with each try, up to the most", () => {
+    assert.equal(retryDelayMs(1), RETRY_BASE_MS);
+    assert.equal(retryDelayMs(2), 2 * RETRY_BASE_MS);
+    assert.equal(retryDelayMs(30), RETRY_MAX_MS);
+  });
+});
+
+describe("the Retro queue", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  let sourceId: string;
+  const at = new Date("2026-12-05T12:00:00Z");
+
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+  beforeEach(async () => {
+    await db.pool.query("truncate item, backlog_source cascade");
+    sourceId = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+  });
+
+  let n = 451;
+  async function item(state: string): Promise<string> {
+    return (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state) values ($1, $2, 't', $3) returning id", [sourceId, String(n++), state],
+    )).rows[0].id;
+  }
+
+  function deps(replies: (AgentResult | Error)[], now = at): RetroDeps & { calls: AgentArgs[] } {
+    const calls: AgentArgs[] = [];
+    return {
+      pool: db.pool, board: { ...fakeBacklog().adapter, setStatus: async () => {} }, model: "claude-opus-5-5", now: () => now, records: async () => [], calls,
+      agent: async (a) => {
+        const r = replies[calls.length];
+        calls.push(a);
+        if (r instanceof Error) throw r;
+        return r;
+      },
+    };
+  }
+  const result = (r: Partial<AgentResult>): AgentResult => ({
+    ok: true, text: readable, costUsd: 0.05, tokensIn: 100, tokensOut: 10, model: "claude-opus-5-5", limit: null, usage: null, transcript: "", ...r,
+  });
+
+  test("an item that reaches Done through the state machine closes there and has its Retro queued", async () => {
+    const id = await item("Accepted");
+    await withTx(db.pool, (c) => transitionItem(c, id, "dod_verified", system));
+    assert.equal(await finalStageOf(db.pool, id), "Done");
+    assert.equal((await retroWaiting(db.pool, id))?.tries, 0);
+  });
+
+  test("a Split parent that reaches Done closes with no Retro", async () => {
+    const id = await item("Split");
+    await withTx(db.pool, (c) => transitionItem(c, id, "children_done", system));
+    assert.equal(await finalStageOf(db.pool, id), "Done");
+    assert.equal(await retroWaiting(db.pool, id), null);
+  });
+
+  test("a close handled twice queues one Retro", async () => {
+    const id = await item("Accepted");
+    const d = deps([]);
+    await closeItem(d, id, "Done");
+    await closeItem(d, id, "Done");
+    assert.equal((await db.pool.query("select 1 from retro where item_id = $1", [id])).rowCount, 1);
+  });
+
+  test("a call that throws records a call that spent nothing, and the Retro waits to be tried again", async () => {
+    const id = await item("Accepted");
+    const d = deps([new Error("never started")]);
+    await closeItem(d, id, "Done");
+    await runDueRetros(d);
+    const [call] = await retroCalls(db.pool, id);
+    assert.deepEqual({ ...call, ranAt: call.ranAt.toISOString() }, {
+      model: "claude-opus-5-5", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ranAt: at.toISOString(),
+    });
+    assert.deepEqual(await retroWaiting(db.pool, id), { dueAt: new Date(at.getTime() + RETRY_BASE_MS), tries: 1 });
+  });
+
+  test("a usage limit waits for its reset, and a later readable reply is recorded", async () => {
+    const id = await item("Accepted");
+    const resets = new Date("2026-12-05T14:00:00Z");
+    await closeItem(deps([]), id, "Done");
+    await runDueRetros(deps([result({ ok: false, text: "limit", limit: { resetsAt: resets.getTime() / 1000 } })]));
+    assert.deepEqual((await retroWaiting(db.pool, id))?.dueAt, resets);
+    await runDueRetros(deps([result({})], new Date(resets.getTime() - 1)));
+    assert.equal((await retrosOf(db.pool, id)).length, 0);
+    await runDueRetros(deps([result({})], resets));
+    assert.equal((await retrosOf(db.pool, id)).length, 1);
+    assert.equal(await retroWaiting(db.pool, id), null);
+    assert.equal((await retroCalls(db.pool, id)).length, 2);
+  });
+
+  test("stageRecords names each stage attempt's transcript with how it ended", async () => {
+    const id = await item("Done");
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id) values ($1) returning id", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, tokens_in, tokens_out, cost_usd, started_at)
+       values ($1, 'green', 1, 'failed', 10, 2, 0.5, '2026-12-05T10:00:00Z'), ($1, 'green', 2, 'passed', null, null, null, '2026-12-05T11:00:00Z')`,
+      [run],
+    );
+    assert.deepEqual(await stageRecords(db.pool, id), [
+      { stage: "green", record: "green attempt 1 transcript", detail: "failed, 10 tokens in, 2 out, $0.5000" },
+      { stage: "green", record: "green attempt 2 transcript", detail: "passed" },
+    ]);
+  });
+});
