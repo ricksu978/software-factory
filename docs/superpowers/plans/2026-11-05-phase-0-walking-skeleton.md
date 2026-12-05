@@ -5154,8 +5154,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and its `Before` hook does the same for any worker still kept.
   `endWorker` in `src/bdd/started-workers.ts` holds that rule,
   and `src/bdd/started-workers.test.ts` covers it.
-  PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
+  PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
+  PBI 156's steps give their worker a pool of its own through PBI 157's proxy,
+  or take PBI 157's when its hook has put one in `db`,
+  and the worker `main` starts reaches its `FACTORY_DB_URI` through a proxy too,
+  so each of them can be halted.
+  PBI 156's `After` hook no longer waits on the worker's `stop`, which could hang for the whole hook timeout.
   PBI 284's step "the worker last sent a heartbeat a moment ago" upserts the one heartbeat row,
   so it sets the time whether a row is there or not.
   PBI 210 keeps the cell image current with `main`.

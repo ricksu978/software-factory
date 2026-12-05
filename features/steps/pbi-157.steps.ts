@@ -230,7 +230,7 @@ export function logger(name: string): Log {
   return { lines, sink: { log: line("log"), warn: line("warn"), error: line("error") } };
 }
 
-async function ownPool(name: string): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
+export async function ownPool(name: string): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
   const url = await dbUrl();
   const app = `pbi157-${name.replaceAll(" ", "-")}-${crypto.randomUUID().slice(0, 8)}`;
   // Read before the proxy listens, so a URL this file can't read leaves no proxy behind.
@@ -257,16 +257,27 @@ export async function terminate(pids: number[]): Promise<void> {
 /**
  * Hands an in-process worker to features/support/started-workers.ts (PBI 419), so it has stopped ticking before the next
  * scenario starts. Halting it closes its proxy, which cuts every connection it has, and ends its pool, so a worker whose
- * stop hangs can't write to the database again.
+ * stop hangs can't write to the database again. With `closeOnStop`, a worker that stops in time has its proxy and pool
+ * closed too, for steps that have no hook of their own to close them, as PBI 156's.
  */
-export function handOver(world: object, name: string, running: () => Running | undefined, own: { pool: pg.Pool; proxy: Proxy }): void {
+export function handOver(
+  world: object, name: string, running: () => Running | undefined, own: { pool: pg.Pool; proxy: Proxy }, o: { closeOnStop?: boolean } = {},
+): void {
+  let closed: Promise<void> | undefined;
+  const close = () => (closed ??= (async () => {
+    await own.proxy.close();
+    await own.pool.end().catch(() => {});
+  })());
   startedWorker(world, {
     name,
-    stop: async () => void (await running()?.stop()),
-    async halt() {
-      await own.proxy.close();
-      await own.pool.end().catch(() => {});
+    async stop() {
+      try {
+        await running()?.stop();
+      } finally {
+        if (o.closeOnStop) await close();
+      }
     },
+    halt: close,
   });
 }
 
@@ -405,8 +416,8 @@ Before({ tags: "@pbi-157 or @pbi-158", ...long }, async function () {
   // PBI 158's steps put a clock of their own in these deps too, so they're added to, not replaced.
   // It runs on a fake clock too (PBI 396).
   w156(this).deps = { ...w156(this).deps, pool: own.pool, pollMs: POLL_MS, log: c.single.log.sink, clock: workerClock(this) };
-  const world = this;
-  handOver(this, "the worker", () => w156(world).worker, own);
+  // PBI 156's steps hand that worker over with this pool and proxy, which halting it closes (PBI 419).
+  w156(this).db = own;
 });
 
 const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
