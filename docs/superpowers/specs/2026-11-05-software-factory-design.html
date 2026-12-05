@@ -2114,6 +2114,22 @@ stateDiagram-v2
 
       A check that can't be told apart from its old run, or one the host refused to re-run, is taken as it reads.
 
+      GitHub may accept a re-run and never start it,
+
+      so the wait has a deadline of 30 minutes from when the re-run was asked for, by the cell or the watcher.
+
+      Once it has passed,
+
+      a re-run check GitHub still shows at its old failed run counts as failed,
+
+      and the next poll sends the item back to address with that run's failure detail as its findings,
+
+      logging the item, the commit and each check that never showed a re-run.
+
+      A re-run GitHub shows running is still waited for,
+
+      and one that finished green before the deadline leaves the item in review (PBI 394).
+
       With webhooks on,
 
       GitHub's delivery that a check suite completed does the same without waiting for the next poll.

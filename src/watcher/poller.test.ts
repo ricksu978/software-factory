@@ -6,6 +6,8 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import type { FactoryItem } from "../adapters/types.ts";
 import type { Policy } from "../policy/policy.ts";
+import { fakeClock } from "../clock.ts";
+import { RERUN_DEADLINE_MS } from "./ci-head.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { SPLIT_DONE_HEADING } from "../gate/split-done.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
@@ -1085,6 +1087,39 @@ describe("pollOnce", dbTest, () => {
     assert.match(ev[0].findings[0], /^CI failed on h1: the check "ci" failed, .*runs\/1\. Failing tests: "adds up"\.$/);
     assert.equal((await db.pool.query("select state from item where id = $1", [b.id])).rows[0].state, "InReview");
     assert.equal((await db.pool.query("select state from item where id = $1", [c.id])).rows[0].state, "InProgress");
+  });
+
+  test("a re-run GitHub never starts sends the item to address once the deadline has passed, and logs it once (PBI 394)", async () => {
+    const clock = fakeClock(new Date());
+    const old = new Date(clock.now().getTime() - 600_000).toISOString();
+    const a = await held("InReview", { pr: true });
+    host.prs.find((x) => x.number === a.pr)!.headSha = "h394";
+    host.checks.set(`${REPO}@h394`, "failure");
+    host.ciChecks.set(`${REPO}@h394`, [{ name: "ci", conclusion: "failure", url: `https://github.com/${REPO}/actions/runs/7`, failingTests: ["adds up"], completedAt: old }]);
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
+    try {
+      const tick = () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, clock });
+      await tick();
+      assert.equal((await row(a.ext)).state, "InReview");
+      await clock.advance(RERUN_DEADLINE_MS - 60_000);
+      await tick();
+      assert.equal((await row(a.ext)).state, "InReview");
+      assert.deepEqual(lines.filter((l) => l.includes("never")), []);
+      await clock.advance(61_000);
+      await tick();
+      await tick();
+    } finally {
+      console.log = log;
+    }
+    assert.equal((await row(a.ext)).state, "Queued");
+    assert.equal((await db.pool.query("select next_stage from run where id = $1", [a.run])).rows[0].next_stage, "address");
+    assert.equal(host.reruns.filter((r) => r.key === `${REPO}@h394`).length, 1);
+    const said = lines.filter((l) => l.includes("never"));
+    assert.equal(said.length, 1);
+    assert.match(said[0], new RegExp(`^item ${a.ext}\\b`));
+    assert.match(said[0], /"ci" on h394/);
   });
 
   test("a review older than the address run's claim leaves the item in InReview", async () => {

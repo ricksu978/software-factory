@@ -4,6 +4,7 @@ import type pg from "pg";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type FactoryItem, type RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
+import type { Clock } from "../clock.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
@@ -16,8 +17,7 @@ import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Polic
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { logAttemptedMerge, mergeBlocker, mergedNote } from "./merge.ts";
-import { headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
-import type { CiFailure } from "../core/ci-findings.ts";
+import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
@@ -54,6 +54,11 @@ export type PollDeps = {
    * says it changes from `main` here, to hold its quoted Before to the rule's text word for word.
    */
   factoryRepo?: FactoryRepo;
+  /**
+   * The clock the poll reads its time on, such as when a re-run of a head's failed checks was asked for and whether
+   * its deadline has passed (PBI 394). Unset, it's the real clock.
+   */
+  clock?: Clock;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */
@@ -341,7 +346,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     // The factory's own review threads never send the item to address, whoever replies inside them (PBI 130).
     const bot = (await pool.query<{ trusted_bot: string | null }>("select trusted_bot from repo where lower(url) = lower($1)", [`https://github.com/${repo}`])).rows[0]?.trusted_bot ?? null;
     const pr = await repoHost.prState(repo, row.pr_number, trusted, bot);
-    let failed: CiFailure | null = null;
+    let failed: HeadCiFailure | null = null;
     if (pr.merged) {
       // A merge the factory asked for whose answer it never got is still logged as the factory's (PBI 181).
       await move(pool, row.id, "merged", async (c) => {
@@ -363,11 +368,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
         const cause: ChangeCause | null = newer(pr.lastChangesRequestedAt, row.reviews_seen_at) ? pr.lastChangesRequested ?? null : { kind: "not_mergeable" };
         await move(pool, row.id, "changes_requested", (c) => c.query("update run set next_stage = 'address' where id = $1", [row.run_id]), cause ? { cause } : undefined);
       }
-    } else if (row.state === "InReview" && (failed = await headCiFailure(repoHost, repo, row.pr_number, { head: pr.headSha }, row.run_id ? rerunLedger(pool, row.run_id) : undefined))) {
+    } else if (row.state === "InReview" && (failed = await headCiFailure(
+      repoHost, repo, row.pr_number, { head: pr.headSha }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
+    ))) {
       // CI failed on the PR's head, so the item goes back to address with the failure detail as its findings (PBI 235).
       // A failure on an older commit of the PR never counts, so a person's push that CI hasn't judged yet waits.
       // The failed checks are re-run once first, and only a check still red after its re-run sends the item back (PBI 233).
-      await sendBackForCi(pool, { itemId: row.id, runId: row.run_id! }, failed, system);
+      // A re-run GitHub never showed by the deadline sends it back too, and the log names the checks (PBI 394).
+      await sendBackForCi(pool, { itemId: row.id, runId: row.run_id!, externalId: row.external_id }, failed, system);
     } else if ((row.state === "InReview" || row.state === "NeedsInput") && !row.held && eligible(fi) && (row.criteria_hash === null || row.criteria_hash === criteriaHash(fi!.acceptanceCriteria))
       && !(await rulesEdited(pool, row.id, fi!))) {
       // An item withdrawn from the board, or whose criteria or rules section changed, is left for step 3 to close its
