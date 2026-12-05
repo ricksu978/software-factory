@@ -5,6 +5,7 @@ import type { ChildIssue } from "../gate/file-split.ts";
 import type { SplitChild } from "../gate/split.ts";
 import type { ItemState } from "../core/states.ts";
 import type { DoneChild } from "../gate/split-done.ts";
+import type { FinalStage } from "../core/final-stage.ts";
 
 /** The split kept for the item's text, or null when none is. */
 export async function keptSplit(c: pg.Pool | pg.PoolClient, itemId: string, textHash: string): Promise<SplitChild[] | null> {
@@ -81,13 +82,14 @@ export async function filedChildren(c: pg.Pool | pg.PoolClient, itemId: string):
 }
 
 /**
- * Each filed child as a Done child with the PR that closed it, or null when any child isn't Done: one the factory
- * doesn't hold, because it never entered the factory or a person closed it first, counts as not Done (PBI 226). The
+ * Each filed child as a closed child with its final stage and the PR that closed it, or null when any child is still
+ * open: one the factory doesn't hold, because it never entered the factory or a person closed it first, counts as open
+ * (PBI 226). A child is closed once it has a final stage (PBI 451), or is Done from before final stages were kept. The
  * PR is the child's newest merged one, or else its newest one.
  */
-export async function doneChildren(c: pg.Pool | pg.PoolClient, sourceId: string, children: ChildIssue[]): Promise<DoneChild[] | null> {
-  const r = await c.query<{ external_id: string; state: string; pr_number: number | null; pr_url: string | null }>(
-    `select i.external_id, i.state, r.pr_number, r.pr_url from item i
+export async function closedChildren(c: pg.Pool | pg.PoolClient, sourceId: string, children: ChildIssue[]): Promise<DoneChild[] | null> {
+  const r = await c.query<{ external_id: string; final: FinalStage | null; pr_number: number | null; pr_url: string | null }>(
+    `select i.external_id, coalesce(i.final_stage, case when i.state = 'Done' then 'Done' end) as final, r.pr_number, r.pr_url from item i
      left join lateral (
        select pr_number, pr_url from run where item_id = i.id and pr_number is not null
        order by (merge_sha is not null) desc, started_at desc limit 1
@@ -96,11 +98,11 @@ export async function doneChildren(c: pg.Pool | pg.PoolClient, sourceId: string,
     [sourceId, children.map((ch) => ch.externalId)],
   );
   const held = new Map(r.rows.map((x) => [x.external_id, x]));
-  const done: DoneChild[] = [];
+  const closed: DoneChild[] = [];
   for (const ch of children) {
     const x = held.get(ch.externalId);
-    if (x?.state !== "Done") return null;
-    done.push({ title: ch.title, url: ch.url, prNumber: x.pr_number, prUrl: x.pr_url });
+    if (!x?.final) return null;
+    closed.push({ title: ch.title, url: ch.url, prNumber: x.pr_number, prUrl: x.pr_url, final: x.final });
   }
-  return done;
+  return closed;
 }

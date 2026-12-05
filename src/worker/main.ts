@@ -29,6 +29,7 @@ import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from
 import { factoryRepoAt, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
+import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
 
 type Egress = (cfg: { image: string; controlUrl: string; blob: string }) => Promise<void>;
 
@@ -78,6 +79,11 @@ export type WorkerDeps = {
    * reads the defaults beside its code.
    */
   cellImage?: Omit<CellImageDeps, "pool" | "log">;
+  /**
+   * The Retro agent and its model (PBI 451). With it, the worker sweeps the queued Retros on each tick, each read on its
+   * clock. Without it, Retros stay queued.
+   */
+  retro?: Pick<RetroDeps, "agent" | "model">;
 };
 
 export type Worker = {
@@ -312,6 +318,14 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     if (!ticked) log.log("The worker ran its first scheduler tick.");
     ticked = true;
   }, runs, log)];
+  // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
+  if (d.retro) {
+    const retro = d.retro;
+    loops.push(every(clock, d.tickMs ?? TICK_MS, "running due Retros", () => runDueRetros({
+      pool: d.pool, agent: retro.agent, model: retro.model, now: () => (d.now ? d.now() : clock.now()),
+      records: (itemId) => stageRecords(d.pool, itemId),
+    }), runs, log));
+  }
   loops.push(every(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
   // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261).
@@ -382,6 +396,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
     split: { sop, agent: runAgent, seen: new Map(), effort },
+    // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451).
+    retro: { agent: runAgent, model: sop.models.coding },
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
     cellImage: { checkout: join(import.meta.dirname, "..", ".."), builder: dockerBuilder(), tag: image },

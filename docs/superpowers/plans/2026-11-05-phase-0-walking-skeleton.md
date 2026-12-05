@@ -8325,6 +8325,38 @@ from spec §6 rows 1 to 7:
 - [ ] **Step 5:
   Commit** `test: walking skeleton end to end`.
 
+**Retro after close (PBI 451).**
+`src/control/retro.ts` runs a Retro on each PBI after it closes.
+- Every close goes through the state machine.
+  `transitionItem` and `overrideItem` call `settleFinalStage` on every move, in the move's transaction.
+  A move to Done stores `item.final_stage` Done, as the scheduler's `dod_verified` or an operator's override does.
+  A move to Abandoned from Queued or later stores Not Done: the Product Owner's withdrawal (issue closed, label off, PR closed) or a timed-out wait.
+  A move to Abandoned from Eligible or NotReady stores nothing, since that item was never worked on and may return.
+  A close queues a `retro` row due at once, unless the item is a Split parent.
+  A close handled twice queues no second Retro.
+  A move from Done or Abandoned to an open state clears `final_stage`, so the next close queues a new Retro.
+  A move between Done and Abandoned only changes it.
+- The poller's "closing split parents" step closes a Split parent once every child it filed has closed (`closedChildren`, `closeSplitParent`).
+  All Done goes through `children_done` to Done, as before.
+  A mix goes through `children_done` to Done with the final stage Partially Done.
+  All Not Done goes through the new `children_not_done` edge to Abandoned, and the parent issue is left open.
+  The comment names each child that closed as Not Done.
+  A parent that is itself a child closes its own parent on a later poll.
+- The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
+- Migration 026 backfills `final_stage` Done for items already Done.
+- The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
+  `stageRecords` names each stage attempt's transcript with its status, tokens, cost and last message.
+  The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
+- The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.
+  `parseRetro` takes one JSON object with both sections.
+  Every improvement must have a kind of `mistake` or `inefficiency`, a stage and a record.
+- Each call writes a `retro_call` row with its outcome, model, effort, tokens, cost and time.
+  A call that throws before it starts records no tokens and no cost.
+  A reply that fails or can't be read is tried again after `retryDelayMs`: 15 minutes, doubling, up to a day.
+  A usage limit waits for its reset.
+  A Retro never touches the final stage.
+- Tests: `src/control/retro.test.ts`, `src/watcher/poller.test.ts`, `src/control/board.test.ts`, `src/gate/split-done.test.ts` and `features/pbi-451-retro-after-close.feature`.
+
 ---
 
 ### Task 18: First live item, locally
