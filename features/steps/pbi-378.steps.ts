@@ -66,7 +66,7 @@ async function boardLabel(world: object, name: string, label: string, on: boolea
 }
 
 /** Gives an item the "bug" label on the board and in the factory, as a poll reading the board would. */
-async function carriesBug(world: object, name: string): Promise<void> {
+export async function carriesBug(world: object, name: string): Promise<void> {
   await boardLabel(world, name, BUG, true);
   await pool().query("update item set bug_label = true where id = $1", [itemOf(world, name).id]);
 }
