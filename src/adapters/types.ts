@@ -223,6 +223,16 @@ export type MergeResult = { merged: true; sha: string } | { merged: false; reaso
 /** PBI 233: the checks a re-run started, and each named check the host refused to re-run, with why. */
 export type RerunAnswer = { rerun: string[]; refused: { check: string; reason: string }[] };
 
+/** PBI 420: a re-run the host refused for every check asked for, with each check's reason, so each can be logged. */
+export class RerunRefused extends Error {
+  readonly refused: { check: string; reason: string }[];
+  constructor(refused: { check: string; reason: string }[]) {
+    super(refused.map((r) => `${r.check}: ${r.reason}`).join("; "));
+    this.name = "RerunRefused";
+    this.refused = refused;
+  }
+}
+
 export interface RepoHost {
   cellToken(repo: string): Promise<{ token: string; expiresAt: string }>;
   /**
