@@ -41,7 +41,7 @@ import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running } from "./pbi-156.steps.ts";
 import {
-  ctx as w157, dbUrl, lockSessions, logger, proxied, startProxy, terminate, watch, type Tap, type Worker as Worker157,
+  ctx as w157, dbUrl, handOver, lockSessions, logger, proxied, startProxy, terminate, watch, type Tap, type Worker as Worker157,
 } from "./pbi-157.steps.ts";
 
 /** Where a fake clock reads when the scenario names no time. */
@@ -268,6 +268,7 @@ async function start(world: object, o: Start): Promise<W> {
       ...(o.clock ? { clock: o.clock } : {}),
     }));
     watch(w.running, w);
+    handOver(world, w.name === SINGLE ? SINGLE : `the ${w.name} worker`, () => w.running, w);
     if (o.name === SINGLE) w156(world).worker = w.running;
   } catch (e) {
     w.startError = e;
