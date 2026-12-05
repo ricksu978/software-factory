@@ -67,15 +67,16 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 
 /**
  * Reads a `/stage` report's `ciFailure` (PBI 292): the commit CI failed on and each failed check, with its URL and
- * failing tests. Each string is cut to 500 characters, and at most 20 checks and 20 tests a check are kept.
+ * failing tests, and the notes about re-running its checks, if any (PBI 420). Each string is cut to 500 characters, and at
+ * most 20 checks, 20 tests a check and 20 re-run notes are kept.
  * Floor and Run detail link each check's `url`, so it must be an https link under the run's repo on GitHub, or under
  * `https://github.com/` for a run with no repo yet. An empty `url` means GitHub gave the check none, and the views show
  * its name unlinked. Any other URL, a `javascript:` one included, gets 400, as a `prUrl` that differs from the one the
  * factory builds does.
  */
-export function ciFailureOf(v: unknown, repoUrl: string | null): { sha: string; checks: { name: string; url: string; failingTests: string[] }[] } {
+export function ciFailureOf(v: unknown, repoUrl: string | null): CiFailure {
   const base = repoUrl ? `${repoUrl.replace(/\/$/, "")}/` : "https://github.com/";
-  const f = v as { sha?: unknown; checks?: unknown } | null;
+  const f = v as { sha?: unknown; checks?: unknown; rerunNotes?: unknown } | null;
   const isStr = (x: unknown): x is string => typeof x === "string";
   if (!f || !isStr(f.sha) || !Array.isArray(f.checks)) throw new BadRequest("ciFailure must be { sha, checks }");
   const checks = f.checks.map((c: { name?: unknown; url?: unknown; failingTests?: unknown }) => {
@@ -85,7 +86,9 @@ export function ciFailureOf(v: unknown, repoUrl: string | null): { sha: string; 
     if (c.url !== "" && (!c.url.startsWith(base) || !/^https:\/\//.test(c.url))) throw new BadRequest(`each ciFailure check's url must start with ${base}`);
     return { name: cut(c.name)!, url: cut(c.url)!, failingTests: ((c.failingTests ?? []) as string[]).slice(0, 20).map((t) => cut(t)!) };
   });
-  return { sha: cut(f.sha)!, checks: checks.slice(0, 20) };
+  if (!(f.rerunNotes === undefined || (Array.isArray(f.rerunNotes) && f.rerunNotes.every(isStr)))) throw new BadRequest("ciFailure's rerunNotes must be strings");
+  const rerunNotes = ((f.rerunNotes ?? []) as string[]).slice(0, 20).map((n) => cut(n)!);
+  return { sha: cut(f.sha)!, checks: checks.slice(0, 20), ...(rerunNotes.length ? { rerunNotes } : {}) };
 }
 // ponytail: every Phase 0 repo builds on main. Add repo.default_branch when a target repo doesn't.
 export const BASE = "main";

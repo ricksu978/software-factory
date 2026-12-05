@@ -1,6 +1,7 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
 import { TimedOctokit } from "./timed.ts";
+import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
 import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
@@ -383,6 +384,7 @@ async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: str
   }
 }
 
+const CHECK_RUNS = "GET /repos/{owner}/{repo}/commits/{ref}/check-runs";
 const JOB = "GET /repos/{owner}/{repo}/actions/jobs/{job_id}";
 const REREQUEST = "POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest";
 const RERUN_FAILED_JOBS = "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs";
@@ -414,9 +416,15 @@ export function refusedReason(e: unknown, request: string): string {
  * the answer says which checks were re-run and which were refused, and it rejects only when none was re-run.
  */
 async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, names: string[]): Promise<RerunAnswer> {
-  // ponytail: one page of 100 check runs, as checksOn reads.
-  const runs = (await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 })).data.check_runs as
-    (GhCheckRun & { app?: { slug?: string } | null })[];
+  // ponytail: one page of 100 check runs, as checksOn reads. GitHub refusing this read refuses every re-run, with its
+  // reason (PBI 420); a 5xx stays as it was thrown, so the cell API still answers 503.
+  let runs: (GhCheckRun & { app?: { slug?: string } | null })[];
+  try {
+    runs = (await gh.request(CHECK_RUNS, { ...r, ref: sha, per_page: 100 })).data.check_runs;
+  } catch (e) {
+    if (githubFailed(e)) throw e;
+    throw new RerunRefused(names.map((check) => ({ check, reason: refusedReason(e, CHECK_RUNS) })));
+  }
   const failed = runs.filter(failedRun);
   const missing = names.filter((n) => !failed.some((c) => c.name === n));
   if (missing.length) throw new Error(`no failed check named ${missing.join(", ")} on ${sha}`);

@@ -3,7 +3,11 @@
 import type { CiCheck } from "../adapters/types.ts";
 
 /** A CI failure on a commit: each failed check, with its URL and the tests it names as failing. */
-export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
+/**
+ * A CI failure on a commit. `rerunNotes` are what the factory said about re-running its checks, such as a re-run GitHub
+ * refused and why (PBI 420), so a later claim's question about the commit still carries them.
+ */
+export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[]; rerunNotes?: string[] };
 
 /** Whether the base is at fault: every test that failed on the item's branch fails on the base too, and some did. */
 export function sharedWithBase(onBranch: string[], onBase: string[]): boolean {

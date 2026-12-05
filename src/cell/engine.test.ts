@@ -1695,6 +1695,25 @@ describe("runCell", () => {
     assert.equal(firstStarted.body.ciFailure?.sha, head);
   });
 
+  // PBI 420: the notes about a refused re-run go with the failed head, so the next claim's question still carries them.
+  test("a claim that ends after a refused re-run hands its reason to the next claim's question about the unchanged commit (PBI 420)", async (t) => {
+    t.mock.method(console, "error", () => {});
+    let restarting = true;
+    const h = harness({ nextStage: "open-pr", lease: async () => ({ stop: false, restarting }) });
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    h.deps.api.rerunFailedChecks = async () => { throw new Error("GitHub answered 403 to POST /x with no message"); };
+    assert.equal(await h.run(), "restarting");
+    const failedOpenPr = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!;
+    assert.ok(failedOpenPr.body.ciFailure?.rerunNotes?.some((n: string) => n.includes("GitHub answered 403 to POST /x with no message")));
+    restarting = false;
+    h.deps.ctx = { ...h.deps.ctx, nextStage: "open-pr", failedCiHeads: [failedOpenPr.body.ciFailure], stageAttempts: { "open-pr": 1 } };
+    assert.equal(await h.run(), "waiting");
+    const q = h.transitions().at(-1).question.body;
+    assert.match(q, /left \w{7} unchanged/);
+    assert.match(q, /The check "ci" failed on \w{7}, and the factory couldn't re-run it \(GitHub answered 403 to POST \/x with no message\)/);
+  });
+
   // PBI 317: the factory's answer to an older "Address failed" question naming only CI failures sends the run to Green.
   test("a claim at green on the factory's CI answer gives Green the failed checks of the PR's head, read before the base merge", async () => {
     const asked: string[] = [];

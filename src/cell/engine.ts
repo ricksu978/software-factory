@@ -1291,7 +1291,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     (now.conclusion !== "pending" && !!old.completedAt && !!now.completedAt && Date.parse(now.completedAt) > Date.parse(old.completedAt));
   // PBI 420: what the factory said about re-running each commit's checks, by sha, so the question asked when it gives up
   // on that commit's CI failure carries it too, such as a re-run GitHub refused and why.
-  const rerunSaid = new Map<string, string[]>();
+  // A head CI failed on in an earlier claim brings the notes that claim made about it (PBI 315).
+  const rerunSaid = new Map<string, string[]>([...failedHeads.values()].filter((f) => f.rerunNotes?.length).map((f) => [f.sha, [...f.rerunNotes!]]));
   const ciNotes = (lines: string[], sha: string) => {
     rerunSaid.set(sha, [...(rerunSaid.get(sha) ?? []), ...lines]);
     if (current) current.notes = [...(current.notes ?? []), ...lines];
@@ -1350,7 +1351,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // commit's CI fails every test the item's checks fail, the base is at fault (PBI 215), and the stage asks about the
   // base instead.
   const ciFailed = async (sha: string): Promise<CiFailure> => {
-    const f = ciFailureOf(sha, api.ciChecks ? await orNull(api.ciChecks(sha)) : null);
+    const f: CiFailure = ciFailureOf(sha, api.ciChecks ? await orNull(api.ciChecks(sha)) : null);
+    // PBI 420: the re-run's notes go with the failure, so a later claim that asks about this commit still names them.
+    const said = rerunSaid.get(sha);
+    if (said?.length) f.rerunNotes = [...said];
     failedHeads.set(sha, f);
     if (api.ciChecks && f.checks.some((c) => c.failingTests.length)) {
       const baseSha = await run("git", ["rev-parse", `origin/${ctx.base}^{commit}`], { cwd: dir }).then((r) => r.stdout.trim(), () => "");

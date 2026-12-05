@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
-import { botKey, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
+import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
 
@@ -586,6 +586,22 @@ describe("githubRepoHost", () => {
     });
     await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["e2e"]), /no failed check named e2e/);
     assert.ok(!calls.some((c) => c.route.startsWith("POST")));
+  });
+
+  test("rerunChecksOnSha refuses each named check, with GitHub's status and request, when GitHub refuses the read of the check runs (PBI 420)", async () => {
+    const empty = () => Object.assign(new Error(""), { name: "HttpError", status: 403, response: { status: 403, data: "" } });
+    const { host, calls } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => { throw empty(); } });
+    const e = await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e"]).then(() => null, (x: unknown) => x);
+    assert.ok(e instanceof RerunRefused, String(e));
+    const reason = "GitHub answered 403 to GET /repos/{owner}/{repo}/commits/{ref}/check-runs with no message";
+    assert.deepEqual(e.refused, [{ check: "ci", reason }, { check: "e2e", reason }]);
+    assert.ok(!calls.some((c) => c.route.startsWith("POST")));
+    // A 5xx stays GitHub failing, so the cell API still answers 503.
+    const down = Object.assign(new Error("Bad Gateway"), { name: "HttpError", status: 502 });
+    const { host: h2 } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => { throw down; } });
+    const e2 = await h2.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (x: unknown) => x);
+    assert.equal(e2, down);
+    assert.ok(githubFailed(e2));
   });
 
   test("fakeRepoHost re-runs only checks that failed on the sha, and records each re-run", async () => {
