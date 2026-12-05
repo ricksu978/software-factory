@@ -345,6 +345,18 @@ describe("cell API", dbTest, () => {
     assert.ok((await board.comments("7")).some((c) => c.includes("re-queue")));
   });
 
+  test("retries_exhausted with a question carries it in the event, and the board's Failed comment quotes it", async () => {
+    const cell = await claimed();
+    const body = "Green failed after 3 attempts:\n- Definition of Done line 3 failed";
+    const r = await send(cell.runId, cell.token, "POST", "/transition", { event: "retries_exhausted", question: { kind: "needs_input", body } });
+    assert.equal(r.body.state, "Failed");
+    const e = await db.pool.query("select payload from event where item_id = $1 and payload->>'event' = 'retries_exhausted'", [cell.itemId]);
+    assert.equal(e.rows[0].payload.question, body);
+    assert.equal((await db.pool.query("select 1 from question where item_id = $1", [cell.itemId])).rowCount, 0);
+    await mirrored();
+    assert.ok((await board.comments("7")).some((c) => c.includes("re-queue") && c.includes(body)));
+  });
+
   test("a passed self-review's scenario notes stay with the run, so a later claim's context hands them to open-pr", async () => {
     const cell = await claimed("self-review");
     const notes = ['"Criterion 1 holds" looks wrong.'];

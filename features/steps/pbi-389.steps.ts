@@ -37,6 +37,7 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pollCtx, setup as pollSetup } from "./pbi-12.steps.ts";
 import { editBody, holdItem, prOf } from "./pbi-181.steps.ts";
+import { pbi382 } from "./pbi-382.steps.ts";
 
 const PROSE_LINT = "node scripts/prose-lint.mjs";
 const FILLER = "The change is described. `run: true`";
@@ -480,6 +481,7 @@ Then("the stored reason for line {int} names Green's gate, {string} and {int} sc
 });
 
 Then("the stage's findings say Definition of Done line {int} failed", function (n: number) {
+  if (pbi382.active(this)) return pbi382.findingsSayFailed(this, n);
   const c = cell(this);
   settledRun(this);
   const retries = c.agentCalls.filter((a) => a.stage === "green" && !a.agent && a.mode !== "judge" && !a.prompt.startsWith("# Definition of Done"));

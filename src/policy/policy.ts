@@ -88,22 +88,33 @@ export function jsonLines(reply: string): Record<string, unknown>[] {
   return out;
 }
 
+/** One answer a judge gave for a line: its status as written, and its reason. */
+export type Answer = { status: string; reason: string };
+/** A verdict with every answer the judge gave for its line, in the reply's order (PBI 382). */
+export type Judged = Verdict & { answers: Answer[] };
+
 /**
  * One verdict per criterion, keyed by index. A missing index fails with "not judged", a fail wins over any other
  * answer for the same index, and `person` counts only in dod.md.
  */
 export function parseJudgement(reply: string, policy: Policy): Verdict[] {
+  return parseAnswers(reply, policy).map(({ answers: _, ...v }) => v);
+}
+
+/** parseJudgement's verdicts, each with every answer the reply gave for its line. */
+export function parseAnswers(reply: string, policy: Policy): Judged[] {
   const answers = jsonLines(reply).filter((o) => typeof o.index === "number");
-  return policy.criteria.map((c) => {
+  return policy.criteria.map((c): Judged => {
     const mine = answers.filter((a) => a.index === c.index);
     const reasonOf = (a: Record<string, unknown>) => (typeof a.reason === "string" ? a.reason : "");
+    const given = mine.map((a) => ({ status: String(a.status), reason: reasonOf(a) }));
     const valid = (s: unknown) => s === "passed" || (s === "person" && policy.name === "dod");
-    if (mine.length === 0) return { index: c.index, criterion: c.text, status: "failed", reason: "not judged" };
+    const v = (status: Verdict["status"], reason: string): Judged => ({ index: c.index, criterion: c.text, status, reason, answers: given });
+    if (mine.length === 0) return v("failed", "not judged");
     const bad = mine.find((a) => !valid(a.status));
-    if (bad) return { index: c.index, criterion: c.text, status: "failed", reason: bad.status === "failed" ? reasonOf(bad) : `invalid status ${String(bad.status)}` };
+    if (bad) return v("failed", bad.status === "failed" ? reasonOf(bad) : `invalid status ${String(bad.status)}`);
     const person = mine.find((a) => a.status === "person");
-    const chosen = person ?? mine[0];
-    return { index: c.index, criterion: c.text, status: person ? "person" : "passed", reason: reasonOf(chosen) };
+    return v(person ? "person" : "passed", reasonOf(person ?? mine[0]));
   });
 }
 
