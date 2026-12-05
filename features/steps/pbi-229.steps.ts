@@ -12,7 +12,8 @@
 // repo's own .factory/dod.md through loadPolicy and its CI workflow.
 //
 // PBI 389's and PBI 382's features share some of these steps' words, for any line number. In a @pbi-389 or @pbi-382
-// scenario the step hands over to that item's steps, which run the whole cell. Here only line 1 has a meaning.
+// scenario the step hands over to that item's steps, which run the whole cell. Here only line 1 has a meaning. PBI 420's
+// cell API scenarios share "CI reports the check ... failed on ... at ...", which hands over to PBI 420's steps there.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -25,6 +26,7 @@ import { loadPolicy, parseCriteria, type Policy, type Verdict } from "../../src/
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi389 } from "./pbi-389.steps.ts";
 import { pbi399 } from "./pbi-399.steps.ts";
+import { pbi420 } from "./pbi-420.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 60_000 };
@@ -134,6 +136,7 @@ Given("CI reports the check {string} passed on {string} at {string}", function (
 });
 
 Given("CI reports the check {string} failed on {string} at {string}", function (name: string, sha: string, url: string) {
+  if (pbi420.active(this)) return pbi420.failedAt(this, name, sha, url);
   report(mine(this), sha, { name, conclusion: "failure", url });
 });
 

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
-import { botKey, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
-import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, type GitHubClient } from "./repo-host.ts";
+import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
+import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
 
 type Call = { route: string; params: Record<string, any> };
@@ -554,9 +554,18 @@ describe("githubRepoHost", () => {
     });
     assert.deepEqual(await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e", "other"]), {
       rerun: ["ci"],
-      refused: [{ check: "other", reason: "Not Found" }, { check: "e2e", reason: "This workflow run is not retryable" }],
+      refused: [
+        { check: "other", reason: "Not Found" },
+        { check: "e2e", reason: "GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs: This workflow run is not retryable" },
+      ],
     });
-    await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["e2e", "other"]), /e2e: This workflow run is not retryable/);
+    const none = await host.rerunChecksOnSha!("o/r", "abc", ["e2e", "other"]).then(() => null, (e: unknown) => e);
+    assert.match(String(none), /e2e: GitHub answered 403 to .+: This workflow run is not retryable/);
+    // PBI 420: the rejection carries each check's reason, so the cell API can log one line per refused check.
+    assert.deepEqual((none as { refused?: unknown }).refused, [
+      { check: "other", reason: "Not Found" },
+      { check: "e2e", reason: "GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs: This workflow run is not retryable" },
+    ]);
   });
 
   test("rerunChecksOnSha refuses a check that didn't fail on the sha, and re-runs nothing (PBI 233)", async () => {
@@ -577,6 +586,22 @@ describe("githubRepoHost", () => {
     });
     await assert.rejects(host.rerunChecksOnSha!("o/r", "abc", ["e2e"]), /no failed check named e2e/);
     assert.ok(!calls.some((c) => c.route.startsWith("POST")));
+  });
+
+  test("rerunChecksOnSha refuses each named check, with GitHub's status and request, when GitHub refuses the read of the check runs (PBI 420)", async () => {
+    const empty = () => Object.assign(new Error(""), { name: "HttpError", status: 403, response: { status: 403, data: "" } });
+    const { host, calls } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => { throw empty(); } });
+    const e = await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e"]).then(() => null, (x: unknown) => x);
+    assert.ok(e instanceof RerunRefused, String(e));
+    const reason = "GitHub answered 403 to GET /repos/{owner}/{repo}/commits/{ref}/check-runs with no message";
+    assert.deepEqual(e.refused, [{ check: "ci", reason }, { check: "e2e", reason }]);
+    assert.ok(!calls.some((c) => c.route.startsWith("POST")));
+    // A 5xx stays GitHub failing, so the cell API still answers 503.
+    const down = Object.assign(new Error("Bad Gateway"), { name: "HttpError", status: 502 });
+    const { host: h2 } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => { throw down; } });
+    const e2 = await h2.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (x: unknown) => x);
+    assert.equal(e2, down);
+    assert.ok(githubFailed(e2));
   });
 
   test("fakeRepoHost re-runs only checks that failed on the sha, and records each re-run", async () => {
@@ -694,6 +719,32 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await fake.commitsAfter("o/r", "main", "c1"), ["c2", "c3"]);
     assert.deepEqual(await fake.commitsAfter("o/r", "main", "c3"), []);
     assert.deepEqual(await fake.commitsAfter("o/r", "main", "zz"), []);
+  });
+});
+
+describe("refusedReason (PBI 420)", () => {
+  const RERUN = "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs";
+  /** An error shaped as Octokit throws it. Octokit appends the documentation URL to an empty message. */
+  const httpError = (status: number, message: string) => Object.assign(new Error(`${message} - https://docs.github.com/rest`), {
+    name: "HttpError", status, response: { status, data: { message, documentation_url: "https://docs.github.com/rest" } },
+  });
+
+  test("an empty message names the status and the request GitHub refused", () => {
+    assert.equal(refusedReason(httpError(403, ""), RERUN), `GitHub answered 403 to ${RERUN} with no message`);
+  });
+
+  test("a message of only blank lines and spaces counts as no message", () => {
+    assert.equal(refusedReason(httpError(403, "  \n   \n"), RERUN), `GitHub answered 403 to ${RERUN} with no message`);
+  });
+
+  test("a message gives its first line with text in it, and the status", () => {
+    assert.equal(refusedReason(httpError(422, "\n  \nThis workflow run is not completed\nSee the docs"), RERUN),
+      `GitHub answered 422 to ${RERUN}: This workflow run is not completed`);
+  });
+
+  test("an error with no status gives its first line with text, or says the request failed with no message", () => {
+    assert.equal(refusedReason(new Error("\nsocket hang up\nat x"), RERUN), "socket hang up");
+    assert.equal(refusedReason(new Error(""), RERUN), `${RERUN} failed with no message`);
   });
 });
 

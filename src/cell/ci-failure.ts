@@ -23,9 +23,10 @@ export function sharedCiLines(f: CiFailure, onBase: CiCheck[] | null): BaseLine[
 /**
  * The question the factory asks when it gives up on a CI failure, because Green left the commit CI failed on unchanged:
  * what Green tried, on which commits, and each check that failed on the last commit, with its URL and failing tests.
- * `failures` holds every CI failure Green was sent back to fix in this cell, oldest first.
+ * `failures` holds every CI failure Green was sent back to fix in this cell, oldest first. `rerunNotes` are the stage's
+ * notes about re-running the last commit's checks, such as a re-run GitHub refused and why (PBI 420).
  */
-export function ciQuestion(failures: CiFailure[]): string {
+export function ciQuestion(failures: CiFailure[], rerunNotes: string[] = []): string {
   const last = failures.at(-1)!;
   const n = failures.length;
   const commits = failures.map((f) => short(f.sha)).join(n === 2 ? " and " : ", ");
@@ -37,6 +38,7 @@ export function ciQuestion(failures: CiFailure[]): string {
     `Green tried to fix the CI failure ${n} time${n === 1 ? "" : "s"}, on the commit${n === 1 ? "" : "s"} ${commits} that CI failed on.`,
     `Green's last attempt left ${short(last.sha)} unchanged, so CI has nothing new to judge.`,
     `The checks that failed on ${short(last.sha)}:\n${checks}`,
+    ...(rerunNotes.length ? [rerunNotes.join("\n")] : []),
     "Fix the cause on the branch, or say what the factory should do, then answer this question, and Green runs again.",
   ].join("\n\n");
 }

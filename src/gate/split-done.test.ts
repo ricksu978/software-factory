@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { SPLIT_DONE_HEADING, splitDoneComment, splitDoneKey } from "./split-done.ts";
+import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING, splitDoneComment, splitDoneKey } from "./split-done.ts";
 
 describe("splitDoneComment", () => {
   const children = [
@@ -27,5 +27,15 @@ describe("splitDoneComment", () => {
 
   test("its key is the parent's, so a retried poll posts no second comment", () => {
     assert.equal(splitDoneKey("12"), "split-done:12");
+  });
+
+  test("a parent with a child closed as Not Done says which, and closes as Partially Done or stays open as Not Done (PBI 451)", () => {
+    const mixed = splitDoneComment([children[0], { ...children[1], final: "Not Done" }]);
+    assert.ok(mixed.startsWith(`${SPLIT_CLOSED_HEADING}\n`));
+    assert.match(mixed, /\[Card payments\]\(.*\), closed by \[PR #61\]/);
+    assert.match(mixed, /\[Bank transfers\]\(.*\), closed as Not Done/);
+    assert.match(mixed, /Partially Done, and the factory closes it as completed/);
+    const none = splitDoneComment(children.map((c) => ({ ...c, final: "Not Done" as const })));
+    assert.match(none, /This item is Not Done\. The factory leaves it open/);
   });
 });

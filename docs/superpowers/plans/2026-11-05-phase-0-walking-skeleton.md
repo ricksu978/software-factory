@@ -1026,6 +1026,7 @@ A task that touches one of them follows this section and does not restate it.
       which names each failed check with its URL and failing tests,
       each commit CI failed on,
       how many times Green tried and that the last attempt left the commit unchanged,
+      and the notes the cell made about re-running that commit's checks (PBI 420),
       so the item moves to NeedsInput instead of Failed.
       Green running out of retries still fails the item,
       as PBI 128 has it.
@@ -1094,7 +1095,8 @@ A task that touches one of them follows this section and does not restate it.
       When `/rerun-checks` is refused,
       the red CI is charged as it stands,
       and `refusedNotes` adds a sentence per check saying the factory couldn't re-run it,
-      and why.
+      and why,
+      taking each check's own reason from the cell API's 400 (PBI 420).
       When it answers that some checks were re-run and others refused,
       `refusedNotes` adds a sentence for each refused check with its own reason,
       and the cell waits for and notes only the checks that were re-run.
@@ -2371,14 +2373,17 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Null otherwise.
   - `stage_run.ci_failure jsonb`,
     added by `db/migrations/014_stage_run_ci_failure.sql` (PBI 292),
-    `{ sha, checks: { name, url, failingTests }[] }` on a Green attempt the cell reported as fixing a CI failure,
+    `{ sha, checks: { name, url, failingTests }[], rerunNotes?: string[] }` on a Green attempt the cell reported as fixing a CI failure,
     and on a failed open-pr, address or pr-review attempt that found the item's own CI failure (PBI 315),
     and null on every other.
     Floor and Run detail show it as fixing CI only on a Green row,
     and `/context` reads it off every row for `failedCiHeads`.
+    `rerunNotes` are the cell's notes about re-running that commit's checks,
+    such as a check GitHub refused to re-run and why,
+    carried to a later claim through `failedCiHeads` (PBI 420).
     `POST /stage` takes it as `ciFailure`,
-    cutting each string to 500 characters and keeping at most 20 checks and 20 tests a check,
-    and gives 400 for one of another shape.
+    cutting each string to 500 characters and keeping at most 20 checks, 20 tests a check and 20 re-run notes,
+    and gives 400 for one of another shape, a re-run note that isn't a string included.
     Floor and Run detail link each check's `url`,
     so a `url` that doesn't start with the run's repo URL and a slash gets 400,
     or one that doesn't start with `https://github.com/` for a run with no repo yet,
@@ -4752,7 +4757,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Each of those is asked for apart,
     so one refused leaves the others started.
     It rejects only when none was re-run,
+    with a `RerunRefused` that lists each check's reason,
     and the cell then charges the red CI as it stands.
+    `refusedReason` gives each reason (PBI 420).
+    It always names the HTTP status GitHub answered.
+    When GitHub's message in the response is empty or only blank lines,
+    it names the route GitHub refused too,
+    as in `GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs with no message`.
+    Otherwise it's `GitHub answered <status> to <route>: ` and the first line of the message that has text in it.
+    The message is read from the response's data,
+    since Octokit appends the documentation URL to an empty one.
+    `POST /rerun-checks` logs one line for each check the host refused,
+    naming the run, the commit, the check and the reason.
   - `GET /pending-checks?sha=<sha>` returns `{ checks: string[] }`,
     the names `RepoHost.pendingChecksOnSha` gives for the checks still pending on that commit,
     for the question a cell asks when CI stays pending for 60 minutes (PBI 234).
@@ -8342,6 +8358,42 @@ from spec §6 rows 1 to 7:
   every test passes.
 - [ ] **Step 5:
   Commit** `test: walking skeleton end to end`.
+
+**Retro after close (PBI 451).**
+`src/control/retro.ts` runs a Retro on each PBI after it closes.
+- Every close goes through the state machine.
+  `transitionItem` and `overrideItem` call `settleFinalStage` on every move, in the move's transaction.
+  A move to Done stores `item.final_stage` Done, as the scheduler's `dod_verified` or an operator's override does.
+  A move to Abandoned from Queued or later stores Not Done: the Product Owner's withdrawal (issue closed, label off, PR closed) or a timed-out wait.
+  A move to Abandoned from Eligible or NotReady stores nothing, since that item was never worked on and may return.
+  A close queues a `retro` row due at once, unless the item is a Split parent.
+  A close handled twice queues no second Retro.
+  A move from Done or Abandoned to an open state clears `final_stage`, so the next close queues a new Retro.
+  A move between Done and Abandoned only changes it.
+- The poller's "closing split parents" step closes a Split parent once every child it filed has closed (`closedChildren`, `closeSplitParent`).
+  All Done goes through `children_done` to Done, as before.
+  A mix goes through `children_done` to Done with the final stage Partially Done.
+  All Not Done goes through the new `children_not_done` edge to Abandoned, and the parent issue is left open.
+  The comment names each child that closed as Not Done.
+  A parent that is itself a child closes its own parent on a later poll.
+- The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
+- Migration 026 backfills `final_stage` Done for items already Done.
+- The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
+  `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  Not covered yet, since the factory doesn't keep them apart: review findings with their verdicts, base merges and the full transcripts.
+  The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
+  It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
+- The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.
+  `parseRetro` takes one JSON object with both sections.
+  Every improvement must have a kind of `mistake` or `inefficiency`, a stage and a record, and the record must be one the call was given.
+- Each call writes a `retro_call` row with its outcome, model, effort, tokens, cost and time.
+  A call that throws before it starts records no tokens and no cost.
+  A reply that fails or can't be read is tried again after `retryDelayMs`: 15 minutes, doubling, up to a day.
+  A usage limit waits for its reset.
+  After `MAX_TRIES` (8) calls that failed or couldn't be read, usage limits not counted, the Retro is given up.
+  Migration 027 adds `retro.given_up_at`, a given-up Retro is never due again and no longer waits, and the worker logs it as an error.
+  A Retro never touches the final stage.
+- Tests: `src/control/retro.test.ts`, `src/watcher/poller.test.ts`, `src/control/board.test.ts`, `src/gate/split-done.test.ts` and `features/pbi-451-retro-after-close.feature`.
 
 ---
 

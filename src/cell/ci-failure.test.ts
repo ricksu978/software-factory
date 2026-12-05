@@ -66,4 +66,12 @@ describe("ciQuestion", () => {
     assert.ok(q.includes(url(2)) && !q.includes(url(1)));
     assert.match(q, /no failing test/);
   });
+
+  test("carries what the factory said about re-running the last commit's checks (PBI 420)", () => {
+    const note = `The check "ci" failed on c0ffee2, and the factory couldn't re-run it (GitHub answered 403 to POST /x with no message), so the failure stands.`;
+    const q = ciQuestion([first, second], [note]);
+    assert.ok(q.includes(note), q);
+    assert.ok(q.indexOf(note) < q.indexOf("Fix the cause"), q);
+    assert.ok(!ciQuestion([first, second]).includes("couldn't re-run"));
+  });
 });

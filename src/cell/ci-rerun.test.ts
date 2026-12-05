@@ -70,4 +70,13 @@ describe("refusedNotes", () => {
       `The check "ci" failed on c0ffee1, and the factory couldn't re-run it (403 Forbidden), so the failure stands.`,
     ]);
   });
+
+  test("gives each check its own reason when the cell API says the repo host re-ran none of them (PBI 420)", () => {
+    const error = "the repo host re-ran none of the checks: ci: GitHub answered 403 to POST /a with no message; e2e: GitHub answered 422 to POST /b: not done; really";
+    const e = new Error(`POST /rerun-checks: 400 ${JSON.stringify({ error })}`);
+    assert.deepEqual(refusedNotes(SHA, ["ci", "e2e"], e), [
+      `The check "ci" failed on c0ffee1, and the factory couldn't re-run it (GitHub answered 403 to POST /a with no message), so the failure stands.`,
+      `The check "e2e" failed on c0ffee1, and the factory couldn't re-run it (GitHub answered 422 to POST /b: not done; really), so the failure stands.`,
+    ]);
+  });
 });

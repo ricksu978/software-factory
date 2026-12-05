@@ -1643,6 +1643,17 @@ describe("runCell", () => {
     assert.equal(fixing[1], reads[0]);
   });
 
+  test("the question asked when Green leaves a commit unchanged says a check on it couldn't be re-run, and why (PBI 420)", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const h = harness();
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    h.deps.api.rerunFailedChecks = async () => { throw new Error("GitHub answered 403 to POST /x with no message"); };
+    assert.equal(await h.run(), "waiting");
+    const q = h.transitions().at(-1).question.body;
+    assert.match(q, /The check "ci" failed on \w{7}, and the factory couldn't re-run it \(GitHub answered 403 to POST \/x with no message\)/);
+  });
+
   // PBI 315: a head CI failed on in an earlier claim of the run counts as failed in this one too.
   test("a claim that starts on a head an earlier claim saw CI fail on goes back to Green without reading CI on it or charging open-pr", async () => {
     const reads: string[] = [];
@@ -1682,6 +1693,25 @@ describe("runCell", () => {
     const firstStarted = claim2.find((c) => c.route === "/stage" && c.body.status === "started")!;
     assert.equal(firstStarted.body.stageId, "green");
     assert.equal(firstStarted.body.ciFailure?.sha, head);
+  });
+
+  // PBI 420: the notes about a refused re-run go with the failed head, so the next claim's question still carries them.
+  test("a claim that ends after a refused re-run hands its reason to the next claim's question about the unchanged commit (PBI 420)", async (t) => {
+    t.mock.method(console, "error", () => {});
+    let restarting = true;
+    const h = harness({ nextStage: "open-pr", lease: async () => ({ stop: false, restarting }) });
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    h.deps.api.rerunFailedChecks = async () => { throw new Error("GitHub answered 403 to POST /x with no message"); };
+    assert.equal(await h.run(), "restarting");
+    const failedOpenPr = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!;
+    assert.ok(failedOpenPr.body.ciFailure?.rerunNotes?.some((n: string) => n.includes("GitHub answered 403 to POST /x with no message")));
+    restarting = false;
+    h.deps.ctx = { ...h.deps.ctx, nextStage: "open-pr", failedCiHeads: [failedOpenPr.body.ciFailure], stageAttempts: { "open-pr": 1 } };
+    assert.equal(await h.run(), "waiting");
+    const q = h.transitions().at(-1).question.body;
+    assert.match(q, /left \w{7} unchanged/);
+    assert.match(q, /The check "ci" failed on \w{7}, and the factory couldn't re-run it \(GitHub answered 403 to POST \/x with no message\)/);
   });
 
   // PBI 317: the factory's answer to an older "Address failed" question naming only CI failures sends the run to Green.

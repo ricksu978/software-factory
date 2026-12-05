@@ -20,6 +20,7 @@ const waitingFor: Partial<Record<ItemState, string>> = {
 type Row = {
   external_id: string; source_id: string; field_map: { statusFor?: Record<string, string | null> } | null;
   run_number: number | null; branch: string | null; pr_number: number | null; pr_url: string | null; repo_url: string | null;
+  final_stage: string | null;
 };
 
 /**
@@ -28,6 +29,17 @@ type Row = {
  */
 export function splitStatus(fieldMap: Row["field_map"]): string | null {
   return fieldMap?.statusFor?.Split || null;
+}
+
+/**
+ * The board status an item moving to `to` mirrors to, or none. A Split parent's is `splitStatus`. A closed item, in
+ * Done or Abandoned, shows its final stage, Not Done or Partially Done included, where the field map names a status for
+ * it, and its state's status otherwise, so one board status follows the close (PBI 451).
+ */
+export function mirroredStatus(fieldMap: Row["field_map"], to: ItemState, finalStage: string | null): string | null {
+  if (to === "Split") return splitStatus(fieldMap);
+  const closed = (to === "Done" || to === "Abandoned") && finalStage ? fieldMap?.statusFor?.[finalStage] : null;
+  return closed || fieldMap?.statusFor?.[to] || null;
 }
 
 /**
@@ -50,7 +62,7 @@ export type MirrorEvent = { eventId: string; seq: string; question?: string | nu
  */
 export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, event: ItemEvent | "override", e: MirrorEvent): Promise<void> {
   const r = await deps.pool.query<Row>(
-    `select i.external_id, i.source_id, s.field_map, r.run_number, r.branch, r.pr_number, r.pr_url, repo.url as repo_url
+    `select i.external_id, i.source_id, i.final_stage, s.field_map, r.run_number, r.branch, r.pr_number, r.pr_url, repo.url as repo_url
      from item i
      join backlog_source s on s.id = i.source_id
      left join lateral (select * from run where run.item_id = i.id order by run.run_number desc limit 1) r on true
@@ -81,7 +93,7 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
       console.error(`board mirroring: recording ${what} failed for item ${itemId}, row ${e.seq}, though the call itself took place:`, err);
     }
   };
-  const status = to === "Split" ? splitStatus(row.field_map) : row.field_map?.statusFor?.[to];
+  const status = mirroredStatus(row.field_map, to, row.final_stage);
   if (status) await attempt("setStatus", () => board.setStatus(id, status));
   if (to === "InProgress") await attempt("claim", () => board.claim(id));
   if (event === "pr_opened" && row.pr_url) await attempt("linkPr", () => board.linkPr(id, row.pr_url!));
