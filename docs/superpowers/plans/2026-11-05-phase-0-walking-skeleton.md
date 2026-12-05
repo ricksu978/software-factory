@@ -2373,14 +2373,17 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Null otherwise.
   - `stage_run.ci_failure jsonb`,
     added by `db/migrations/014_stage_run_ci_failure.sql` (PBI 292),
-    `{ sha, checks: { name, url, failingTests }[] }` on a Green attempt the cell reported as fixing a CI failure,
+    `{ sha, checks: { name, url, failingTests }[], rerunNotes?: string[] }` on a Green attempt the cell reported as fixing a CI failure,
     and on a failed open-pr, address or pr-review attempt that found the item's own CI failure (PBI 315),
     and null on every other.
     Floor and Run detail show it as fixing CI only on a Green row,
     and `/context` reads it off every row for `failedCiHeads`.
+    `rerunNotes` are the cell's notes about re-running that commit's checks,
+    such as a check GitHub refused to re-run and why,
+    carried to a later claim through `failedCiHeads` (PBI 420).
     `POST /stage` takes it as `ciFailure`,
-    cutting each string to 500 characters and keeping at most 20 checks and 20 tests a check,
-    and gives 400 for one of another shape.
+    cutting each string to 500 characters and keeping at most 20 checks, 20 tests a check and 20 re-run notes,
+    and gives 400 for one of another shape, a re-run note that isn't a string included.
     Floor and Run detail link each check's `url`,
     so a `url` that doesn't start with the run's repo URL and a slash gets 400,
     or one that doesn't start with `https://github.com/` for a run with no repo yet,
