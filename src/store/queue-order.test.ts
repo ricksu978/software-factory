@@ -401,6 +401,33 @@ describe("claim keys (PBI 320)", dbTest, () => {
     assert.equal(keys.get(merged)?.finalStage, false);
   });
 
+  test("PBI 494: a Queued item whose address claim ended after green, self-review or open-pr passed is final-stage", async () => {
+    const back = ["pr-review", "address", "green"];
+    const afterGreen = await item("G", "Queued", 1, 5);
+    await inLoop(afterGreen, "self-review", back);
+    const afterReview = await item("S", "Queued", 2, 5);
+    await inLoop(afterReview, "open-pr", [...back, "self-review"]);
+    const afterOpenPr = await item("O", "Queued", 3, 5);
+    await inLoop(afterOpenPr, "open-pr", [...back, "self-review", "open-pr"]);
+    await item("B", "Queued", 4, 1);
+    const keys = await claimKeys(db.pool);
+    for (const id of [afterGreen, afterReview, afterOpenPr]) assert.equal(keys.get(id)?.finalStage, true);
+    assert.deepEqual(await order(), ["G", "S", "O", "B"]);
+  });
+
+  test("PBI 494: an item at red, green, self-review or open-pr before its PR first opened isn't final-stage", async () => {
+    const ids: string[] = [];
+    for (const stage of ["red", "green", "self-review", "open-pr"]) {
+      for (const state of ["Queued", "InProgress"]) {
+        const id = await item(`${stage}-${state}`, state, ids.length + 1, 1);
+        await db.pool.query("insert into run (item_id, run_number, next_stage) values ($1, 1, $2)", [id, stage]);
+        ids.push(id);
+      }
+    }
+    const keys = await claimKeys(db.pool);
+    for (const id of ids) assert.equal(keys.get(id)?.finalStage, false);
+  });
+
   test("an item a final-stage item depends on, through another, joins the group with its priority", async () => {
     const a = await item("A", "InReview", 1, 2, ["E"]);
     await inLoop(a, "address");

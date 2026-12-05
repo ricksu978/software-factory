@@ -116,10 +116,14 @@ const LATEST_DECISION = `(select q.decision from question q where q.item_id = i.
 const MAIN_BREAK_BUG = `exists (select from main_break b where b.bug_item_id = i.id and b.cleared_at is null)`;
 // PBI 320: an item is final-stage on its own while its open run's PR is open and it's in the review loop: InReview,
 // or Queued or InProgress with next_stage at address. A passed address leaves next_stage there (stageAfter), so the
-// pr-review the same claim runs after it counts too.
+// pr-review the same claim runs after it counts too. PBI 494: a CI failure on address's commit sends the run back to
+// Green, and the same claim runs green, self-review and open-pr before the PR review. A claim that ends at the boundary
+// after green, self-review or open-pr passed leaves the item Queued at self-review or open-pr with its PR still open,
+// and it stays final-stage. Before its PR first opened the run has no pr_number, so an item at those stages isn't.
 const OWN_FINAL_STAGE = `exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null
          and (i.state = 'InReview'
-           or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')))`;
+           or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')
+           or (i.state = 'Queued' and r.next_stage in ('self-review', 'open-pr'))))`;
 // The states in which an item's dependencies stand. A Done, Accepted, Failed, Abandoned or Split item lends no one its
 // group or priority, and a dependency isn't followed through it.
 const LIVE = `i.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview')`;

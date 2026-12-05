@@ -5454,7 +5454,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and it's InReview,
     or Queued or InProgress with `next_stage = 'address'`,
     which also covers the pr-review that follows a passed address,
-    since `stageAfter` leaves the pointer at `address`.
+    since `stageAfter` leaves the pointer at `address`,
+    or Queued with `next_stage` at `self-review` or `open-pr` (PBI 494).
+    That's an address claim that ended after green,
+    self-review or open-pr passed on the pass back to Green that a CI failure on address's commit sent it on.
+    Before its PR first opened a run has no `pr_number`,
+    so an item at those stages then isn't final-stage.
     A dependency is an external id in `blocked_by`,
     which the poller now refreshes for every Queued,
     InProgress,

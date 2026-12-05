@@ -1001,6 +1001,18 @@ stateDiagram-v2
 
     or at the PR review that follows address.
 
+    When CI fails on a commit address pushed,
+    the run goes back to Green,
+    and the same claim runs green,
+    self-review and open-pr before the PR review.
+
+    An item whose claim ends after one of those stages passed waits in Queued with its PR open,
+    and it stays final-stage (PBI 494).
+
+    An item at red,
+    green,
+    self-review or open-pr before its PR first opened isn't final-stage.
+
     Every final-stage item is in one group,
 
     whichever of those stages it's in.
