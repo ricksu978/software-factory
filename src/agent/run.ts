@@ -33,6 +33,12 @@ export type AgentArgs = {
    * without its newline, so a stage's transcript so far can be uploaded while the call runs.
    */
   onMessage?: (line: string) => void;
+  /**
+   * PBI 437: the cell's hand on each test run the call starts in the background, by its command, so the cell runs it
+   * within `command_timeout_minutes` and, once it has ended, the stage goes on within 5 minutes with its result, however
+   * the call waits on the run's log. A call given none runs its test runs itself.
+   */
+  backgroundRun?: (command: string) => void;
 };
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
