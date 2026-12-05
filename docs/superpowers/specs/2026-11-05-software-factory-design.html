@@ -2228,6 +2228,16 @@ stateDiagram-v2
 
       and an approval with a summary sends nothing back.
 
+      A trusted reviewer's newest word is what counts:
+
+      a change request that reviewer approved over later sends nothing back,
+
+      and one made after their approval still does.
+
+      An approval clears only its own reviewer's change requests,
+
+      and never a comment in a person's thread that is still unresolved (PBI 490).
+
       Each <code>changes_requested</code> event names its cause:
 
       the review or thread comment and when it was submitted,
