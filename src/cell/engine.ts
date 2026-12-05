@@ -1047,9 +1047,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const call = new AbortController();
       // Stops the call's background runs when the call ends abnormally, so none outlives it in the checkout.
       const cancel = new AbortController();
+      // A stop or a lost lease stops them too, even once the call is over and the cell waits on them.
+      const runSignal = AbortSignal.any([abort.signal, cancel.signal]);
       let over = false;
       const backgroundRun = (command: string, cwd?: string) => {
-        const ended = exec(command, withinCheckout(cwd), cancel.signal).then((r) => backgroundRunResult(command, r, limitMinutes));
+        const ended = exec(command, withinCheckout(cwd), runSignal).then((r) => backgroundRunResult(command, r, limitMinutes));
         runs.push(ended);
         void ended.then(() => graceSleep(RUN_GRACE_MS)).then(() => { if (!over) call.abort(new Error(`the agent's call was still going ${RUN_GRACE_MS / 60_000} minutes after its test run \`${command}\` ended`)); });
       };
@@ -1065,6 +1067,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       if (!runs.length) return r;
       const results = (await Promise.all(runs)).join("\n\n");
+      // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
+      settle(r);
       session = r.sessionId ?? session;
       // A call with no session to resume, as one aborted before its first message, starts again from its brief, once,
       // so an agent that starts its test run again on each brief can't hold the stage in this loop.

@@ -4486,6 +4486,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `ask` aborts the signal it passed to `Shell`
     (`sh` takes an optional `signal` that stops the run's whole process group as its limit does),
     and waits for the call's runs to end before it rethrows.
+    A stop or a lost lease that comes after the call is over,
+    while `ask` waits on the runs,
+    stops them too,
+    and `ask` then ends the stage with no further call.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

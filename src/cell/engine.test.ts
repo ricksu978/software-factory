@@ -2826,6 +2826,37 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.deepEqual(seen[0], { aborted: true, settled: true });
   });
 
+  test("a stop that comes while the cell waits on a finished call's background run stops the run, and the stage makes no further call", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    let armed = false;
+    let over = false;
+    const seen: boolean[] = [];
+    const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
+      if (command !== "npm test") return sh(command, cwd, limitMs);
+      // The stop comes once the call is over, while the cell waits on the run.
+      await new Promise((res) => setTimeout(res, 100));
+      assert.ok(over, "the call wasn't over before the stop");
+      armed = true;
+      mock.timers.tick(60_000);
+      // A run the stop doesn't reach ends by itself 3 seconds on, standing in for one that runs to its limit.
+      await new Promise((res) => {
+        const by = setTimeout(res, 3_000);
+        signal?.addEventListener("abort", () => { clearTimeout(by); res(null); }, { once: true });
+      });
+      seen.push(signal?.aborted ?? false);
+      return { code: 143, out: "", all: "" };
+    };
+    const h = harness({ nextStage: "green", signedOff: true, lease: async () => ({ stop: armed }), script: (a, stage) => {
+      if (stage !== "green" || a.mode !== "cell" || a.agent || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      setImmediate(() => { over = true; });
+    }, deps: { shell } });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(seen, [true]);
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    assert.equal(green.length, 1, "the stage made a call after the stop");
+  });
+
   test("a background run starts in the agent's directory within the checkout, and in the checkout's root otherwise", async () => {
     const cwds: string[] = [];
     let root = "";
