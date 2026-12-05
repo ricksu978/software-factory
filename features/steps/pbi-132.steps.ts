@@ -113,8 +113,12 @@ Given("a judge on the model {string} that passes every line, using {int} tokens 
     gateCtx(this).judge = judge({ model, tokensIn, tokensOut, costUsd: cost });
   });
 
-Given("the time is {string}", function (iso: string) {
+/** Told each time a scenario sets the time, after the gate's clock is set. PBI 451 runs the Retros due then. */
+export const onTimeSet: ((world: object, at: Date) => Promise<void>)[] = [];
+
+Given("the time is {string}", long, async function (iso: string) {
   gateCtx(this).now = () => new Date(iso);
+  for (const told of onTimeSet) await told(this, new Date(iso));
 });
 
 Given("a judge that fails line {int} because {string}, at a cost of ${float}", function (index: number, reason: string, cost: number) {
