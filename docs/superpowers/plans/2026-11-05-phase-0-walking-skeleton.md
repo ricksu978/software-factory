@@ -8363,15 +8363,19 @@ from spec §6 rows 1 to 7:
 - The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
-  `stageRecords` names each stage attempt's transcript with its status, tokens, cost and last message.
+  `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  Not covered yet, since the factory doesn't keep them apart: review findings with their verdicts, base merges and the full transcripts.
   The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
+  It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.
   `parseRetro` takes one JSON object with both sections.
-  Every improvement must have a kind of `mistake` or `inefficiency`, a stage and a record.
+  Every improvement must have a kind of `mistake` or `inefficiency`, a stage and a record, and the record must be one the call was given.
 - Each call writes a `retro_call` row with its outcome, model, effort, tokens, cost and time.
   A call that throws before it starts records no tokens and no cost.
   A reply that fails or can't be read is tried again after `retryDelayMs`: 15 minutes, doubling, up to a day.
   A usage limit waits for its reset.
+  After `MAX_TRIES` (8) calls that failed or couldn't be read, usage limits not counted, the Retro is given up.
+  Migration 027 adds `retro.given_up_at`, a given-up Retro is never due again and no longer waits, and the worker logs it as an error.
   A Retro never touches the final stage.
 - Tests: `src/control/retro.test.ts`, `src/watcher/poller.test.ts`, `src/control/board.test.ts`, `src/gate/split-done.test.ts` and `features/pbi-451-retro-after-close.feature`.
 
