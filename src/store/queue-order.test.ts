@@ -479,6 +479,22 @@ describe("claim keys (PBI 320)", dbTest, () => {
     }]]));
   });
 
+  test("PBI 407: an item in FeatureChangeRequest passes the group and priority on, as an item in SignOff does", async () => {
+    const a = await item("A", "InReview", 1, 2, ["B", "S"]);
+    await inLoop(a, "address");
+    const b = await item("B", "FeatureChangeRequest", 2, 5, ["D"]);
+    await item("S", "SignOff", 3, 5, ["T"]);
+    const d = await item("D", "Queued", 4, 5);
+    const t = await item("T", "Queued", 5, 5);
+    await item("X", "Queued", 6, 1);
+    assert.deepEqual(await order(), ["D", "T", "X"]);
+    const lent = { own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false };
+    const keys = await claimKeys(db.pool, [b, d, t]);
+    assert.deepEqual(keys.get(b), lent);
+    assert.deepEqual(keys.get(d), lent);
+    assert.deepEqual(keys.get(t), lent);
+  });
+
   test("outside the group an item takes the highest priority of the items that depend on it, never a lower one", async () => {
     const h = await item("H", "Queued", 1, 1, ["D"]);
     await item("L", "Queued", 2, 5, ["D", "K"]);

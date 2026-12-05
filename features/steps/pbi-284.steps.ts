@@ -256,13 +256,18 @@ Given("the Claude token was created {int} days ago", function (days: number) {
   c.env.CLAUDE_TOKEN_CREATED_AT = new Date(c.now.getTime() - days * 86_400_000).toISOString();
 });
 
-Given("the worker last sent a heartbeat a moment ago", long, async function () {
-  const c = ctx(this);
+/** The step "the worker last sent a heartbeat a moment ago". PBI 419's steps run it on their own too. */
+export async function heartbeatAMomentAgo(world: object): Promise<void> {
+  const c = ctx(world);
   c.heartbeat = new Date(Date.now() - 2_000);
   // The factory's one heartbeat row may be left by an earlier scenario's worker, and a fresh database keeps it, so the
   // step writes the row as the worker does (src/store/heartbeat.ts).
   await pool().query(
     "insert into worker_heartbeat (ticked_at) values ($1) on conflict ((true)) do update set ticked_at = excluded.ticked_at", [c.heartbeat]);
+}
+
+Given("the worker last sent a heartbeat a moment ago", long, async function () {
+  await heartbeatAMomentAgo(this);
 });
 
 // ---- people ----

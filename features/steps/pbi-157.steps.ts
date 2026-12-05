@@ -36,6 +36,7 @@ import type { Policy } from "../../src/policy/policy.ts";
 import { createPool } from "../../src/store/db.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import type { FakeClock } from "../../src/clock.ts";
+import { startedWorker } from "../support/started-workers.ts";
 import { moved, pass, passUntil, workerClock } from "../support/worker-clocks.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running, startWorker as startWorker156 } from "./pbi-156.steps.ts";
@@ -229,7 +230,7 @@ export function logger(name: string): Log {
   return { lines, sink: { log: line("log"), warn: line("warn"), error: line("error") } };
 }
 
-async function ownPool(name: string): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
+export async function ownPool(name: string): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
   const url = await dbUrl();
   const app = `pbi157-${name.replaceAll(" ", "-")}-${crypto.randomUUID().slice(0, 8)}`;
   // Read before the proxy listens, so a URL this file can't read leaves no proxy behind.
@@ -252,6 +253,33 @@ export async function terminate(pids: number[]): Promise<void> {
 }
 
 // ---- Workers ----
+
+/**
+ * Hands an in-process worker to features/support/started-workers.ts (PBI 419), so it has stopped ticking before the next
+ * scenario starts. Halting it closes its proxy, which cuts every connection it has, and ends its pool, so a worker whose
+ * stop hangs can't write to the database again. With `closeOnStop`, a worker that stops in time has its proxy and pool
+ * closed too, for steps that have no hook of their own to close them, as PBI 156's.
+ */
+export function handOver(
+  world: object, name: string, running: () => Running | undefined, own: { pool: pg.Pool; proxy: Proxy }, o: { closeOnStop?: boolean } = {},
+): void {
+  let closed: Promise<void> | undefined;
+  const close = () => (closed ??= (async () => {
+    await own.proxy.close();
+    await own.pool.end().catch(() => {});
+  })());
+  startedWorker(world, {
+    name,
+    async stop() {
+      try {
+        await running()?.stop();
+      } finally {
+        if (o.closeOnStop) await close();
+      }
+    },
+    halt: close,
+  });
+}
 
 /** Records how the worker settles: an error once it lost the lock. Attached as early as a step can. */
 const watched = new WeakSet<Running>();
@@ -336,6 +364,7 @@ async function startOne(world: object): Promise<Worker> {
       ...c.deps?.(name),
     });
     watch(w.running, w);
+    handOver(world, `the ${name} worker`, () => w.running, w);
   } catch (e) {
     w.startError = e;
   }
@@ -387,6 +416,8 @@ Before({ tags: "@pbi-157 or @pbi-158", ...long }, async function () {
   // PBI 158's steps put a clock of their own in these deps too, so they're added to, not replaced.
   // It runs on a fake clock too (PBI 396).
   w156(this).deps = { ...w156(this).deps, pool: own.pool, pollMs: POLL_MS, log: c.single.log.sink, clock: workerClock(this) };
+  // PBI 156's steps hand that worker over with this pool and proxy, which halting it closes (PBI 419).
+  w156(this).db = own;
 });
 
 const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
@@ -476,6 +507,11 @@ Given("the worker is running as its own process", long, async function () {
     })),
   };
   c.proc = proc;
+  const signal = (s: NodeJS.Signals) => async () => {
+    if (proc.code === undefined) child.kill(s);
+    await proc.exited;
+  };
+  startedWorker(this, { name: "the worker's process", stop: signal("SIGTERM"), halt: signal("SIGKILL") });
   // The lock-ending steps find the worker's sessions by this name.
   c.single!.app = app;
   for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => output.push(b.toString()));

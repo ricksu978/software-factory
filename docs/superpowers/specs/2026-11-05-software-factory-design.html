@@ -1057,6 +1057,8 @@ stateDiagram-v2
 
     so it's picked up to unblock its dependent.
 
+    An item waiting on the Product Owner in SignOff or FeatureChangeRequest passes the group and priority on to the items it depends on (PBI 407).
+
     Outside the group,
 
     an item that a higher-priority item depends on takes that priority.
@@ -2985,6 +2987,36 @@ Feature: Export invoices to CSV
     and the server's start rejects then instead of ending the process.
 
     A check over the step definitions names any step that breaks this rule, by file and line.
+
+    Each cucumber worker runs its scenarios one after another,
+
+    so a factory worker one scenario starts must not tick into the next (PBI 419).
+
+    A step that starts a factory worker,
+
+    in the test's process or as a process of its own,
+
+    hands it to the suite's support code.
+
+    After the scenario's own hooks have run,
+
+    that code asks each such worker to stop,
+
+    gives it 2 seconds,
+
+    then halts it:
+
+    a process is killed,
+
+    and an in-process worker's proxy and pool are closed,
+
+    so it can't write again.
+
+    So the next scenario's heartbeat is the one its own step set,
+
+    however long the worker took to stop,
+
+    and even when it never stops on its own.
 
     Every worker writes into the one Cucumber Messages report,
 

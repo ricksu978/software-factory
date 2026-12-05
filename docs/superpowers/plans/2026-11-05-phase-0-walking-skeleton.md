@@ -5153,6 +5153,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so PBI 376's faults still fail it once those seconds are up.
   `features/support/real-timers.ts` records the timers the factory's own code sets on the real clock,
   and PBI 396's scenarios check that a worker on a fake clock sets none.
+  PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
+  A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
+  with a `stop` and a `halt`.
+  That file's `After` hook runs after every step file's,
+  asks each worker to stop,
+  and halts any that hasn't stopped within 2 seconds,
+  and its `Before` hook does the same for any worker still kept.
+  `endWorker` in `src/bdd/started-workers.ts` holds that rule,
+  and `src/bdd/started-workers.test.ts` covers it.
+  PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
+  and PBI 157's worker process is killed.
+  PBI 156's steps give their worker a pool of its own through PBI 157's proxy,
+  or take PBI 157's when its hook has put one in `db`,
+  and the worker `main` starts reaches its `FACTORY_DB_URI` through a proxy too,
+  so each of them can be halted.
+  PBI 156's `After` hook no longer waits on the worker's `stop`, which could hang for the whole hook timeout.
+  PBI 284's step "the worker last sent a heartbeat a moment ago" upserts the one heartbeat row,
+  so it sets the time whether a row is there or not.
   PBI 210 keeps the cell image current with `main`.
   `src/worker/cell-image.ts` holds `startCellImage`,
   which the holder awaits before the egress proxy,
@@ -5516,15 +5534,22 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which the poller now refreshes for every Queued,
     InProgress,
     SignOff,
-    NeedsInput and InReview item.
+    NeedsInput,
+    InReview and FeatureChangeRequest item.
     Dependencies are followed from every Eligible,
     NotReady,
     Queued,
     InProgress,
     SignOff,
-    NeedsInput or InReview item,
+    NeedsInput,
+    InReview or FeatureChangeRequest item,
     and only through such items,
     so a finished item lends nothing and a cycle ends.
+    An item in FeatureChangeRequest waits on the Product Owner as a SignOff item does,
+    so since PBI 407 it passes the group and priority on to the items it depends on,
+    where before it took them but stopped them there.
+    The CTE reads these states as `LENDS`,
+    which adds FeatureChangeRequest to the `LIVE` states that Move up and Move down find an item's neighbours among.
     An item is in the final-stage group when it's final-stage itself or a final-stage item reaches it.
     Its claim priority is the lowest number of its own and those of the items in its group that reach it.
     `fs_from` and `p_from` name the item the group and the priority come from,
