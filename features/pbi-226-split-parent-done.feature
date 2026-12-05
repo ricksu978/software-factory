@@ -144,7 +144,7 @@ Feature: A Split parent is closed as Done once every child the factory filed for
       And the parent issue has no comment saying its children are done
 
     @ac-2 @db
-    Scenario: A parent whose child is Abandoned stays Split
+    Scenario: A parent whose child was withdrawn before it was Queued stays Split
       Given the factory holds child "Payment receipts" in state "Abandoned"
       When the factory polls the backlog once more
       Then the factory holds the second parent issue in state "Done"

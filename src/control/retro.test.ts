@@ -180,7 +180,7 @@ describe("the Retro queue", dbTest, () => {
 
   test("an item closed as Not Done and requeued is open again, and its close as Done queues a second Retro", async () => {
     const id = await item("InReview");
-    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system));
+    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system, {}, { at }));
     await runDueRetros(deps([result({})]));
     await withTx(db.pool, (c) => transitionItem(c, id, "requeued", system));
     assert.equal(await finalStageOf(db.pool, id), null);
