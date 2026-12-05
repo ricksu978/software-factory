@@ -25,6 +25,8 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["NotReady", "split_filed", "Split"],
   // PBI 226: a Split parent whose filed children are all Done moves to Done.
   ["Split", "children_done", "Done"],
+  // PBI 451: a Split parent whose filed children all closed as Not Done moves to Abandoned.
+  ["Split", "children_not_done", "Abandoned"],
   // PBI 228: a parent withdrawn to Abandoned after its split was filed, before PBI 225, moves to Split.
   ["Abandoned", "split_filed", "Split"],
   // PBI 369: a re-check that no longer finds the merge broke main sends the item back to Accepted.
@@ -54,6 +56,9 @@ test("a Split item has no way back to the gate", () => {
 });
 test("children_done moves only a Split item", () => {
   for (const s of ["NotReady", "Eligible", "Abandoned", "Failed", "Done"] as ItemState[]) assert.equal(next(s, "children_done"), null);
+});
+test("children_not_done moves only a Split item", () => {
+  for (const s of ["NotReady", "Eligible", "Abandoned", "Failed", "Done", "InReview"] as ItemState[]) assert.equal(next(s, "children_not_done"), null);
 });
 test("split_filed moves only a NotReady or Abandoned item", () => {
   for (const s of ["Eligible", "Queued", "Failed", "Done", "Split"] as ItemState[]) assert.equal(next(s, "split_filed"), null);

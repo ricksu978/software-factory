@@ -10,8 +10,9 @@ import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
 import { itemTextHash, splitUnanswered, type SplitDeps } from "../gate/split.ts";
-import { splitDoneComment, splitDoneKey } from "../gate/split-done.ts";
-import { doneChildren, filedChildren, keepSplit, keepSplitChildren, keptSplit, keptSplits, splitChildren } from "../store/splits.ts";
+import { splitDoneComment, splitDoneKey, type DoneChild } from "../gate/split-done.ts";
+import { parentFinal } from "../core/final-stage.ts";
+import { closedChildren, filedChildren, keepSplit, keepSplitChildren, keptSplit, keptSplits, splitChildren } from "../store/splits.ts";
 import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file-split.ts";
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
 import { withTx } from "../store/db.ts";
@@ -127,6 +128,18 @@ async function move(pool: pg.Pool, itemId: string, event: ItemEvent, also?: (c: 
     await transitionItem(c, itemId, event, system, detail);
     await also?.(c);
   });
+}
+
+/**
+ * Closes a Split parent whose filed children have all closed, at the final stage they give it (PBI 451): comments with
+ * each child, closes it on the board unless it is Not Done, and moves it on, each step safe to repeat on a later poll.
+ */
+export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, parent: { id: string; external_id: string }, closed: DoneChild[]): Promise<void> {
+  const final = parentFinal(closed.map((ch) => ch.final ?? "Done"));
+  await adapter.comment(parent.external_id, splitDoneComment(closed), splitDoneKey(parent.external_id));
+  if (final !== "Not Done") await adapter.close(parent.external_id);
+  if (final === "Not Done") await move(pool, parent.id, "children_not_done");
+  else await move(pool, parent.id, "children_done", undefined, final === "Done" ? undefined : { final });
 }
 
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
@@ -520,20 +533,21 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   };
 
   w.step("closing split parents");
-  // 5. A Split parent whose filed children are all Done moves to Done (PBI 226). A sub-issue added by hand isn't one
-  //    of them. The comment, keyed on the parent, and the close as completed both go before the move, so the next
-  //    poll retries a failed one, and the move is last, so a Done parent is never read again.
+  // 5. A Split parent whose filed children have all closed closes too (PBI 226, PBI 451): to Done through children_done
+  //    as Done when every child is Done, or as Partially Done when some are Not Done, and to Abandoned through
+  //    children_not_done when every child is Not Done. It gets no Retro of its own. A sub-issue added by hand isn't one
+  //    of them. The comment, keyed on the parent, and the close as completed both go before the move, so the next poll
+  //    retries a failed one, and the move is last, so a closed parent is never read again. A parent that closes as Not
+  //    Done is left open on the board for the Product Owner, who closed its children, to close.
   //    A Split parent with no "Split into" kept, one split before PBI 227 or moved to Split without filing, gets the
   //    children found here kept for it, so Floor and Run detail show it too (PBI 227). Once kept, they're read first.
   await each(await items(pool, sourceId, ["Split"]), (row) => `closing split parent ${row.external_id}`, async (row) => {
     const kept = (await splitChildren(pool, [row.id])).get(row.id)?.map(({ externalId, title, url }) => ({ externalId, title, url }));
     const filed = kept ?? (await filedChildren(pool, row.id)) ?? (await recoveredChildren(row));
     if (filed && !kept) await keepSplitChildren(pool, row.id, filed);
-    const done = filed && (await doneChildren(pool, sourceId, filed));
-    if (!done) return;
-    await adapter.comment(row.external_id, splitDoneComment(done), splitDoneKey(row.external_id));
-    await adapter.close(row.external_id);
-    await move(pool, row.id, "children_done");
+    const closed = filed && (await closedChildren(pool, sourceId, filed));
+    if (!closed) return;
+    await closeSplitParent(pool, adapter, row, closed);
   });
 
   w.step("saving the cursor");

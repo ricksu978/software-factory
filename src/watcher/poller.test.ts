@@ -9,7 +9,7 @@ import type { Policy } from "../policy/policy.ts";
 import { fakeClock } from "../clock.ts";
 import { RERUN_DEADLINE_MS } from "./ci-head.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { SPLIT_DONE_HEADING } from "../gate/split-done.ts";
+import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { RULE_CHANGE_APPROVED } from "../store/rule-changes.ts";
@@ -303,6 +303,42 @@ describe("pollOnce", dbTest, () => {
     assert.match(done[0], /\[A\]\(u\/101\), closed by \[PR #61\]\(https:\/\/github\.com\/octo\/repo\/pull\/61\)/);
     assert.match(done[0], /\[B\]\(u\/102\), closed by \[PR #62\]/);
     assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
+  });
+
+  /** Closes split child `ext` at a final stage, as the state machine stores it (PBI 451). */
+  async function closedChild(ext: string, final: "Done" | "Not Done", pr?: number) {
+    await child(ext, final === "Done" ? "Done" : "Abandoned", pr);
+    await db.pool.query("update item set final_stage = $3 where source_id = $1 and external_id = $2", [sourceId, ext, final]);
+  }
+
+  test("a Split parent whose children closed as Done and Not Done closes as Partially Done, with no Retro (PBI 451)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await closedChild("101", "Done", 61);
+    await closedChild("102", "Not Done");
+    await pollSplit();
+    const parent = await row(ext);
+    assert.equal(parent.state, "Done");
+    assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Partially Done");
+    assert.equal((await db.pool.query("select 1 from retro where item_id = $1", [parent.id])).rowCount, 0);
+    assert.equal((await fake.adapter.getItem(ext))!.closed, true);
+    const said = (await fake.comments(ext)).filter((b) => b.startsWith(SPLIT_CLOSED_HEADING));
+    assert.equal(said.length, 1);
+    assert.match(said[0], /\[B\]\(u\/102\), closed as Not Done/);
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
+  });
+
+  test("a Split parent whose children all closed as Not Done moves to Abandoned as Not Done and stays open on the board (PBI 451)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await closedChild("101", "Not Done");
+    await closedChild("102", "Not Done");
+    await pollSplit();
+    const parent = await row(ext);
+    assert.equal(parent.state, "Abandoned");
+    assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Not Done");
+    assert.equal((await fake.adapter.getItem(ext))!.closed, false);
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_not_done", to: "Abandoned" }]);
   });
 
   test("a Split parent with a filed child the factory doesn't hold stays Split, and a sub-issue added by hand doesn't count (PBI 226)", async () => {

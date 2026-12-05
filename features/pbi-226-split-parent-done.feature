@@ -6,7 +6,9 @@ Feature: A Split parent is closed as Done once every child the factory filed for
   With this item, once every child the factory filed for a Split parent reaches Done, the parent
   moves to Done. The factory comments on the parent issue with each child and the PR that closed
   it, then closes the parent issue as completed. A parent with any child that is Failed, Abandoned,
-  or closed without being Done stays Split, open, and gets no such comment.
+  or closed without being Done stays Split, open, and gets no such comment. PBI 451 changed one case: a
+  child a person closes while the factory holds it closes as Not Done, and once every child has closed
+  the parent closes too, as Partially Done when some are Done.
   Each scenario about a parent that stays Split also polls a second Split parent whose children are
   all Done, which must move to Done in the same poll. That shows the poll told the two apart.
   Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run
@@ -142,7 +144,7 @@ Feature: A Split parent is closed as Done once every child the factory filed for
       And the parent issue has no comment saying its children are done
 
     @ac-2 @db
-    Scenario: A parent whose child is Abandoned stays Split
+    Scenario: A parent whose child was withdrawn before it was Queued stays Split
       Given the factory holds child "Payment receipts" in state "Abandoned"
       When the factory polls the backlog once more
       Then the factory holds the second parent issue in state "Done"
@@ -163,7 +165,14 @@ Feature: A Split parent is closed as Done once every child the factory filed for
         | how                                                                                                   |
         | a person closed child "Payment receipts" as not planned before it entered the factory                 |
         | a person closed child "Payment receipts" as completed before it entered the factory                   |
-        | a person closed child "Payment receipts" as completed while the factory held it in state "InProgress" |
+
+    @ac-2 @db
+    Scenario: A parent whose child a person closed while the factory held it closes as Partially Done (PBI 451)
+      Given a person closed child "Payment receipts" as completed while the factory held it in state "InProgress"
+      When the factory polls the backlog once more
+      Then the factory holds the second parent issue in state "Done"
+      And the factory holds the parent issue in state "Done"
+      And the parent issue is closed as completed
 
     @ac-2 @db
     Scenario: A parent stays Split across later polls while its child stays Failed
