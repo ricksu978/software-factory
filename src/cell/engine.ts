@@ -1033,6 +1033,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string): Promise<AgentResult> => {
     let next = prompt;
     let session = resume;
+    let rebriefed = false;
     for (;;) {
       const runs: Promise<string>[] = [];
       const call = new AbortController();
@@ -1045,8 +1046,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
         signal: AbortSignal.any([abort.signal, call.signal]), backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
       if (!runs.length) return r;
-      next = (await Promise.all(runs)).join("\n\n");
+      const results = (await Promise.all(runs)).join("\n\n");
       session = r.sessionId ?? session;
+      // A call with no session to resume, as one aborted before its first message, starts again from its brief, once,
+      // so an agent that starts its test run again on each brief can't hold the stage in this loop.
+      next = session || rebriefed ? results : `${prompt}\n\n${results}`;
+      rebriefed ||= !session;
     }
   };
   // A stage's own prompted call, or the merge pass's. Its text is the stage's message on Floor, so a judge's or the

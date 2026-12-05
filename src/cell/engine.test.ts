@@ -2747,7 +2747,8 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
     a.backgroundRun("npm test");
     await new Promise((res) => (a.signal.aborted ? res(null) : a.signal.addEventListener("abort", res, { once: true })));
-    return { ok: false, text: "" };
+    // An aborted call has no result message, so its session is the one its first message named (PBI 437).
+    return { ok: false, text: "", sessionId: "s-green" };
   };
 
   test("a call that waits on its run's log is aborted once the run has ended, and the stage's next call has the run's exit status and last lines", async () => {
@@ -2761,11 +2762,13 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const at = green.findIndex((a) => a.prompt.includes("# Green"));
     const next = green[at + 1];
     assert.ok(next, "no call came after the wait");
+    assert.equal(next.resume, "s-green", "the call after the wait resumes no session");
     assert.match(next.prompt, /`npm test`/);
     assert.match(next.prompt, /exited 1/);
     assert.match(next.prompt, /\.\.\.\.\.\.F/);
     assert.match(next.prompt, /line 100/);
     assert.doesNotMatch(next.prompt, /^line 1$/m);
+    assert.doesNotMatch(next.prompt, /# Green/, "a call that resumes its session isn't handed its brief again");
     assert.deepEqual(limits, [15 * 60_000]);
     assert.ok(slept.includes(5 * 60_000), "the cell gave the call no 5 minutes after the run ended");
   });
@@ -2790,5 +2793,21 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
     const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
     assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("a call with no session to resume is handed its brief again with the run's result", async () => {
+    let started = false;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (started || stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.startsWith("# Green") || !a.backgroundRun) return;
+      started = true;
+      a.backgroundRun("npm test");
+      await new Promise((res) => (a.signal.aborted ? res(null) : a.signal.addEventListener("abort", res, { once: true })));
+      return { ok: false, text: "" };
+    }, deps: { shell: shellFor({ code: 0, all: "ok\n" }, []) } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.startsWith("# Green")) + 1]!;
+    assert.equal(next.resume, undefined);
+    assert.match(next.prompt, /^# Green[\s\S]*`npm test`.*exited 0/);
   });
 });

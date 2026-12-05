@@ -304,6 +304,12 @@ test("a run's session id comes back, so a later call can resume it (PBI 190)", a
   assert.equal(r.sessionId, "s-7");
 });
 
+test("a call aborted before its result still names its session, from its first message (PBI 437)", async () => {
+  const r = await fold({ type: "system", subtype: "init", ...ids, session_id: "s-init" });
+  assert.equal(r.ok, false);
+  assert.equal(r.sessionId, "s-init");
+});
+
 test("a call that names a session resumes it, and one that names none starts fresh (PBI 190)", () => {
   assert.equal(agentOptions({ ...base, mode: "cell", agent: "factory-pr-reviewer", resume: "s-7" }).resume, "s-7");
   assert.equal("resume" in agentOptions({ ...base, mode: "cell" }), false);

@@ -133,6 +133,9 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
       const line = JSON.stringify(m);
       lines.push(line);
       onMessage?.(line);
+      // PBI 437: a call aborted before its result still names its session, from its first message, so the next call can
+      // resume it. The result's session_id, set below, is the same one.
+      if (r.sessionId === undefined && "session_id" in m && typeof m.session_id === "string") r.sessionId = m.session_id;
       if (m.type === "rate_limit_event") {
         const i = m.rate_limit_info;
         if (i.status === "rejected") r.limit = { resetsAt: i.resetsAt ?? Math.floor(Date.now() / 1000) + FALLBACK_WAIT_S };
