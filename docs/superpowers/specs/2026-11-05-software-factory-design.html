@@ -1451,7 +1451,11 @@ stateDiagram-v2
 
     and Partially Done otherwise.
 
-    A Split parent that reaches Done through <code>children_done</code> closes the same way.
+    The poller closes it in its "closing split parents" step:
+
+    through <code>children_done</code> to Done as Done or Partially Done,
+
+    and through <code>children_not_done</code> to Abandoned as Not Done.
 
     A close handled twice queues one Retro.
 
@@ -1470,6 +1474,30 @@ stateDiagram-v2
     Until Not Done is a state of its own,
 
     a PBI closed as Not Done is stored as Abandoned with its final stage.
+
+    Every close goes through the state machine:
+
+    <code>transitionItem</code> and <code>overrideItem</code> store the final stage on any move to Done,
+
+    and on any move to Abandoned from Queued or later.
+
+    So the Product Owner closes a PBI as Not Done by withdrawing it,
+
+    closing its issue,
+
+    taking its label off or closing its PR,
+
+    and a sign-off or question that times out closes it as Not Done too.
+
+    An item withdrawn before it was Queued was never worked on and stays open.
+
+    A move from Done or Abandoned to an open state clears the final stage,
+
+    so a reopened PBI reads as open and its next close queues a new Retro.
+
+    The board mirror sets a closed PBI's board status to the one the field map names for its final stage,
+
+    and to its state's when it names none.
 
     <span class="tag call">My call</span></li>
 
@@ -4058,13 +4086,25 @@ Feature: Export invoices to CSV
 
     so a sub-issue a person added by hand doesn't hold the parent back.
 
-    A child that's Failed or Abandoned,
+    A child that's Failed or withdrawn before it was Queued,
 
     one that hasn't entered the factory,
 
-    and one a person closed without it reaching Done all keep the parent Split,
+    and one a person closed before the factory took it up all keep the parent Split,
 
     open and without that comment.
+
+    A child that closed as Not Done counts as closed (PBI 451):
+
+    once every child has closed,
+
+    a parent with some Not Done goes to Done as Partially Done,
+
+    its comment saying which children closed as Not Done,
+
+    and one whose children all closed as Not Done goes to Abandoned through <code>children_not_done</code>,
+
+    left open on the board for the Product Owner to close.
 
     A parent split before PBI 226 has no children recorded.
 

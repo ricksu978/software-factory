@@ -11,7 +11,7 @@ export type ItemEvent =
   | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed"
   | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed"
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
-  | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited"
+  | "returned" | "split_filed" | "children_done" | "children_not_done" | "rechecked" | "rule_change_approved" | "rules_edited"
   | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
@@ -64,8 +64,10 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   // A parent whose split is filed as child issues, its opt-in label off, rests in Split (PBI 225). The work goes on in
   // the children, so its label coming back or a policy change never gates it again.
   ["NotReady", "split_filed", "Split"],
-  // Split's one way out: every child the factory filed for the parent reached Done (PBI 226).
+  // Split's ways out: every child the factory filed for the parent closed (PBI 226). With one of them Done, the parent
+  // goes to Done, as Done or Partially Done (PBI 451). With every one closed as Not Done, it goes to Abandoned.
   ["Split", "children_done", "Done"],
+  ["Split", "children_not_done", "Abandoned"],
   // A parent split before PBI 225 lost its label once its split was filed and was withdrawn from NotReady to Abandoned.
   // Its children carrying their split markers, it moves on to Split, once (PBI 228).
   ["Abandoned", "split_filed", "Split"],

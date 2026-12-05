@@ -1,15 +1,21 @@
 // Step definitions for features/pbi-451-retro-after-close.feature.
 //
 // The contract these steps read (src/control/retro.ts):
-// - The factory here is src/control/retro.ts over PBI 8's shared test database, with a fake board and a scripted Retro
-//   agent. Each scenario has a backlog source of its own. An item is a board item on the fake board and an item row
-//   whose external id is the board item's id. An item that closes as Done is Accepted until it does, and one "at Human
-//   Review" is InReview. A split parent is a Split row whose split_child rows name its children, in order.
-// - "X closes as Done" is closeItem(deps, id, "Done"), and "the Product Owner closes X as Not Done" is
-//   closeItem(deps, id, "Not Done"). After the close, each runs the factory's Retro sweep, runDueRetros(deps), without
-//   waiting on an agent call that hasn't replied: the close itself never waits for the Retro. "The time comes to try
-//   the Retro again" moves the clock to the Retro's due time, retroWaiting's dueAt, or a day on when none is shown,
-//   and runs the sweep. PBI 132's "the time is" sets the clock, and in a PBI 451 scenario runs the sweep too.
+// - The factory here is its production close path over PBI 8's shared test database, with a fake board and a scripted
+//   Retro agent. Each scenario has a backlog source of its own, whose field map names a board status for Done and for
+//   Not Done. An item is a board item on the fake board and an item row whose external id is the board item's id. An
+//   item that closes as Done is Accepted until it does, and one "at Human Review" is InReview. A split parent is a
+//   Split row whose split_child rows name its children, in order.
+// - "X closes as Done" is the scheduler's dod_verified, and "the Product Owner closes X as Not Done" is the board's
+//   withdrawal of X, `withdrawn`, as the poller or webhook fires it when the Product Owner closes the issue or its PR.
+//   An item still Accepted is put at Human Review first, since a merged item has no withdrawal. Each move goes through
+//   transitionItem at the scenario's time. After it, the poller's closeSplitParent closes each split parent whose
+//   children have all closed, as its "closing split parents" step does, until none is left to close. The worker's
+//   board mirror then handles the scenario's board mirror outbox rows, and the factory's Retro sweep, runDueRetros(deps),
+//   runs without waiting on an agent call that hasn't replied: the close itself never waits for the Retro. A close
+//   handled a second time is a dod_verified the state machine refuses, as the scheduler's would be. "The time comes
+//   to try the Retro again" moves the clock to the Retro's due time, retroWaiting's dueAt, or a day on when none is
+//   shown, and runs the sweep. PBI 132's "the time is" sets the clock, and in a PBI 451 scenario runs the sweep too.
 // - The final stage is finalStageOf's, and the board shows an item with its final stage's name as its status.
 // - The records a Retro is given are deps.records(itemId), here the Background's table for its item and none for
 //   any other. The effort is the effort setting (PBI 319), read when a call runs, and the model is deps.model.
@@ -27,8 +33,15 @@ import assert from "node:assert/strict";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { OPT_IN_LABEL } from "../../src/adapters/contract.ts";
 import type { AgentArgs, AgentResult } from "../../src/agent/run.ts";
+import type { RepoHost } from "../../src/adapters/types.ts";
+import { runRowEffects } from "../../src/worker/outbox.ts";
+import { CONSUMER } from "../../src/store/outbox.ts";
+import { withTx } from "../../src/store/db.ts";
+import { IllegalTransition, transitionItem } from "../../src/store/items.ts";
+import { closedChildren, splitChildren } from "../../src/store/splits.ts";
+import { closeSplitParent } from "../../src/watcher/poller.ts";
 import {
-  closeItem, finalStageOf, retroCalls, retrosOf, retroWaiting, runDueRetros, type RetroDeps, type RetroRecord,
+  finalStageOf, retroCalls, retrosOf, retroWaiting, runDueRetros, type RetroDeps, type RetroRecord,
 } from "../../src/control/retro.ts";
 import { ctx as gateCtx } from "./pbi-13.steps.ts";
 import { onTimeSet } from "./pbi-132.steps.ts";
@@ -133,7 +146,7 @@ function agent(world: object): RetroDeps["agent"] {
 function deps(world: object): RetroDeps {
   const c = ctx(world);
   return {
-    pool: pool(), board: c.board.adapter, agent: agent(world), model: c.model, now: () => now(world),
+    pool: pool(), agent: agent(world), model: c.model, now: () => now(world),
     records: async (itemId) => {
       const title = [...c.items].find(([, v]) => v.id === itemId)?.[0];
       return title ? (c.records.get(title) ?? []) : [];
@@ -189,7 +202,8 @@ Before({ tags: "@pbi-451", ...long }, async function () {
   await db.pool.query("delete from retro where recorded_at is null");
   const c = ctx(this);
   c.sourceId = (await db.pool.query<{ id: string }>(
-    "insert into backlog_source (adapter, url) values ('fake', 'test:pbi-451:' || gen_random_uuid()) returning id",
+    `insert into backlog_source (adapter, url, field_map) values ('fake', 'test:pbi-451:' || gen_random_uuid(), $1) returning id`,
+    [{ statusFor: { Done: "Done", "Not Done": "Not Done", "Partially Done": "Partially Done" } }],
   )).rows[0].id;
   onTimeSet.push(told);
 });
@@ -303,8 +317,53 @@ Given("the Retro agent's first call ends in an API error before using any tokens
 
 // ---- closing ----
 
-async function close(world: object, title: string, final: "Done" | "Not Done"): Promise<void> {
-  await closeItem(deps(world), item(world, title).id, final);
+const po = { actor: "human" as const, actorId: "pbi-451-product-owner" };
+const scheduler = { actor: "system" as const, actorId: "scheduler" };
+
+/** Closes each split parent of the scenario whose children have all closed, as the poller's step 5 does, until none. */
+async function closeParents(world: object): Promise<void> {
+  const c = ctx(world);
+  for (;;) {
+    const parents = (await pool().query<{ id: string; external_id: string }>(
+      "select id, external_id from item where source_id = $1 and state = 'Split'", [c.sourceId],
+    )).rows;
+    let any = false;
+    for (const p of parents) {
+      const kept = (await splitChildren(pool(), [p.id])).get(p.id)?.map(({ externalId, title, url }) => ({ externalId, title, url }));
+      const closed = kept && (await closedChildren(pool(), c.sourceId!, kept));
+      if (!closed) continue;
+      await closeSplitParent(pool(), c.board.adapter, p, closed);
+      any = true;
+    }
+    if (!any) return;
+  }
+}
+
+/** The worker's board mirror, over the board mirror outbox rows of this scenario's items, in the order they were written. */
+async function mirrorBoard(world: object): Promise<void> {
+  const c = ctx(world);
+  const ids = [...c.items.values()].map((i) => i.id);
+  const deps = { pool: pool(), backlogFor: () => c.board.adapter, repoHost: {} as RepoHost };
+  const rows = (await pool().query<{ seq: string; event_id: string; item_id: string }>(
+    "select seq, event_id, item_id from outbox where consumer = $1 and item_id = any($2) order by seq", [CONSUMER.boardMirror, ids],
+  )).rows;
+  for (const r of rows) {
+    await runRowEffects(deps, { seq: r.seq, consumer: CONSUMER.boardMirror, eventId: r.event_id, itemId: r.item_id });
+    await pool().query("delete from outbox where seq = $1", [r.seq]);
+  }
+}
+
+async function close(world: object, title: string, final: "Done" | "Not Done", again = false): Promise<void> {
+  const it = item(world, title);
+  if (final === "Not Done") await pool().query("update item set state = 'InReview' where id = $1 and state = 'Accepted'", [it.id]);
+  const event = final === "Done" ? "dod_verified" : "withdrawn";
+  try {
+    await withTx(pool(), (c) => transitionItem(c, it.id, event, final === "Done" ? scheduler : po, {}, { at: now(world) }));
+  } catch (e) {
+    if (!(again && e instanceof IllegalTransition)) throw e;
+  }
+  await closeParents(world);
+  await mirrorBoard(world);
   await sweep(world);
 }
 
@@ -322,7 +381,7 @@ When("the Product Owner closes {string} as Not Done", long, async function (titl
 });
 
 When("the factory handles the close of {string} a second time", long, async function (title: string) {
-  await close(this, title, "Done");
+  await close(this, title, "Done", true);
 });
 
 When("the time comes to try the Retro again", long, async function () {

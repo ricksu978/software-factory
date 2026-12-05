@@ -1,14 +1,13 @@
 // PBI 451: a Retro runs after each PBI closes.
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { fakeBacklog } from "../adapters/fake.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { withTx } from "../store/db.ts";
 const system = { actor: "system" as const, actorId: "unit" };
-import { transitionItem } from "../store/items.ts";
+import { overrideItem, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import {
-  closeItem, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
+  finalOfMove, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
   runDueRetros, stageRecords, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps,
 } from "./retro.ts";
 
@@ -68,6 +67,19 @@ describe("parentFinal", () => {
   });
 });
 
+describe("finalOfMove", () => {
+  test("Done closes as Done, Abandoned from Queued or later as Not Done, and every other move leaves the item open", () => {
+    assert.equal(finalOfMove("Accepted", "Done"), "Done");
+    assert.equal(finalOfMove("Split", "Done", "Partially Done"), "Partially Done");
+    assert.equal(finalOfMove("InReview", "Abandoned"), "Not Done");
+    assert.equal(finalOfMove("SignOff", "Abandoned"), "Not Done");
+    assert.equal(finalOfMove("Eligible", "Abandoned"), null);
+    assert.equal(finalOfMove("NotReady", "Abandoned"), null);
+    assert.equal(finalOfMove("Done", "Queued"), null);
+    assert.equal(finalOfMove("Abandoned", "Eligible"), null);
+  });
+});
+
 describe("retryDelayMs", () => {
   test("doubles from the base with each try, up to the most", () => {
     assert.equal(retryDelayMs(1), RETRY_BASE_MS);
@@ -102,7 +114,7 @@ describe("the Retro queue", dbTest, () => {
   function deps(replies: (AgentResult | Error)[], now = at): RetroDeps & { calls: AgentArgs[] } {
     const calls: AgentArgs[] = [];
     return {
-      pool: db.pool, board: { ...fakeBacklog().adapter, setStatus: async () => {} }, model: "claude-opus-5-5", now: () => now, records: async () => [], calls,
+      pool: db.pool, model: "claude-opus-5-5", now: () => now, records: async () => [], calls,
       agent: async (a) => {
         const r = replies[calls.length];
         calls.push(a);
@@ -129,18 +141,77 @@ describe("the Retro queue", dbTest, () => {
     assert.equal(await retroWaiting(db.pool, id), null);
   });
 
+  const close = (id: string) => withTx(db.pool, (c) => transitionItem(c, id, "dod_verified", system, {}, { at }));
+  const retros = async (id: string) => (await db.pool.query("select 1 from retro where item_id = $1", [id])).rowCount ?? 0;
+
   test("a close handled twice queues one Retro", async () => {
     const id = await item("Accepted");
-    const d = deps([]);
-    await closeItem(d, id, "Done");
-    await closeItem(d, id, "Done");
-    assert.equal((await db.pool.query("select 1 from retro where item_id = $1", [id])).rowCount, 1);
+    await close(id);
+    await assert.rejects(close(id), /no edge from Done/);
+    await withTx(db.pool, (c) => overrideItem(c, id, "Done", system, "again"));
+    assert.equal(await retros(id), 1);
+  });
+
+  test("the Product Owner's withdrawal of an item from Queued or later closes it as Not Done and queues its Retro", async () => {
+    const id = await item("InReview");
+    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system));
+    assert.equal(await finalStageOf(db.pool, id), "Not Done");
+    assert.equal((await retroWaiting(db.pool, id))?.tries, 0);
+  });
+
+  test("an item withdrawn before it was Queued stays open, and gets no Retro", async () => {
+    const id = await item("Eligible");
+    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system));
+    assert.equal(await finalStageOf(db.pool, id), null);
+    assert.equal(await retros(id), 0);
+  });
+
+  test("an override out of Done reopens the item, and its next close queues a second Retro", async () => {
+    const id = await item("Accepted");
+    await close(id);
+    await runDueRetros(deps([result({})]));
+    await withTx(db.pool, (c) => overrideItem(c, id, "Accepted", system, "the merge was reverted"));
+    assert.equal(await finalStageOf(db.pool, id), null);
+    await close(id);
+    assert.equal(await finalStageOf(db.pool, id), "Done");
+    assert.equal(await retros(id), 2);
+    assert.equal((await retroWaiting(db.pool, id))?.tries, 0);
+  });
+
+  test("an item closed as Not Done and requeued is open again, and its close as Done queues a second Retro", async () => {
+    const id = await item("InReview");
+    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system));
+    await runDueRetros(deps([result({})]));
+    await withTx(db.pool, (c) => transitionItem(c, id, "requeued", system));
+    assert.equal(await finalStageOf(db.pool, id), null);
+    await withTx(db.pool, (c) => overrideItem(c, id, "Accepted", system, "merged by hand"));
+    await close(id);
+    assert.equal(await finalStageOf(db.pool, id), "Done");
+    assert.equal(await retros(id), 2);
+  });
+
+  test("an override from Done to Abandoned changes the final stage and queues no second Retro", async () => {
+    const id = await item("Accepted");
+    await close(id);
+    await withTx(db.pool, (c) => overrideItem(c, id, "Abandoned", system, "it was never wanted"));
+    assert.equal(await finalStageOf(db.pool, id), "Not Done");
+    assert.equal(await retros(id), 1);
+  });
+
+  test("a Split parent closes at the final stage its move carries, or as Not Done in Abandoned, with no Retro", async () => {
+    const partly = await item("Split");
+    await withTx(db.pool, (c) => transitionItem(c, partly, "children_done", system, { final: "Partially Done" }));
+    assert.equal(await finalStageOf(db.pool, partly), "Partially Done");
+    const not = await item("Split");
+    await withTx(db.pool, (c) => transitionItem(c, not, "children_not_done", system));
+    assert.equal(await finalStageOf(db.pool, not), "Not Done");
+    assert.equal(await retros(partly) + await retros(not), 0);
   });
 
   test("a call that throws records a call that spent nothing, and the Retro waits to be tried again", async () => {
     const id = await item("Accepted");
     const d = deps([new Error("never started")]);
-    await closeItem(d, id, "Done");
+    await close(id);
     await runDueRetros(d);
     const [call] = await retroCalls(db.pool, id);
     assert.deepEqual({ ...call, ranAt: call.ranAt.toISOString() }, {
@@ -152,7 +223,7 @@ describe("the Retro queue", dbTest, () => {
   test("a usage limit waits for its reset, and a later readable reply is recorded", async () => {
     const id = await item("Accepted");
     const resets = new Date("2026-12-05T14:00:00Z");
-    await closeItem(deps([]), id, "Done");
+    await close(id);
     await runDueRetros(deps([result({ ok: false, text: "limit", limit: { resetsAt: resets.getTime() / 1000 } })]));
     assert.deepEqual((await retroWaiting(db.pool, id))?.dueAt, resets);
     await runDueRetros(deps([result({})], new Date(resets.getTime() - 1)));

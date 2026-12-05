@@ -5,6 +5,16 @@
 // and never changes the final stage. A split parent gets no Retro of its own, since each of its children gets one.
 // Every Retro call records its model, effort, tokens, cost and time, as a readiness check does (PBI 132).
 //
+// An item closes through the state machine, and transitionItem and overrideItem call settleFinalStage on every move:
+// - Done as it reaches Done, through dod_verified or an operator's override.
+// - Not Done as it reaches Abandoned from Queued or later. The Product Owner closes an item as Not Done by withdrawing
+//   it: closing its issue or taking its label off, which the poller or webhook reads as `withdrawn`, or closing its PR.
+//   A SignOff or NeedsInput item that times out waiting on them closes as Not Done the same way.
+// - A split parent closes once every child it filed has closed, in the poller's "closing split parents" step: Done or
+//   Partially Done through children_done, Not Done through children_not_done to Abandoned. It gets no Retro.
+// - Leaving Done or Abandoned for an open state clears the final stage, and the next close queues a new Retro.
+// The board mirror shows a closed item's final stage when the board's field map names a status for it.
+//
 // The reply the Retro agent is asked for is one JSON object, with the keys "What went well" and "What can be improved".
 // "What went well" holds a list of { "text" }, and "What can be improved" a list of { "text", "kind", "stage",
 // "record" }, where kind is "mistake" or "inefficiency", stage is the stage the item was in, and record names one of
@@ -12,14 +22,12 @@
 // record, or with a kind other than those two, isn't a Retro: it's recorded as a call, and the Retro is tried again.
 import { tmpdir } from "node:os";
 import type pg from "pg";
-import type { BacklogAdapter } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { withTx } from "../store/db.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
-import { appendEvent } from "../store/events.ts";
+import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
 
-/** The stages a closed PBI ends in. */
-export type FinalStage = "Done" | "Not Done" | "Partially Done";
+export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.ts";
 
 /**
  * One record of a PBI's run the Retro reads and cites: a stage attempt's transcript, a review round's findings, a CI
@@ -40,8 +48,6 @@ export type RetroWaiting = { dueAt: Date; tries: number };
 
 export type RetroDeps = {
   pool: pg.Pool;
-  /** The board each close sets the PBI's status on, to its final stage's name. */
-  board: BacklogAdapter;
   /** The Retro agent, runAgent in the worker. */
   agent: (a: AgentArgs) => Promise<AgentResult>;
   /** The model each Retro call runs on. The effort is the effort setting as it is when the call runs (PBI 319). */
@@ -68,9 +74,6 @@ export function retryDelayMs(tries: number): number {
   return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, tries - 1));
 }
 
-/** The item's state once it closes at a final stage. Not Done reads from Abandoned until the state model is stored. */
-const STATE_FOR: Record<FinalStage, string> = { Done: "Done", "Not Done": "Abandoned", "Partially Done": "Done" };
-
 /**
  * Stores the item's final stage and, unless `retro` is false, queues its Retro due at `at`, on the caller's
  * transaction. An item that already has a final stage is left as it is, so a close handled twice queues one Retro.
@@ -88,65 +91,24 @@ export async function recordClose(c: pg.PoolClient, itemId: string, final: Final
   return true;
 }
 
-/** A split parent's final stage from its children's: Done or Not Done when they all agree, Partially Done otherwise. */
-export function parentFinal(children: FinalStage[]): FinalStage {
-  if (children.every((s) => s === "Done")) return "Done";
-  if (children.every((s) => s === "Not Done")) return "Not Done";
-  return "Partially Done";
-}
-
-type Closed = { externalId: string; final: FinalStage };
-
-/** Closes the item at `final` on `c`, and each split parent that closes with it, returning each so its board follows. */
-async function closeOn(c: pg.PoolClient, itemId: string, final: FinalStage, at: Date, retro: boolean, closed: Closed[]): Promise<void> {
-  const row = (await c.query<{ external_id: string; source_id: string; state: string; final_stage: FinalStage | null }>(
-    "select external_id, source_id, state, final_stage from item where id = $1 for update", [itemId],
-  )).rows[0];
-  if (!row) throw new Error(`no item ${itemId}`);
-  if (!(await recordClose(c, itemId, final, at, retro))) return;
-  const to = STATE_FOR[final];
-  await c.query(
-    "update item set state = $2, lease_generation = lease_generation + 1, lease_owner = null, lease_expires = null where id = $1",
-    [itemId, to],
-  );
-  await appendEvent(c, { actor: "system", actorId: "factory", itemId, kind: "closed", payload: { from: row.state, to, final }, at });
-  closed.push({ externalId: row.external_id, final });
-  // Each open split parent that filed this item as a child closes once every child it filed has closed.
-  const parents = await c.query<{ id: string }>(
-    `select distinct p.id from split_child sc join item p on p.id = sc.parent_id
-     where sc.external_id = $1 and p.source_id = $2 and p.final_stage is null`,
-    [row.external_id, row.source_id],
-  );
-  for (const p of parents.rows) {
-    const kids = (await c.query<{ final_stage: FinalStage | null }>(
-      `select ch.final_stage from split_child sc left join item ch on ch.source_id = $2 and ch.external_id = sc.external_id
-       where sc.parent_id = $1 order by sc.position`,
-      [p.id, row.source_id],
-    )).rows;
-    if (kids.some((k) => k.final_stage === null)) continue;
-    await closeOn(c, p.id, parentFinal(kids.map((k) => k.final_stage!)), at, false, closed);
-  }
-}
-
 /**
- * Closes the item as Done or Not Done: stores its final stage, sets its board status, queues its Retro, and closes a
- * split parent whose children have all closed, as Done, Not Done or Partially Done, with no Retro of its own. Handling
- * the same close a second time changes nothing and queues no second Retro.
+ * Keeps the item's final stage in step with a move from `from` to `to`, on the move's transaction (PBI 451). A move
+ * that closes the item stores its final stage and queues its Retro, unless it is a Split parent, since each of its
+ * children gets one. A move out of a closed state to an open one, as a re-queue, a return or an operator's override
+ * out of Done is, clears the final stage, so the item reads as open and its next close queues a new Retro. A move from
+ * one closed state to another only changes the final stage, and queues nothing.
  */
-export async function closeItem(d: RetroDeps, itemId: string, final: "Done" | "Not Done"): Promise<void> {
-  const at = d.now();
-  const closed: Closed[] = [];
-  // A split parent closes on its own, without a Retro: each of its children gets one.
-  const isParent = (await d.pool.query("select 1 from split_child where parent_id = $1 limit 1", [itemId])).rowCount !== 0;
-  await withTx(d.pool, (c) => closeOn(c, itemId, final, at, !isParent, closed));
-  // The board follows the stored close, also when it was stored before, so a board call that failed is made again.
-  if (closed.length === 0) {
-    const row = (await d.pool.query<{ external_id: string; final_stage: FinalStage | null }>(
-      "select external_id, final_stage from item where id = $1", [itemId],
-    )).rows[0];
-    if (row?.final_stage) closed.push({ externalId: row.external_id, final: row.final_stage });
+export async function settleFinalStage(
+  c: pg.PoolClient, itemId: string, from: string, to: string, at: Date | null, parent?: FinalStage,
+): Promise<void> {
+  const final = finalOfMove(from, to, parent);
+  if (!final) {
+    await c.query("update item set final_stage = null where id = $1 and final_stage is not null", [itemId]);
+    return;
   }
-  for (const c of closed) await d.board.setStatus(c.externalId, c.final);
+  if (await recordClose(c, itemId, final, at, from !== "Split")) return;
+  // It was closed already: an operator moved it from one closed state to the other, as from Done to Abandoned.
+  if (from !== to) await c.query("update item set final_stage = $2 where id = $1", [itemId, final]);
 }
 
 type Due = { id: string; item_id: string; title: string; tries: number };

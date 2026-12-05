@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { next, overrideTo, type ItemEvent, type ItemState } from "../core/states.ts";
 import { transitionLine } from "../control/console-log.ts";
-import { recordClose } from "../control/retro.ts";
+import { settleFinalStage, type FinalStage } from "../control/retro.ts";
 import { inTx, runAfterCommit } from "./db.ts";
 import { appendEvent, type Actor } from "./events.ts";
 import { CONSUMER, writeOutboxRows } from "./outbox.ts";
@@ -25,9 +25,11 @@ function logAfterCommit(c: pg.PoolClient, externalId: string, from: ItemState, t
  * Moves an item along one state-machine edge. It writes the state, its event and the event's board mirror outbox row
  * on the caller's withTx transaction, so all commit or none does, and leaving InProgress fences the old cell (Run contract 2).
  * Outside withTx it refuses before any write: the row lock, the atomicity and the console line all depend on it.
- * `detail` adds fields to the event's payload, such as the attempts behind retries_exhausted.
+ * `detail` adds fields to the event's payload, such as the attempts behind retries_exhausted, and `opts.at` times the event.
  */
-export async function transitionItem(c: pg.PoolClient, itemId: string, event: ItemEvent, actor: Actor, detail: Record<string, unknown> = {}): Promise<ItemState> {
+export async function transitionItem(
+  c: pg.PoolClient, itemId: string, event: ItemEvent, actor: Actor, detail: Record<string, unknown> = {}, opts: { at?: Date } = {},
+): Promise<ItemState> {
   if (!inTx(c)) throw new Error("transitionItem needs a client inside withTx");
   const r = await c.query<{ state: ItemState; external_id: string }>("select state, external_id from item where id = $1 for update", [itemId]);
   if (r.rowCount === 0) throw new Error(`no item ${itemId}`);
@@ -43,10 +45,11 @@ export async function transitionItem(c: pg.PoolClient, itemId: string, event: It
   if (from === "NeedsInput" && to === "Accepted") {
     await c.query("update question set closed_at = now() where item_id = $1 and answer is null and closed_at is null", [itemId]);
   }
-  // An item that reaches Done closes there, and its Retro is queued in the same commit (PBI 451). A Split parent closes
-  // with no Retro of its own, since each of its children gets one.
-  if (to === "Done") await recordClose(c, itemId, "Done", null, from !== "Split");
-  const eventId = await appendEvent(c, { ...actor, itemId, kind: "transition", payload: { ...detail, from, to, event } });
+  // An item that reaches Done, or Abandoned from Queued or later, closes there as Done or Not Done, and its Retro is
+  // queued in the same commit. A Split parent closes at the final stage its move carries, with no Retro of its own,
+  // since each of its children gets one. One that leaves Done or Abandoned for an open state is open again (PBI 451).
+  await settleFinalStage(c, itemId, from, to, opts.at ?? null, detail.final as FinalStage | undefined);
+  const eventId = await appendEvent(c, { ...actor, itemId, kind: "transition", at: opts.at, payload: { ...detail, from, to, event } });
   await writeOutboxRows(c, CONSUMER.boardMirror, eventId, [itemId]);
   logAfterCommit(c, r.rows[0].external_id, from, to, event);
   return to;
@@ -72,8 +75,8 @@ export async function overrideItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, target]);
   }
-  // An operator's move to Done closes the item there too, and queues its Retro unless it is a Split parent (PBI 451).
-  if (target === "Done") await recordClose(c, itemId, "Done", detail.at ?? null, from !== "Split");
+  // An operator's move closes or reopens the item as a transition does (PBI 451).
+  await settleFinalStage(c, itemId, from, target, detail.at ?? null);
   // An override into a wait quotes the item's open question on the board, as a transition into one does, so the
   // worker's board mirror reads it from the payload as it was when the override committed.
   const waitKind = target === "SignOff" ? "sign_off" : target === "NeedsInput" ? "needs_input" : null;

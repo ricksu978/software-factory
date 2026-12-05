@@ -3,6 +3,8 @@
 -- tried, tries counts its calls, and body holds the Retro once a call's reply could be read. A retro_call row records
 -- each Retro agent call, a failed one included, with what it spent, as readiness_check does for the gate (PBI 132).
 alter table item add column final_stage text check (final_stage in ('Done', 'Not Done', 'Partially Done'));
+-- An item already Done closed as Done before final stages were kept, with no Retro queued for it.
+update item set final_stage = 'Done' where state = 'Done';
 
 create table retro (
   id uuid primary key default gen_random_uuid(),
