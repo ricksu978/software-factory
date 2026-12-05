@@ -9,6 +9,7 @@ import { claimNext, expireLeases, LEASE_RAN_OUT, transitionItem } from "../store
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
 import { cellApi, runToken } from "./cell-api.ts";
+import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
 const repo = "ricksu978/software-factory";
@@ -739,6 +740,39 @@ describe("cell API", dbTest, () => {
     assert.equal(body.stageAttempts.green, 1);
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 2, 'stopped', 'work in progress')", [cell.runId]);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 2 });
+  });
+
+  test("context offers no resume for an attempt an unlock stopped, whose work was for the scenarios it threw away (PBI 358)", async () => {
+    const cell = await claimed("red");
+    await db.pool.query(
+      "insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 1, 'stopped', $2), ($1, 'specify', 1, 'passed', null)",
+      [cell.runId, UNLOCK_STOPPED],
+    );
+    const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(body.resume, null);
+    assert.equal(body.stageAttempts.red, 1);
+  });
+
+  // The unlock closes open questions undecided, so the run's last decision is still the old sign-off's approve. Specify
+  // gets the operator's reason instead, and a new /approve after it is the decision again.
+  test("context hands the Specify claim after an unlock the operator's reason, until a later decision (PBI 358)", async () => {
+    const cell = await claimed("green");
+    const op = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'operator', 'octo') returning id`)).rows[0].id;
+    const started: Date = (await runRow(cell.runId)).started_at;
+    const signed = new Date(started.getTime() + 60_000);
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, asked_at, answered_at) values ($1, 'sign_off', 'Scenarios for sign-off', '', 'approve', $2, $2)", [cell.itemId, signed]);
+    await db.pool.query("update run set scenarios_sha = 'abc123', features_lock_sha = 'abc123', locked_files = $2 where id = $1", [cell.runId, ["features/pbi-7.feature"]]);
+    const reason = "main renamed github-app-key to github-app-key-path";
+    await withTx(db.pool, (c) => unlockScenarios(c, { itemId: cell.itemId, userId: op, reason, at: new Date(started.getTime() + 120_000) }));
+    const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(again);
+    const token = runToken(secret, again.runId, again.generation);
+    const ctx = (await send(again.runId, token, "GET", "/context")).body;
+    assert.equal(ctx.nextStage, "specify");
+    assert.deepEqual(ctx.decision, { kind: "unlocked", text: reason });
+    const later = new Date(started.getTime() + 180_000);
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, asked_at, answered_at) values ($1, 'sign_off', 'Scenarios for sign-off', '', 'approve', $2, $2)", [cell.itemId, later]);
+    assert.deepEqual((await send(again.runId, token, "GET", "/context")).body.decision, { kind: "approve", text: "" });
   });
 
   test("context still resumes a lease-message attempt whose cell a restart's wrap-up stopped (PBI 140, PBI 239)", async () => {

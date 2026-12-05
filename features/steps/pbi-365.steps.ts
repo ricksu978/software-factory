@@ -307,6 +307,9 @@ async function comment(world: object, login: string, body: string, again = false
 }
 
 When("{string} comments {string} on item {int}", long, async function (login: string, body: string, _item: number) {
+  // PBI 358's scenarios comment on their own item, on PBI 89's fake board, through `commentOn`.
+  const own = (this as { commentOn?: (login: string, body: string, n: number) => Promise<void> }).commentOn;
+  if (own) return own(login, body, _item);
   await comment(this, login, body);
 });
 

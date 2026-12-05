@@ -80,6 +80,9 @@ Given("the item waits on an open question {string}", long, async function (body:
 });
 
 Given("PR {int} is still open", long, async function (n: number) {
+  // PBI 358 says it as a Then, of its own item's PR, which it checks through `prStillOpen`.
+  const own = (this as { prStillOpen?: (n: number) => Promise<void> }).prStillOpen;
+  if (own) return own(n);
   // PBI 212's cell scenarios say it of the cell's repo host, with no poller set up.
   if ((this as { pbi18?: unknown }).pbi18 && !(this as { pbi12?: unknown }).pbi12) return void cellPr(this, n);
   Object.assign(prOf(this, n), { open: true, merged: false, mergeSha: null, mergeable: true });

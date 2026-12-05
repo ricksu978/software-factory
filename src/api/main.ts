@@ -23,6 +23,7 @@ import { blobReader, githubSources, missing } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
 import { setOverride, type OverrideKind } from "../store/overrides.ts";
+import { unlockScenarios } from "../control/unlock.ts";
 import { readinessSpend } from "../store/readiness-checks.ts";
 import { approveRuleChange } from "../store/rule-changes.ts";
 import { activityLog } from "./activity.ts";
@@ -66,7 +67,7 @@ type User = { id: string; role: Role; product_owner: boolean; github_login: stri
 type Env = { Bindings: Partial<HttpBindings>; Variables: { user: User } };
 
 const FACTORY_KINDS: OverrideKind[] = ["pause", "resume", "drain", "kill", "restart", "wip"];
-const ITEM_KINDS: OverrideKind[] = ["hold", "unhold", "stop_run", "requeue", "start_now", "move_up", "move_down"];
+const ITEM_KINDS: OverrideKind[] = ["hold", "unhold", "stop_run", "requeue", "start_now", "move_up", "move_down", "unlock_scenarios"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ROLES: Role[] = ["viewer", "operator", "owner"];
 /** The largest webhook delivery the API reads, as today's handler in src/main.ts allows. */
@@ -328,6 +329,14 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
         if (kind === "start_now" && !can.startable) throw new Refused(409, "only an Eligible, NotReady or Queued item, or one whose question was answered, can be started now");
         if (kind !== "start_now" && !can.movable) throw new Refused(409, "only an item in the factory queue, Queued or answered, can move up or down it");
       }
+    }
+    // PBI 358: an unlock applies as the API takes it, in one transaction with its override row, so the item is Queued
+    // for Specify by the time the operator's page reads it again.
+    if (itemId && kind === "unlock_scenarios") {
+      const out = await withTx(d.pool, (tx) => unlockScenarios(tx, { itemId, userId: user.id, reason, at: now() }));
+      if (out === "no_lock") throw new Refused(409, "only an item whose open run has its scenarios locked can have them unlocked");
+      console.log(`override: user ${user.id} unlocked the scenarios of item ${itemId}: ${JSON.stringify(reason)}`);
+      return c.json({ ok: true }, 201);
     }
     // A move takes its new rank from its neighbours in the queue, so it's worked out and logged in one go (PBI 265).
     if (itemId && (kind === "move_up" || kind === "move_down")) {

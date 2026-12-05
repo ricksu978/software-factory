@@ -30,7 +30,8 @@ import type { Git } from "./git.ts";
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
   externalId: string; title: string; acceptanceCriteria: string[]; nextStage: string;
-  decision: { kind: "approve" | "changes" | "answer"; text: string } | null; lockSha: string | null;
+  /** `unlocked` (PBI 358): an operator unlocked the signed-off scenarios since the last decision, for the reason in text. */
+  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string } | null; lockSha: string | null;
   lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   /**
@@ -1389,7 +1390,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const specify = async () => {
     let locked: string[] = [];
-    const note = ctx.decision?.kind === "changes" ? `## The owner asked for changes at sign-off\n\n${fenced(ctx.decision.text)}` : "";
+    const note = ctx.decision?.kind === "changes" ? `## The owner asked for changes at sign-off\n\n${fenced(ctx.decision.text)}`
+      : ctx.decision?.kind === "unlocked"
+        ? `## An operator unlocked the signed-off scenarios\n\nRewrite them from the branch as it stands, for this reason:\n\n${fenced(ctx.decision.text)}`
+        : "";
+    // After /changes or an unlock the signed-off file is already on the branch, so this stage must change one.
+    const mustChange = ctx.decision?.kind === "changes" || ctx.decision?.kind === "unlocked";
     const guide = `## The team's guide to writing scenarios\n\n${policies.scenarios.text}`;
     // Taken once for the stage, not per attempt, so a retry is judged against the stage's start, which an earlier
     // attempt's commit already moved past.
@@ -1406,9 +1412,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // After /changes the signed-off file is already on the branch and differs from the base, so it would pass alone.
       // A deleted feature file counts, since the owner may ask for one to go. Line endings alone don't count, since a
       // checkout or an editor can flip them without touching a scenario.
-      else if (ctx.decision?.kind === "changes" && written.every((p) => lf(stageStart.get(p)) === lf(after.get(p)))
+      else if (mustChange && written.every((p) => lf(stageStart.get(p)) === lf(after.get(p)))
         && [...stageStart.keys()].every((p) => after.has(p)))
-        out.push("the owner asked for changes, and no feature file changed");
+        out.push(ctx.decision?.kind === "unlocked" ? "an operator unlocked the scenarios, and no feature file changed"
+          : "the owner asked for changes, and no feature file changed");
       for (const p of written) if (!featureTags(after.get(p)!).includes(tag)) out.push(`${p} doesn't carry ${tag} at Feature level`);
       const parse = await bdd("parse");
       if (parse.code !== 0) out.push(failedRun("bdd.parse", config.bdd.parse, parse));

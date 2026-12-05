@@ -6,6 +6,7 @@ import { classify, REGRESSION_TAG } from "../bdd/messages.ts";
 import { itemDurations, type Move, type QuestionSpan, type StageSpan } from "../core/durations.ts";
 import type { ItemState } from "../core/states.ts";
 import { FEATURE_CHANGE } from "../control/decisions.ts";
+import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
@@ -310,6 +311,12 @@ export async function itemStanding(pool: pg.Pool, id: string, state: string, can
      where o.scope = 'item' and o.target_id = $1 and o.kind = 'start_now' and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
      order by o.created_at desc limit 1`, [id],
   )).rows[0] ?? null;
+  // PBI 358: the item's active Unlock scenarios, which shows to anyone who opens the page with an override badge.
+  const unlocked = (await pool.query<{ reason: string; by: string | null; at: Date }>(
+    `select o.reason, u.github_login as by, o.created_at as at from override o left join "user" u on u.id = o.created_by
+     where o.scope = 'item' and o.target_id = $1 and o.kind = 'unlock_scenarios' and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
+     order by o.created_at desc, o.id desc limit 1`, [id],
+  )).rows[0] ?? null;
   // PBI 311: the item's latest Move up or Move down, when the board's order ended it, shows to anyone who opens the page.
   const latestMove = (await pool.query<{ kind: "move_up" | "move_down"; cleared_at: Date | null; cleared_cause: string | null }>(
     `select kind, cleared_at, cleared_cause from override where scope = 'item' and target_id = $1 and kind in ('move_up', 'move_down')
@@ -321,9 +328,13 @@ export async function itemStanding(pool: pg.Pool, id: string, state: string, can
   const claim = (await claimKeys(pool, [id])).get(id) ?? null;
   return {
     controls: canOperate
-      ? { held, stoppable: state === "InProgress", requeueable: state === "Failed" || state === "Abandoned", ...(await selectable(pool, id, state)) }
+      ? {
+        held, stoppable: state === "InProgress", requeueable: state === "Failed" || state === "Abandoned", ...(await selectable(pool, id, state)),
+        unlockable: await unlockable(pool, id),
+      }
       : null,
     startNow,
+    unlocked,
     moveEnded,
     claim,
     splitInto: (await splitChildren(pool, [id])).get(id) ?? [],
