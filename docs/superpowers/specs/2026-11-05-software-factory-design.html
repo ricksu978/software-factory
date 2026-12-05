@@ -4799,6 +4799,18 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     or, when the cell stopped the run at its limit, with the message a gate command gets then (PBI 437).
 
+    The run starts in the agent's working directory when that lies inside the checkout, and at the checkout root otherwise.
+
+    The stage goes on in the same agent session, taken from the first message that names one.
+
+    A call cut off before it named a session starts again from its brief with the run's result, once only.
+
+    When a call ends some other way, by a stop, a usage limit, a lost lease or a failure,
+
+    the cell stops the runs it started, as it stops a command at its limit, and waits for them to end before it goes on,
+
+    so no run outlives its call in the checkout.
+
     This repo sets 40.
 
     <span class="tag call">My call</span></li>

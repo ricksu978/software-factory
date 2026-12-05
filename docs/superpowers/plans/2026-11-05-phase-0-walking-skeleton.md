@@ -4473,6 +4473,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the run's exit status and its last 40 lines,
     the last one whether or not a line end follows it,
     or `stoppedFinding`'s message when the cell stopped the run at its limit.
+    The hook passes the agent's `cwd` to `backgroundRun`,
+    and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),
+    and at the checkout root otherwise.
+    `foldMessages` takes `sessionId` from the first message that names one,
+    so a call aborted before its result can still be resumed.
+    A call with no session to resume hands the brief back with the run's result,
+    once only,
+    so an agent that starts its run again on each brief can't hold the stage in that loop.
+    When a call ends abnormally,
+    on a stop, a usage limit, a lost lease or a failure,
+    `ask` aborts the signal it passed to `Shell`
+    (`sh` takes an optional `signal` that stops the run's whole process group as its limit does),
+    and waits for the call's runs to end before it rethrows.
 - [ ] **Step 2:
   Run the tests.**
   Expected:
