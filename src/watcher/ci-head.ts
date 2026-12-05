@@ -4,6 +4,7 @@
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
 import type { ChangeCause, CiCheck, RepoHost } from "../adapters/types.ts";
+import { realClock, type Clock } from "../clock.ts";
 import { ciFailureOf, ciFindings, ciSharedWithBase, type CiFailure } from "../core/ci-findings.ts";
 import { withTx } from "../store/db.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
@@ -15,17 +16,23 @@ import { IllegalTransition, transitionItem } from "../store/items.ts";
  * failed check is null as well: address would get no failure detail to work from, so the item stays in review and a
  * failing required check only holds the merge (PBI 181). So is one whose failing tests the base commit fails too: the
  * base is at fault, not the item, as the cell finds it (PBI 215, PBI 292), and the failing check only holds the merge.
- * With `reruns`, the failed checks are re-run once first, and only a check still red after its re-run counts.
+ * With `reruns`, the failed checks are re-run once first, and only a check still red after its re-run counts. A
+ * re-run check that GitHub still shows at its old failed run once RERUN_DEADLINE_MS has passed on `clock` counts as it
+ * failed, and the failure's `neverRerun` names it (PBI 394).
  */
 export async function headCiFailure(
   host: RepoHost, repo: string, prNumber: number, at: { sha?: string; head?: string | null } = {}, reruns?: RerunLedger,
-): Promise<CiFailure | null> {
+  clock: Clock = realClock,
+): Promise<HeadCiFailure | null> {
   const head = at.head !== undefined ? at.head : (await host.mergeView(repo, prNumber)).headSha;
   if (!head || (at.sha !== undefined && at.sha !== head)) return null;
   if ((await host.checksOnSha(repo, head)) !== "failure") return null;
-  const checks = reruns ? await afterRerun(host, repo, head, reruns, await host.ciChecksOnSha(repo, head)) : await host.ciChecksOnSha(repo, head);
-  if (checks === WAIT) return null;
-  const f = ciFailureOf(head, checks);
+  const read = reruns
+    ? await afterRerun(host, repo, head, reruns, await host.ciChecksOnSha(repo, head), clock)
+    : { checks: await host.ciChecksOnSha(repo, head), neverRerun: [] };
+  if (read === WAIT) return null;
+  const { checks, neverRerun } = read;
+  const f: HeadCiFailure = ciFailureOf(head, checks);
   if (!f.checks.length) return null;
   // The base is only read for a failure every check of which names its tests, since only then can the base share it.
   // A base that can't be read leaves the failure the item's, as the cell charges it.
@@ -33,8 +40,12 @@ export async function headCiFailure(
     const base = await host.defaultBranchSha(repo).catch(() => null);
     if (base && base !== head && ciSharedWithBase(f, await host.ciChecksOnSha(repo, base).catch(() => null))) return null;
   }
+  if (neverRerun.length) f.neverRerun = neverRerun;
   return f;
 }
+
+/** A CI failure on a PR's head. `neverRerun` names the failed checks whose re-run GitHub never showed by the deadline. */
+export type HeadCiFailure = CiFailure & { neverRerun?: string[] };
 
 /**
  * PBI 233's one re-run of a commit's failed checks, by the item's run and the sha, as `ci_rerun` holds it. The cell's
@@ -75,6 +86,8 @@ export const RERUN_DEADLINE_MS = 30 * 60_000;
 
 const WAIT = Symbol("wait for the re-run");
 
+type Read = { checks: CiCheck[] | null; neverRerun: string[] };
+
 /**
  * PBI 233 for the watcher: a failed head's failed checks are re-run once before the item goes back to address, so a
  * flaky check doesn't cost a claim, a base merge and a PR review round. Answers the checks to judge, or WAIT while
@@ -83,17 +96,24 @@ const WAIT = Symbol("wait for the re-run");
  * finish, whatever the two clocks say. A check with no finish time can't be told apart, so it's taken as it reads, as
  * the cell takes it. A check the host refused to re-run, or one a host that can't re-run reports, stands as it failed.
  * GitHub failing to answer the ask throws, and the next poll asks again.
+ *
+ * PBI 394: GitHub may accept a re-run and never start it. Once RERUN_DEADLINE_MS has passed since the ask, a re-run
+ * check still showing its old finished run is judged as that run, and named in `neverRerun`. A re-run GitHub shows
+ * running is still waited for.
  */
-async function afterRerun(host: RepoHost, repo: string, sha: string, reruns: RerunLedger, checks: CiCheck[] | null): Promise<CiCheck[] | null | typeof WAIT> {
-  if (!checks || !host.rerunChecksOnSha) return checks;
+async function afterRerun(
+  host: RepoHost, repo: string, sha: string, reruns: RerunLedger, checks: CiCheck[] | null, clock: Clock,
+): Promise<Read | typeof WAIT> {
+  const asRead = (checks: CiCheck[] | null): Read => ({ checks, neverRerun: [] });
+  if (!checks || !host.rerunChecksOnSha) return asRead(checks);
   let done = await reruns.get(sha);
   if (!done) {
     // GitHub won't re-run a job until its workflow run has finished, and a check that fails later needs its re-run too.
     if (checks.some((c) => c.conclusion === "pending")) return WAIT;
     const failed = checks.filter((c) => c.conclusion === "failure").map((c) => c.name);
-    if (!failed.length) return checks;
+    if (!failed.length) return asRead(checks);
     const finished = Math.max(0, ...checks.filter((c) => failed.includes(c.name) && c.completedAt).map((c) => Date.parse(c.completedAt!) + 1));
-    const requestedAt = new Date(Math.max(Date.now(), finished));
+    const requestedAt = new Date(Math.max(clock.now().getTime(), finished));
     if (await reruns.claim(sha, failed, requestedAt)) {
       let rerun: string[] = [];
       try {
@@ -103,18 +123,21 @@ async function afterRerun(host: RepoHost, repo: string, sha: string, reruns: Rer
         if (githubFailed(e)) throw e;
         console.error(`re-running ${failed.join(", ")} on ${sha} failed, so the red CI stands:`, e);
       }
-      if (!rerun.length) return checks;
+      if (!rerun.length) return asRead(checks);
       await reruns.settle(sha, rerun);
       checks = await host.ciChecksOnSha(repo, sha);
-      if (!checks) return checks;
+      if (!checks) return asRead(checks);
     }
     done = await reruns.get(sha);
-    if (!done) return checks;
+    if (!done) return asRead(checks);
   }
-  const at = done.requestedAt.getTime(), rerun = done.checks;
-  const stale = checks.some((c) => rerun.includes(c.name)
-    && (c.conclusion === "pending" || (!!c.completedAt && Date.parse(c.completedAt) <= at)));
-  return stale ? WAIT : checks;
+  const at = done.requestedAt.getTime(), rerun = done.checks.filter((n) => checks!.some((c) => c.name === n));
+  const of = (n: string) => checks!.find((c) => c.name === n)!;
+  if (rerun.some((n) => of(n).conclusion === "pending")) return WAIT;
+  const neverShown = rerun.filter((n) => !!of(n).completedAt && Date.parse(of(n).completedAt!) <= at);
+  if (!neverShown.length) return asRead(checks);
+  if (clock.now().getTime() <= at + RERUN_DEADLINE_MS) return WAIT;
+  return { checks, neverRerun: neverShown.filter((n) => of(n).conclusion === "failure") };
 }
 
 /** What the `changes_requested` event holds for a CI failure: the failure as its cause, and the findings address gets. */

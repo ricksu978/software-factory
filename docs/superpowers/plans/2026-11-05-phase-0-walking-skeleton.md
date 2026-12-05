@@ -628,6 +628,13 @@ A task that touches one of them follows this section and does not restate it.
     so a commit's checks are re-run once whichever asks.
     It reads the checks again and waits while a re-run check is pending or finished no later than the ask,
     whose time is kept past the old runs' finish so GitHub's old failure never reads as the re-run's.
+    The wait ends at `RERUN_DEADLINE_MS`, 30 minutes after the `ci_rerun` row's `requested_at`,
+    read on the poll's `clock` (PBI 394).
+    Past it, a re-run check still finished no later than the ask is judged at its old failed run,
+    and `headCiFailure` names it in the failure's `neverRerun`;
+    a re-run check still pending is waited for.
+    When the poller moves the item for such a failure,
+    it logs the item, the commit and each check in `neverRerun`.
     A check with no finish time is taken as it reads,
     a host that refuses the re-run lets the failure stand,
     and a GitHub 5xx on the ask drops the record so the next poll asks again.

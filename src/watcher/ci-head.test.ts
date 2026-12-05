@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../adapters/fake.ts";
 import type { CiCheck } from "../adapters/types.ts";
-import { ciChangeDetail, headCiFailure, type RerunLedger } from "./ci-head.ts";
+import { fakeClock } from "../clock.ts";
+import { ciChangeDetail, headCiFailure, RERUN_DEADLINE_MS, type RerunLedger } from "./ci-head.ts";
 
 const REPO = "acme/widgets";
 const url = (n: number) => `https://github.com/acme/widgets/actions/runs/${n}`;
@@ -196,6 +197,84 @@ describe("headCiFailure re-runs the failed checks once first (PBI 233)", () => {
     report(h, "ma1n001", [{ name: "ci", conclusion: "failure", url: url(9), failingTests: ["totals include VAT"] }]);
     assert.equal(await headCiFailure(h, REPO, 57, {}, l), null);
     assert.equal(h.reruns.length, 1);
+  });
+});
+
+describe("headCiFailure stops waiting for a re-run that never shows once its deadline has passed (PBI 394)", () => {
+  function stuck() {
+    const h = host("c0ffee1");
+    const { rows, l } = ledger();
+    const clock = fakeClock(new Date());
+    const old = new Date(clock.now().getTime() - 600_000).toISOString();
+    report(h, "c0ffee1", [
+      { name: "lint", conclusion: "success", url: url(7300), completedAt: old },
+      { name: "ci", conclusion: "failure", url: url(7301), completedAt: old, failingTests: ["totals include VAT"] },
+      { name: "e2e", conclusion: "failure", url: url(7302), completedAt: old, failingTests: ["signs in"] },
+    ]);
+    return { h, rows, l, clock, old };
+  }
+
+  test("waits until the deadline, then fails the head with the old failed runs, naming the checks that never re-ran", async () => {
+    const { h, rows, l, clock } = stuck();
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null);
+    assert.equal(rows.get("c0ffee1")?.requestedAt.getTime(), clock.now().getTime(), "the ask is timed on the clock it's given");
+    await clock.advance(RERUN_DEADLINE_MS - 60_000);
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null, "before the deadline the re-run is still waited for");
+    await clock.advance(61_000);
+    assert.deepEqual(await headCiFailure(h, REPO, 57, {}, l, clock), {
+      sha: "c0ffee1",
+      checks: [{ name: "ci", url: url(7301), failingTests: ["totals include VAT"] }, { name: "e2e", url: url(7302), failingTests: ["signs in"] }],
+      neverRerun: ["ci", "e2e"],
+    });
+    assert.equal(h.reruns.length, 1, "no second re-run is asked for");
+  });
+
+  test("names only the checks whose re-run never showed, and judges one that re-ran green as it reads", async () => {
+    const { h, l, clock, old } = stuck();
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null);
+    const later = new Date(clock.now().getTime() + 1000).toISOString();
+    report(h, "c0ffee1", [
+      { name: "lint", conclusion: "success", url: url(7300), completedAt: old },
+      { name: "ci", conclusion: "success", url: url(7311), completedAt: later },
+      { name: "e2e", conclusion: "failure", url: url(7302), completedAt: old, failingTests: ["signs in"] },
+    ]);
+    await clock.advance(RERUN_DEADLINE_MS + 1000);
+    assert.deepEqual(await headCiFailure(h, REPO, 57, {}, l, clock), {
+      sha: "c0ffee1", checks: [{ name: "e2e", url: url(7302), failingTests: ["signs in"] }], neverRerun: ["e2e"],
+    });
+  });
+
+  test("still waits after the deadline for a re-run GitHub shows running", async () => {
+    const { h, l, clock, old } = stuck();
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null);
+    report(h, "c0ffee1", [
+      { name: "ci", conclusion: "pending", url: url(7311) },
+      { name: "e2e", conclusion: "failure", url: url(7302), completedAt: old, failingTests: ["signs in"] },
+    ]);
+    await clock.advance(RERUN_DEADLINE_MS + 1000);
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null);
+  });
+
+  test("leaves the item in review once every re-run has finished green, deadline or not", async () => {
+    const { h, l, clock } = stuck();
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null);
+    const later = new Date(clock.now().getTime() + 1000).toISOString();
+    report(h, "c0ffee1", [
+      { name: "ci", conclusion: "success", url: url(7311), completedAt: later },
+      { name: "e2e", conclusion: "success", url: url(7312), completedAt: later },
+    ]);
+    await clock.advance(RERUN_DEADLINE_MS + 1000);
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null);
+  });
+
+  test("counts the deadline from a re-run another path asked for", async () => {
+    const { h, rows, l, clock } = stuck();
+    rows.set("c0ffee1", { checks: ["ci"], requestedAt: clock.now() });
+    await clock.advance(RERUN_DEADLINE_MS - 1000);
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l, clock), null);
+    await clock.advance(2000);
+    assert.deepEqual((await headCiFailure(h, REPO, 57, {}, l, clock))?.neverRerun, ["ci"]);
+    assert.equal(h.reruns.length, 0);
   });
 });
 
