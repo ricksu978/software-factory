@@ -5529,15 +5529,22 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which the poller now refreshes for every Queued,
     InProgress,
     SignOff,
-    NeedsInput and InReview item.
+    NeedsInput,
+    InReview and FeatureChangeRequest item.
     Dependencies are followed from every Eligible,
     NotReady,
     Queued,
     InProgress,
     SignOff,
-    NeedsInput or InReview item,
+    NeedsInput,
+    InReview or FeatureChangeRequest item,
     and only through such items,
     so a finished item lends nothing and a cycle ends.
+    An item in FeatureChangeRequest waits on the Product Owner as a SignOff item does,
+    so since PBI 407 it passes the group and priority on to the items it depends on,
+    where before it took them but stopped them there.
+    The CTE reads these states as `LENDS`,
+    which adds FeatureChangeRequest to the `LIVE` states that Move up and Move down find an item's neighbours among.
     An item is in the final-stage group when it's final-stage itself or a final-stage item reaches it.
     Its claim priority is the lowest number of its own and those of the items in its group that reach it.
     `fs_from` and `p_from` name the item the group and the priority come from,
