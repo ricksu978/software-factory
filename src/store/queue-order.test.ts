@@ -364,7 +364,10 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const run = (await db.pool.query<{ id: string }>(
       "insert into run (item_id, run_number, next_stage, pr_number, pr_url) values ($1, 1, $2, 7, 'https://github.com/o/r/pull/7') returning id", [id, stage],
     )).rows[0].id;
-    for (const s of passed) await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, $2, 1, 'passed')", [run, s]);
+    for (const [i, s] of passed.entries()) {
+      const attempt = passed.slice(0, i).filter((p) => p === s).length + 1;
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, $2, $3, 'passed')", [run, s, attempt]);
+    }
   }
   const order = async (resumeOnly = false) => (await nextUp(db.pool, 10, { resumeOnly })).map((r) => r.external_id);
 
@@ -413,6 +416,42 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const keys = await claimKeys(db.pool);
     for (const id of [afterGreen, afterReview, afterOpenPr]) assert.equal(keys.get(id)?.finalStage, true);
     assert.deepEqual(await order(), ["G", "S", "O", "B"]);
+  });
+
+  test("PBI 494: a first claim's run with its PR open, back at green or past open-pr, isn't final-stage", async () => {
+    const first = ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr"];
+    const ended = await item("F", "Queued", 2, 5);
+    await inLoop(ended, "open-pr", first);
+    const backQueued = await item("Q", "Queued", 3, 5);
+    await inLoop(backQueued, "self-review", [...first, "green"]);
+    const backRunning = await item("R", "InProgress", 4, 5);
+    await inLoop(backRunning, "green", first);
+    await item("B", "Queued", 1, 1);
+    const keys = await claimKeys(db.pool);
+    for (const id of [ended, backQueued, backRunning]) assert.equal(keys.get(id)?.finalStage, false);
+    assert.deepEqual(await order(), ["B", "F", "Q"]);
+  });
+
+  test("PBI 494: an item InProgress at the green, self-review or open-pr that address runs again is final-stage", async () => {
+    const back = ["pr-review", "address"];
+    const atGreen = await item("G", "InProgress", 1, 5);
+    await inLoop(atGreen, "green", back);
+    const afterGreen = await item("S", "InProgress", 2, 5);
+    await inLoop(afterGreen, "self-review", [...back, "green"]);
+    const afterReview = await item("O", "InProgress", 3, 5);
+    await inLoop(afterReview, "open-pr", [...back, "green", "self-review"]);
+    const keys = await claimKeys(db.pool);
+    for (const id of [atGreen, afterGreen, afterReview]) assert.equal(keys.get(id)?.finalStage, true);
+  });
+
+  test("PBI 494: a failed address attempt, CI failing on a commit it didn't change, still counts", async () => {
+    const a = await item("A", "Queued", 2, 5);
+    await inLoop(a, "self-review", ["pr-review", "green"]);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [a])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'address', 1, 'failed')", [run]);
+    await item("B", "Queued", 1, 1);
+    assert.equal((await claimKeys(db.pool)).get(a)?.finalStage, true);
+    assert.deepEqual(await order(), ["A", "B"]);
   });
 
   test("PBI 494: an item at red, green, self-review or open-pr before its PR first opened isn't final-stage", async () => {
