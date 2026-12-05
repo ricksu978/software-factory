@@ -464,6 +464,11 @@ A task that touches one of them follows this section and does not restate it.
      as PBI 140 has it.
      A later claim's `lease_expired` says nothing about the attempt,
      since that claim's cell may have opened no attempt at the stage.
+     An attempt an unlock stopped,
+     whose message is `UNLOCK_STOPPED` (PBI 358),
+     gets no `resume` either:
+     it worked against the scenarios the unlock threw away,
+     so the next claim at that stage starts it afresh.
    - `retry`,
      which is `{ stageId, tried, findings }` when the last attempt at `nextStage` is `failed` with a `retry_carry`,
      and null otherwise (PBI 393).
@@ -4626,6 +4631,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   which `decide` writes in Task 15 and `/context` returns as `decision.kind`,
   and `check_watch(run_id, sha, first_asked_at)`,
   which starts each sha's 10-minute clock.
+  `/context` returns `decision.kind` `unlocked` instead,
+  with the override's reason as `text`,
+  when the item's latest `unlock_scenarios` override in this run is newer than the run's last decided question (PBI 358).
 - Produces the routes below,
   all under `/internal/cells/:runId`,
   all with `Authorization: Bearer <runToken>`.
@@ -5406,6 +5414,36 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
     so no tick has to apply them (PBI 265).
+  - `unlockScenarios(c, { itemId, userId, reason, at })` in `src/control/unlock.ts` applies an `unlock_scenarios` override as the API takes it,
+    in one transaction (PBI 358).
+    It needs the item's open run to have a `features_lock_sha`,
+    and the item to be Queued,
+    InProgress,
+    SignOff,
+    NeedsInput,
+    InReview or FeatureChangeRequest.
+    Otherwise it writes nothing,
+    and `/overrides` answers 409.
+    It logs the override at the API's time,
+    clears the run's `features_lock_sha`,
+    `locked_files`,
+    `signed_off_by` and `signed_off_at`,
+    and sets `next_stage` to `specify`,
+    so no cell is told a file is locked until the Product Owner signs the scenarios off again.
+    It stops a started attempt with the message `UNLOCK_STOPPED`,
+    and `GET /context` offers no `resume` for that attempt,
+    so the next claim at its stage starts the stage afresh.
+    The next Specify claim gets `decision.kind` `unlocked` with the reason,
+    so it must change a feature file.
+    It locks the item row before the run's,
+    in the order `transitionItem`, `decide` and the merge handlers take them,
+    so an unlock racing a merge waits rather than deadlocking.
+    It closes an open question with a `closed_note` saying the scenarios were unlocked,
+    and moves the item to Queued through `overrideItem`,
+    whose override event names the kind in its payload.
+    The run keeps its branch and its PR.
+    The override stays active until the item's end,
+    so Floor and Run detail show the item's override badge.
   - `moveInQueue(c, itemId, "up" | "down", { reason, createdBy })` in `src/store/items.ts` logs a `move_up` or `move_down` override whose `value` is the item's new queue key:
     `{ offset, tie }` when the item has a `backlog_rank`,
     the rank kept as an offset from it so a board reorder that shifts the item and its neighbours alike carries the move with it,
@@ -5987,8 +6025,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
 
 ```ts
 type CellContext = { externalId: string; title: string; acceptanceCriteria: string[]; nextStage: string;
-  decision: { kind: "approve" | "changes" | "answer"; text: string } | null; lockSha: string | null;
-  lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
+  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string } | null;   // unlocked is PBI 358's
+  lockSha: string | null; lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   scenarioNotes?: string[];   // the run's kept self-review scenario notes (PBI 152)
   trustedComments: ReviewComment[]; stageAttempts: Record<string, number>;
@@ -6133,7 +6171,7 @@ from spec §6 rows 1 to 7:
 | Stage | Exit check in code | On failure |
 |---|---|---|
 | understand | Agent output lists each criterion with an `@ac-N` tag | `blocked`, with the agent's question |
-| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. When `ctx.decision` is a `changes` note, the agent gets the note. Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
+| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
 | sign-off | No cell runs it. `decide` moves `next_stage` to `red` or back to `specify`, per Run contract 1 | none |
 | red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `bdd.run`, which overwrites the report, and `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
 | green | `greenGate`, `commands.test` and `commands.lint` pass, and no locked feature file needed restoring. The green report is uploaded the same way. Then the `dod.md` criteria are checked per Run contract 11: the engine runs the `run:` lines, an agent judges the rest, and the verdicts go to `POST /policy-results`. A `failed` `dod.md` verdict counts as a green failure. A `person` verdict goes to the PR checklist unticked and doesn't fail green | 3 retries, then `retries_exhausted` |
@@ -7999,6 +8037,16 @@ from spec §6 rows 1 to 7:
     to anyone who opens it.
     When the board's order ended the item's latest `move_up` or `move_down`,
     Run detail says that move was ended by a change to the board's order (PBI 311).
+  - **Unlock scenarios (PBI 358).**
+    Run detail's Controls show Unlock scenarios when `controls.unlockable` is true,
+    which `GET /v1/items/{id}` sets while the item's open run has a lock.
+    It posts an `unlock_scenarios` override,
+    which needs a reason.
+    While the item has an active unlock,
+    Run detail shows an `override` badge,
+    with who set it,
+    when and the reason,
+    to anyone who opens it.
   - **Priority and final stage (PBI 320).**
     Run detail says `Priority N.`,
     or `Priority N, from #E, which depends on it.` with the item's own priority beside it.

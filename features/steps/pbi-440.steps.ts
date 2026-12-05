@@ -465,6 +465,9 @@ Given("a WIP slot is free", long, async function () {
 });
 
 When("the scheduler ticks {int} times", long, async function (times: number) {
+  // PBI 358's scenarios tick their own scheduler, on PBI 89's control plane, through `tickTimes`.
+  const own = (this as { tickTimes?: (times: number) => Promise<void> }).tickTimes;
+  if (own) return own(times);
   for (let i = 0; i < times; i++) await tickOnce(this);
   pollCtx(this).ranOther ??= "the scheduler's tick";
 });
@@ -591,6 +594,9 @@ Then("no cell was started for item {int}", long, async function (n: number) {
 // ---- the item page ----
 
 When("the operator opens item {int}'s page", long, async function (n: number) {
+  // PBI 358's scenarios open their own numbered items' pages, through `openItemPage`.
+  const own = (this as { openItemPage?: (n: number) => Promise<void> }).openItemPage;
+  if (own) return own(n);
   const c = p89(this);
   assert.ok(c.login, "no operator is signed in");
   if (!c.server) await startControlPlane(this);

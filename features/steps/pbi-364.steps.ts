@@ -355,6 +355,9 @@ function locked(world: object): string[] {
 }
 
 Given("item {int} is in FeatureChangeRequest", long, async function (item: number) {
+  // PBI 358's scenarios set up a numbered item on PBI 89's control plane instead, through `numberedIs`.
+  const own = (this as { numberedIs?: (n: number, state: string) => Promise<void> }).numberedIs;
+  if (own) return own(item, "FeatureChangeRequest");
   const x = mine(this);
   const source = await pool().query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'test:' || gen_random_uuid()) returning id");
   x.sourceId = source.rows[0].id;

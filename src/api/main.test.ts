@@ -159,7 +159,8 @@ describe("the API", dbTest, () => {
       assert.deepEqual(viewer.splitInto, []);
       for (const k of ["startNow", "moveEnded", "claim", "recheck", "fixingCi", "scope"]) assert.ok(k in viewer, `no ${k}`);
       const operator = await (await as("otto", `/v1/items/${itemId}`)).json();
-      assert.deepEqual(operator.controls, { held: false, stoppable: true, requeueable: false, startable: false, movable: false });
+      // Its open run's scenarios are locked, so it offers Unlock scenarios (PBI 358).
+      assert.deepEqual(operator.controls, { held: false, stoppable: true, requeueable: false, startable: false, movable: false, unlockable: true });
       await db.pool.query("update item set state = 'SignOff' where id = $1", [itemId]);
       const signing = await (await as("vera", `/v1/items/${itemId}`)).json();
       assert.deepEqual(signing.pending.map((f: { text: string }) => f.text), ["Feature: Search\n  @ac-1\n  Scenario: By title\n"]);
@@ -269,6 +270,9 @@ describe("the API", dbTest, () => {
     assert.equal((await post({ kind: "wip", value: 2.5, reason: "r" })).status, 400);
     assert.equal((await as("otto", "/v1/overrides", { method: "POST", body: "{" })).status, 400);
     assert.equal((await post({ kind: "requeue", itemId, reason: "r" })).status, 409, "an InProgress item isn't re-queued");
+    assert.equal((await post({ kind: "unlock_scenarios", itemId, reason: " " })).status, 400, "an unlock needs a reason");
+    assert.equal((await post({ kind: "unlock_scenarios", itemId, reason: "r" })).status, 409, "an item whose open run has no lock isn't unlocked (PBI 358)");
+    assert.equal((await db.pool.query("select 1 from override where kind = 'unlock_scenarios'")).rowCount, 0);
   });
 
   test("an item override refuses Start now on an InProgress item and moves a Queued one through the queue", async () => {
