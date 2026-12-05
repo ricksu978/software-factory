@@ -8,7 +8,7 @@ import { overrideItem, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import {
   finalOfMove, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
-  runDueRetros, stageRecords, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps,
+  runDueRetros, stageRecords, MAX_TRIES, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps, type RetroRecord,
 } from "./retro.ts";
 
 const readable = JSON.stringify({
@@ -16,37 +16,48 @@ const readable = JSON.stringify({
   "What can be improved": [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript" }],
 });
 
+const given: RetroRecord[] = [{ stage: "Green", record: "Green attempt 1 transcript" }, { stage: "Green", record: "r" }];
+
 describe("parseRetro", () => {
   test("reads both sections", () => {
-    assert.deepEqual(parseRetro(readable), {
+    assert.deepEqual(parseRetro(readable, given), {
       wentWell: [{ text: "Specify covered every criterion" }],
       canBeImproved: [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript" }],
     });
   });
 
   test("reads the object out of prose or a code fence around it", () => {
-    assert.ok(parseRetro("Here it is:\n```json\n" + readable + "\n```"));
+    assert.ok(parseRetro("Here it is:\n```json\n" + readable + "\n```", given));
   });
 
   test("takes empty sections, but not a missing one", () => {
-    assert.deepEqual(parseRetro('{"What went well": [], "What can be improved": []}'), { wentWell: [], canBeImproved: [] });
-    assert.equal(parseRetro('{"What went well": []}'), null);
-    assert.equal(parseRetro('{"What can be improved": []}'), null);
+    assert.deepEqual(parseRetro('{"What went well": [], "What can be improved": []}', given), { wentWell: [], canBeImproved: [] });
+    assert.equal(parseRetro('{"What went well": []}', given), null);
+    assert.equal(parseRetro('{"What can be improved": []}', given), null);
   });
 
   test("turns down text that isn't one JSON object", () => {
-    for (const t of ["I am not sure", "[]", "{not json}", ""]) assert.equal(parseRetro(t), null, t);
+    for (const t of ["I am not sure", "[]", "{not json}", ""]) assert.equal(parseRetro(t, given), null, t);
   });
 
   test("turns down an improvement without a known kind, a stage or a record", () => {
     const improvement = { text: "t", kind: "mistake", stage: "Green", record: "r" };
     for (const broken of [{ kind: undefined }, { kind: "bad luck" }, { stage: "" }, { record: " " }, { text: "" }]) {
       const reply = JSON.stringify({ "What went well": [], "What can be improved": [{ ...improvement, ...broken }] });
-      assert.equal(parseRetro(reply), null, JSON.stringify(broken));
+      assert.equal(parseRetro(reply, given), null, JSON.stringify(broken));
     }
     const ok = JSON.stringify({ "What went well": [], "What can be improved": [{ ...improvement, kind: "inefficiency" }] });
-    assert.equal(parseRetro(ok)?.canBeImproved[0].kind, "inefficiency");
+    assert.equal(parseRetro(ok, given)?.canBeImproved[0].kind, "inefficiency");
   });
+});
+
+test("parseRetro turns down an improvement citing a record the call wasn't given", () => {
+  const reply = (record: string) => JSON.stringify({
+    "What went well": [], "What can be improved": [{ text: "Review missed a bug", kind: "mistake", stage: "Review", record }],
+  });
+  assert.equal(parseRetro(reply("Review round 7 findings"), given), null);
+  assert.equal(parseRetro(reply("Green attempt 1 transcript"), []), null);
+  assert.equal(parseRetro(reply(" Green attempt 1 transcript "), given)?.canBeImproved[0].record, "Green attempt 1 transcript");
 });
 
 describe("retroPrompt", () => {
@@ -114,7 +125,7 @@ describe("the Retro queue", dbTest, () => {
   function deps(replies: (AgentResult | Error)[], now = at): RetroDeps & { calls: AgentArgs[] } {
     const calls: AgentArgs[] = [];
     return {
-      pool: db.pool, model: "claude-opus-5-5", now: () => now, records: async () => [], calls,
+      pool: db.pool, model: "claude-opus-5-5", now: () => now, records: async () => given, calls,
       agent: async (a) => {
         const r = replies[calls.length];
         calls.push(a);
@@ -234,17 +245,92 @@ describe("the Retro queue", dbTest, () => {
     assert.equal((await retroCalls(db.pool, id)).length, 2);
   });
 
-  test("stageRecords names each stage attempt's transcript with how it ended", async () => {
+  test("stageRecords names each attempt, CI failure, question, readiness check and re-run, with its times", async () => {
     const id = await item("Done");
     const run = (await db.pool.query<{ id: string }>("insert into run (item_id) values ($1) returning id", [id])).rows[0].id;
-    await db.pool.query(
-      `insert into stage_run (run_id, stage_id, attempt, status, tokens_in, tokens_out, cost_usd, started_at)
-       values ($1, 'green', 1, 'failed', 10, 2, 0.5, '2026-12-05T10:00:00Z'), ($1, 'green', 2, 'passed', null, null, null, '2026-12-05T11:00:00Z')`,
+    const green = (await db.pool.query<{ id: string }>(
+      `insert into stage_run (run_id, stage_id, attempt, status, tokens_in, tokens_out, cost_usd, started_at, ended_at, message)
+       values ($1, 'green', 1, 'failed', 10, 2, 0.5, '2026-12-05T10:00:00Z', '2026-12-05T10:30:00Z', 'Lint failed') returning id`,
       [run],
+    )).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, ci_failure)
+       values ($1, 'green', 2, 'passed', '2026-12-05T11:00:00Z', $2)`,
+      [run, { sha: "abcdef123456", checks: [{ name: "ci", url: "u", failingTests: ["checkout total"] }] }],
     );
+    await db.pool.query(
+      `insert into question (item_id, stage_run_id, kind, body, asked_at, answer, answered_at)
+       values ($1, $2, 'needs_input', 'Which currency?', '2026-12-05T10:10:00Z', 'EUR', '2026-12-07T10:10:00Z')`,
+      [id, green],
+    );
+    await db.pool.query(
+      `insert into readiness_check (item_id, model, tokens_in, tokens_out, cost_usd, ran_at, verdict)
+       values ($1, 'haiku', 1, 1, 0, '2026-12-05T09:00:00Z', $2)`,
+      [id, { outcome: "failed", lines: [{ criterion: "@ac-1", reason: "vague" }] }],
+    );
+    await db.pool.query("insert into ci_rerun (run_id, sha, checks, requested_at) values ($1, 'abcdef123456', '{ci}', '2026-12-05T11:30:00Z')", [run]);
     assert.deepEqual(await stageRecords(db.pool, id), [
-      { stage: "green", record: "green attempt 1 transcript", detail: "failed, 10 tokens in, 2 out, $0.5000" },
-      { stage: "green", record: "green attempt 2 transcript", detail: "passed" },
+      { stage: "Readiness", record: "Readiness check 1", detail: "judged the item at 2026-12-05T09:00:00.000Z: failed. @ac-1: vague" },
+      {
+        stage: "green", record: "green attempt 1 transcript",
+        detail: "failed, started 2026-12-05T10:00:00.000Z, ended 2026-12-05T10:30:00.000Z, 10 tokens in, 2 out, $0.5000. Its last message: Lint failed",
+      },
+      { stage: "green", record: "green attempt 2 transcript", detail: "passed, started 2026-12-05T11:00:00.000Z, not ended" },
+      { stage: "green", record: "green attempt 2 CI failure", detail: "CI failed on abcdef1: ci (checkout total)" },
+      {
+        stage: "green", record: "Question 1",
+        detail: "a question asked by green attempt 1 at 2026-12-05T10:10:00.000Z: Which currency?. It was answered at 2026-12-07T10:10:00.000Z: EUR",
+      },
+      { stage: "CI", record: "CI re-run of abcdef1", detail: "re-ran ci at 2026-12-05T11:30:00.000Z" },
     ]);
+  });
+
+  test("each Retro in a sweep is timed by its own call, not the sweep's start", async () => {
+    const a = await item("Accepted");
+    const b = await item("Accepted");
+    await close(a);
+    await close(b);
+    let clock = at;
+    let calls = 0;
+    await runDueRetros({
+      pool: db.pool, model: "m", now: () => clock, records: async () => given,
+      agent: async () => {
+        calls++;
+        clock = new Date(clock.getTime() + 10 * 60_000);
+        return result({ ok: false, text: "API Error" });
+      },
+    });
+    assert.equal(calls, 2);
+    const ranAts = [...(await retroCalls(db.pool, a)), ...(await retroCalls(db.pool, b))].map((c) => c.ranAt.toISOString()).sort();
+    assert.deepEqual(ranAts, ["2026-12-05T12:00:00.000Z", "2026-12-05T12:10:00.000Z"]);
+    const dues = [(await retroWaiting(db.pool, a))!.dueAt, (await retroWaiting(db.pool, b))!.dueAt].map((d) => d.toISOString()).sort();
+    assert.deepEqual(dues, [
+      new Date(at.getTime() + 10 * 60_000 + RETRY_BASE_MS).toISOString(),
+      new Date(at.getTime() + 20 * 60_000 + RETRY_BASE_MS).toISOString(),
+    ]);
+  });
+
+  test("a Retro is given up after MAX_TRIES failed or unreadable calls, usage limits not counted", async () => {
+    const id = await item("Accepted");
+    await close(id);
+    let clock = at;
+    const sweep = (r: AgentResult) => runDueRetros({ pool: db.pool, model: "m", now: () => clock, records: async () => given, agent: async () => r });
+    const limit = result({ ok: false, text: "limit", limit: { resetsAt: at.getTime() / 1000 } });
+    await sweep(limit);
+    for (let i = 0; i < MAX_TRIES; i++) {
+      assert.ok(await retroWaiting(db.pool, id), `waiting before miss ${i + 1}`);
+      clock = (await retroWaiting(db.pool, id))!.dueAt;
+      await sweep(i % 2 ? result({ text: "I am not sure" }) : result({ ok: false, text: "API Error" }));
+    }
+    assert.equal(await retroWaiting(db.pool, id), null);
+    assert.equal((await retrosOf(db.pool, id)).length, 0);
+    assert.equal((await retroCalls(db.pool, id)).length, MAX_TRIES + 1);
+    clock = new Date(clock.getTime() + 30 * 24 * 3600_000);
+    await sweep(result({}));
+    assert.equal((await retroCalls(db.pool, id)).length, MAX_TRIES + 1);
+    // A reopen and a new close queue a new Retro.
+    await withTx(db.pool, (c) => overrideItem(c, id, "Accepted", system, "reverted"));
+    await close(id);
+    assert.equal((await retroWaiting(db.pool, id))?.tries, 0);
   });
 });

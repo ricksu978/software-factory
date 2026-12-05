@@ -19,7 +19,10 @@
 // "What went well" holds a list of { "text" }, and "What can be improved" a list of { "text", "kind", "stage",
 // "record" }, where kind is "mistake" or "inefficiency", stage is the stage the item was in, and record names one of
 // the records the call was given. A reply missing either key, or with an improvement missing its kind, stage or
-// record, or with a kind other than those two, isn't a Retro: it's recorded as a call, and the Retro is tried again.
+// record, or with a kind other than those two, or citing a record the call wasn't given, isn't a Retro: it's recorded
+// as a call, and the Retro is tried again. A Retro that has made MAX_TRIES calls that failed or couldn't be read, a
+// usage limit's not counted, is given up: it stays unrecorded, is never due again, and the worker's log says so. A
+// given-up Retro doesn't wait, so the item's next close, after a reopen, queues a new one.
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
@@ -68,6 +71,8 @@ const CLAIM_MS = RETRO_TIMEOUT_MS + 5 * 60_000;
 /** The wait after a Retro's first failed or unreadable call. Each later one doubles it, up to RETRY_MAX_MS. */
 export const RETRY_BASE_MS = 15 * 60_000;
 export const RETRY_MAX_MS = 24 * 3600_000;
+/** The failed or unreadable calls a Retro makes before it is given up. With the backoff above, a little over two days. */
+export const MAX_TRIES = 8;
 
 /** The wait before trying a Retro again once it has made `tries` calls, none of them recorded. */
 export function retryDelayMs(tries: number): number {
@@ -111,19 +116,23 @@ export async function settleFinalStage(
   if (from !== to) await c.query("update item set final_stage = $2 where id = $1", [itemId, final]);
 }
 
-type Due = { id: string; item_id: string; title: string; tries: number };
+type Due = { id: string; item_id: string; title: string; tries: number; misses: number };
 
 /** Runs every queued Retro due at `now()`. A failed or unreadable call or a usage limit leaves it queued for later. */
 export async function runDueRetros(d: Pick<RetroDeps, "pool" | "agent" | "model" | "now" | "records">): Promise<void> {
-  const now = d.now();
+  // A missed call is one that failed or couldn't be read. A usage limit isn't the Retro's fault, and doesn't count.
   const due = (await d.pool.query<Due>(
-    `select r.id, r.item_id, i.title, r.tries from retro r join item i on i.id = r.item_id
-     where r.recorded_at is null and r.due_at <= $1 order by r.due_at, r.queued_at`, [now],
+    `select r.id, r.item_id, i.title, r.tries,
+       (select count(*)::int from retro_call k where k.retro_id = r.id and k.outcome in ('failed', 'unreadable')) as misses
+     from retro r join item i on i.id = r.item_id
+     where r.recorded_at is null and r.given_up_at is null and r.due_at <= $1 order by r.due_at, r.queued_at`, [d.now()],
   )).rows;
   for (const r of due) {
+    // Each Retro reads the clock for itself, since the calls before it in this sweep may have taken minutes.
+    const now = d.now();
     // Claimed by moving its due time past the call, so no other sweep runs it meanwhile.
     const claimed = await d.pool.query(
-      "update retro set due_at = $3 where id = $1 and recorded_at is null and due_at <= $2",
+      "update retro set due_at = $3 where id = $1 and recorded_at is null and given_up_at is null and due_at <= $2",
       [r.id, now, new Date(now.getTime() + CLAIM_MS)],
     );
     if (claimed.rowCount === 0) continue;
@@ -136,7 +145,7 @@ export async function runDueRetros(d: Pick<RetroDeps, "pool" | "agent" | "model"
   }
 }
 
-async function runOne(d: Pick<RetroDeps, "pool" | "agent" | "model" | "now" | "records">, r: Due, now: Date): Promise<void> {
+async function runOne(d: Pick<RetroDeps, "pool" | "agent" | "model" | "now" | "records">, r: Due, startedAt: Date): Promise<void> {
   // Read before the call: a setting or records that can't be read send nothing, and spend nothing.
   const effort = await currentEffort(d.pool);
   const records = await d.records(r.item_id);
@@ -148,27 +157,37 @@ async function runOne(d: Pick<RetroDeps, "pool" | "agent" | "model" | "now" | "r
     // runAgent folds its own failures, so a throw means the call never started. It spent nothing, and says so.
     console.error(`The Retro call on item ${r.item_id} failed before it started:`, e);
   }
-  const retro = result?.ok ? parseRetro(result.text) : null;
+  const retro = result?.ok ? parseRetro(result.text, records) : null;
   const outcome = retro ? "recorded" : !result || !result.ok ? (result?.limit ? "limited" : "failed") : "unreadable";
   const tries = r.tries + 1;
+  // The call may have run for minutes: the retry and the record are timed from when it ended.
+  const endedAt = d.now();
+  const misses = r.misses + (outcome === "failed" || outcome === "unreadable" ? 1 : 0);
+  const givenUp = !retro && misses >= MAX_TRIES;
   const dueAt = result?.limit
-    ? new Date(Math.max(now.getTime(), result.limit.resetsAt * 1000))
-    : new Date(now.getTime() + retryDelayMs(tries));
+    ? new Date(Math.max(endedAt.getTime(), result.limit.resetsAt * 1000))
+    : new Date(endedAt.getTime() + retryDelayMs(tries));
   await withTx(d.pool, async (c) => {
     await c.query(
       `insert into retro_call (retro_id, item_id, outcome, model, effort, tokens_in, tokens_out, cost_usd, ran_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [r.id, r.item_id, outcome, result?.model || d.model, effort, result?.tokensIn ?? 0, result?.tokensOut ?? 0, result?.costUsd ?? 0, now],
+      [r.id, r.item_id, outcome, result?.model || d.model, effort, result?.tokensIn ?? 0, result?.tokensOut ?? 0, result?.costUsd ?? 0, startedAt],
     );
     if (retro) {
-      await c.query("update retro set tries = $2, body = $3, recorded_at = $4 where id = $1", [r.id, tries, JSON.stringify(retro), now]);
+      await c.query("update retro set tries = $2, body = $3, recorded_at = $4 where id = $1", [r.id, tries, JSON.stringify(retro), endedAt]);
+    } else if (givenUp) {
+      await c.query("update retro set tries = $2, given_up_at = $3 where id = $1", [r.id, tries, endedAt]);
     } else {
       await c.query("update retro set tries = $2, due_at = $3 where id = $1", [r.id, tries, dueAt]);
     }
   });
   if (!retro) {
     const why = outcome === "limited" ? "a usage limit stopped it" : outcome === "failed" ? `it failed: ${result?.text ?? "it never started"}` : "its reply wasn't a Retro";
-    console.log(`The Retro on item ${r.item_id} is tried again at ${dueAt.toISOString()}: ${why}.`);
+    if (givenUp) {
+      console.error(`The Retro on item ${r.item_id} is given up after ${misses} calls that failed or couldn't be read, the last because ${why}. It won't be tried again.`);
+    } else {
+      console.log(`The Retro on item ${r.item_id} is tried again at ${dueAt.toISOString()}: ${why}.`);
+    }
   }
 }
 
@@ -192,27 +211,105 @@ export async function retroCalls(c: pg.Pool | pg.PoolClient, itemId: string): Pr
   )).rows;
 }
 
-/** The item's queued Retro that isn't recorded yet, or null when it has none. */
+/** The item's queued Retro that isn't recorded or given up yet, or null when it has none. */
 export async function retroWaiting(c: pg.Pool | pg.PoolClient, itemId: string): Promise<RetroWaiting | null> {
   const r = (await c.query<RetroWaiting>(
-    `select due_at as "dueAt", tries from retro where item_id = $1 and recorded_at is null`, [itemId],
+    `select due_at as "dueAt", tries from retro where item_id = $1 and recorded_at is null and given_up_at is null`, [itemId],
   )).rows[0];
   return r ?? null;
 }
 
-/** The records of the item's runs a Retro cites: each stage attempt's transcript, with how it ended and what it spent. */
+/** Cuts a long text the factory keeps down to `max` characters, so one record can't fill the prompt. */
+const clip = (t: string, max = 600) => (t.length > max ? `${t.slice(0, max)}…` : t);
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+
+/**
+ * The records of the item's runs a Retro cites, in the order they were kept:
+ * - Each readiness check, under Readiness, with its verdict and when it ran.
+ * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
+ *   The transcript itself stays on the cell, so the agent is given what the factory holds of it.
+ * - Each CI failure an attempt was sent back to fix, under that attempt's stage, with its commit and failed checks.
+ * - Each question with its answer, under the stage that asked it, or NeedsInput or SignOff when no attempt did.
+ * - Each commit whose failed checks were re-run, under CI, with the checks and when.
+ * A record is named by its run when the item has had more than one.
+ * Not covered yet, since the factory doesn't keep them apart: each review finding with its verdict (only a review
+ * attempt's last message holds them), each base merge, and the stage transcripts themselves.
+ */
 export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string): Promise<RetroRecord[]> {
-  const rows = (await c.query<{ run_number: number; stage_id: string; attempt: number; status: string; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; message: string | null }>(
-    `select r.run_number, s.stage_id, s.attempt, s.status, s.tokens_in, s.tokens_out, s.cost_usd::float8 as cost_usd, s.message
+  const out: RetroRecord[] = [];
+  const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; ran_at: Date }>(
+    "select kind, child, verdict, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
+  )).rows;
+  checks.forEach((k, i) => {
+    const what = k.kind === "split" ? "a split" : k.child ? `the split child ${JSON.stringify(k.child)}` : "the item";
+    out.push({ stage: "Readiness", record: `Readiness check ${i + 1}`, detail: `judged ${what} at ${iso(k.ran_at)}: ${verdictText(k.verdict)}` });
+  });
+
+  const rows = (await c.query<{
+    run_number: number; stage_id: string; attempt: number; status: string; tokens_in: number | null; tokens_out: number | null;
+    cost_usd: number | null; message: string | null; started_at: Date; ended_at: Date | null; ci_failure: CiFailure | null;
+  }>(
+    `select r.run_number, s.stage_id, s.attempt, s.status, s.tokens_in, s.tokens_out, s.cost_usd::float8 as cost_usd, s.message,
+       s.started_at, s.ended_at, s.ci_failure
      from stage_run s join run r on r.id = s.run_id where r.item_id = $1 order by r.run_number, s.started_at, s.attempt`, [itemId],
   )).rows;
   const runs = new Set(rows.map((r) => r.run_number)).size;
-  return rows.map((s) => {
-    const run = runs > 1 ? `Run ${s.run_number} ` : "";
+  const prefix = (n: number | null) => (runs > 1 && n !== null ? `Run ${n} ` : "");
+  for (const s of rows) {
+    const name = `${prefix(s.run_number)}${s.stage_id} attempt ${s.attempt}`;
+    const time = `, started ${iso(s.started_at)}${s.ended_at ? `, ended ${iso(s.ended_at)}` : ", not ended"}`;
     const spent = s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`;
-    const said = s.message ? `. Its last message: ${s.message}` : "";
-    return { stage: s.stage_id, record: `${run}${s.stage_id} attempt ${s.attempt} transcript`, detail: `${s.status}${spent}${said}` };
+    const said = s.message ? `. Its last message: ${clip(s.message)}` : "";
+    out.push({ stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${said}` });
+    if (s.ci_failure) out.push({ stage: s.stage_id, record: `${name} CI failure`, detail: ciFailureText(s.ci_failure) });
+  }
+
+  const questions = (await c.query<{
+    kind: string; body: string; asked_at: Date; answer: string | null; answered_at: Date | null; closed_at: Date | null;
+    stage_id: string | null; attempt: number | null; run_number: number | null;
+  }>(
+    `select q.kind, q.body, q.asked_at, q.answer, q.answered_at, q.closed_at, s.stage_id, s.attempt, r.run_number
+     from question q left join stage_run s on s.id = q.stage_run_id left join run r on r.id = s.run_id
+     where q.item_id = $1 order by q.asked_at, q.id`, [itemId],
+  )).rows;
+  questions.forEach((q, i) => {
+    const stage = q.stage_id ?? (q.kind === "sign_off" ? "SignOff" : "NeedsInput");
+    const by = q.stage_id ? ` by ${prefix(q.run_number)}${q.stage_id} attempt ${q.attempt}` : "";
+    const answer = q.answer !== null
+      ? `answered at ${iso(q.answered_at)}: ${clip(q.answer)}`
+      : q.closed_at ? `closed unanswered at ${iso(q.closed_at)}` : "never answered";
+    out.push({
+      stage, record: `Question ${i + 1}`,
+      detail: `${q.kind === "sign_off" ? "a sign-off" : "a question"} asked${by} at ${iso(q.asked_at)}: ${clip(q.body)}. It was ${answer}`,
+    });
   });
+
+  const reruns = (await c.query<{ run_number: number; sha: string; checks: string[]; requested_at: Date }>(
+    `select r.run_number, x.sha, x.checks, x.requested_at from ci_rerun x join run r on r.id = x.run_id
+     where r.item_id = $1 order by x.requested_at, x.sha`, [itemId],
+  )).rows;
+  for (const x of reruns) {
+    out.push({
+      stage: "CI", record: `${prefix(x.run_number)}CI re-run of ${x.sha.slice(0, 7)}`,
+      detail: `re-ran ${x.checks.join(", ") || "no checks"} at ${iso(x.requested_at)}`,
+    });
+  }
+  return out;
+}
+
+type Verdict = { outcome?: string; lines?: { criterion?: string; reason?: string }[]; flags?: unknown[] };
+type CiFailure = { sha?: string; checks?: { name?: string; failingTests?: string[] }[] };
+
+function verdictText(v: Verdict | null): string {
+  if (!v?.outcome) return "its verdict wasn't kept";
+  const lines = (v.lines ?? []).map((l) => `${l.criterion ?? "?"}: ${l.reason ?? ""}`);
+  const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? f : JSON.stringify(f)));
+  return clip([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
+}
+
+function ciFailureText(f: CiFailure): string {
+  const checks = (f.checks ?? []).map((k) => `${k.name ?? "?"}${k.failingTests?.length ? ` (${k.failingTests.join(", ")})` : ""}`);
+  return clip(`CI failed on ${f.sha?.slice(0, 7) ?? "an unknown commit"}: ${checks.join("; ") || "no check named"}`);
 }
 
 /** The Retro agent's prompt for the item: its title, each record by stage and name, and the reply shape asked for. */
@@ -239,8 +336,12 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
 
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 
-/** The Retro in the agent's reply, or null when the reply isn't one. */
-export function parseRetro(text: string): Retro | null {
+/**
+ * The Retro in the agent's reply, or null when the reply isn't one. An improvement must cite one of `records` by its
+ * name, since a later step files a PBI for each and points at that record.
+ */
+export function parseRetro(text: string, records: RetroRecord[]): Retro | null {
+  const known = new Set(records.map((r) => r.record));
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end < start) return null;
@@ -265,6 +366,7 @@ export function parseRetro(text: string): Retro | null {
     if (typeof e !== "object" || e === null) return null;
     const { text: t, kind, stage, record } = e as Record<string, unknown>;
     if (!nonEmpty(t) || (kind !== "mistake" && kind !== "inefficiency") || !nonEmpty(stage) || !nonEmpty(record)) return null;
+    if (!known.has(record.trim())) return null;
     canBeImproved.push({ text: t.trim(), kind, stage: stage.trim(), record: record.trim() });
   }
   return { wentWell, canBeImproved };

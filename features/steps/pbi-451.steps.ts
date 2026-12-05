@@ -17,8 +17,10 @@
 //   to try the Retro again" moves the clock to the Retro's due time, retroWaiting's dueAt, or a day on when none is
 //   shown, and runs the sweep. PBI 132's "the time is" sets the clock, and in a PBI 451 scenario runs the sweep too.
 // - The final stage is finalStageOf's, and the board shows an item with its final stage's name as its status.
-// - The records a Retro is given are deps.records(itemId), here the Background's table for its item and none for
-//   any other. The effort is the effort setting (PBI 319), read when a call runs, and the model is deps.model.
+// - The records a Retro is given are deps.records(itemId), here the Background's table, for its item and for every
+//   other item the scenario adds, so a readable Retro on a split child cites a record that child was given. A Retro
+//   citing a record its call wasn't given isn't readable. The effort is the effort setting (PBI 319), read when a call
+//   runs, and the model is deps.model.
 // - The Retro agent's reply is the JSON object src/control/retro.ts describes, with the keys "What went well" and "What
 //   can be improved". A scenario's table row becomes an entry under its section, with an empty cell left out, and a
 //   section with no row is left out. A readable Retro has one entry under each, citing "Green attempt 1 transcript".
@@ -149,7 +151,8 @@ function deps(world: object): RetroDeps {
     pool: pool(), agent: agent(world), model: c.model, now: () => now(world),
     records: async (itemId) => {
       const title = [...c.items].find(([, v]) => v.id === itemId)?.[0];
-      return title ? (c.records.get(title) ?? []) : [];
+      if (!title) return [];
+      return c.records.get(title) ?? [...c.records.values()][0] ?? [];
     },
   };
 }
