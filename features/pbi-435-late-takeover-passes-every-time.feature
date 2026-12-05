@@ -54,7 +54,7 @@ Feature: The PBI 157 standby takeover scenario passes every time, so a late take
       Then the second worker has launched a cell for item "H"
       And exactly one cell starts for item "H"
 
-    @ac-1 @db @regression
+    @ac-1 @db
     Scenario: The takeover passes on each of 3 runs back to back when the first worker hears of its lost lock late
       Given the first worker hears of its lost lock 1.2 seconds late in every run
       When the owner runs bdd:repeat 3 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
