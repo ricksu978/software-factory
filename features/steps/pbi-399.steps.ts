@@ -33,6 +33,7 @@ import { parseRepoConfig, type RepoConfig } from "../../src/config/repo-config.t
 import { loadPolicy } from "../../src/policy/policy.ts";
 import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
+import { pbi382 } from "./pbi-382.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 180_000 };
@@ -433,6 +434,8 @@ Given("bdd.run writes a whole report with every scenario passed after that", fun
 // ---- When ----
 
 When(/^the cell (?:runs Green|checks the Definition of Done in Green)$/, long, async function () {
+  // PBI 382's feature shares "the cell runs Green", and its steps run the whole cell from Green.
+  if (pbi382.active(this)) return pbi382.runGreen(this);
   await runStage(this, "green");
 });
 

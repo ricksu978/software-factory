@@ -787,6 +787,32 @@ A task that touches one of them follows this section and does not restate it.
       a fail wins.
       `scenarios.md` and `risk.md` are guidance,
       given whole to the agent that uses them.
+    - **A judged line asked again (PBI 382).**
+      In `dod.md`,
+      a judged line,
+      one with no `run:` command and no `ci:` check that gave a verdict,
+      doesn't fail on the judge's first reply.
+      When that reply fails it,
+      on a `failed` answer,
+      on two answers that disagree,
+      on two `failed` answers,
+      or on no answer,
+      `checkDefinitionOfDone` asks the judge once more about that line alone.
+      The second ask lists only that line to judge,
+      and quotes every answer the judge gave it the first time,
+      one JSON line each with its status and reason.
+      `parseAnswers` in `src/policy/policy.ts` keeps those answers beside each verdict.
+      The second answer decides the line,
+      and it's never asked a third time.
+      A line still failed after it fails the stage as before,
+      and its reason starts `judged, not run:`,
+      then quotes the first answers and the second,
+      each as its status and its reason.
+      Two failed judged lines are each asked about alone.
+      A `run:` line fails on its command,
+      and a `ci:` line on its check,
+      with no second ask,
+      and the judge is never asked about either.
     - **Commands.**
       A criterion holding `` `run: <command>` `` is allowed only in `dod.md`.
       `loadPolicy` rejects it in any other file with `PolicyError`.
@@ -4975,6 +5001,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `features/pbi-28-review-summary.feature`).
   - `/transition` with `retries_exhausted` moves to Failed,
     and the event payload lists every attempt from `stage_run`.
+    The cell sends what the stage failed on as its `question`,
+    such as `Green failed after 3 attempts:` and each finding,
+    and the payload carries it as `question`,
+    so the board's Failed comment quotes it (PBI 382).
+    No question row is written,
+    since the item waits on an operator,
+    not an answer.
   - `/lease` returns `stop: true` while a factory `pause` override is active.
   - `/stage` with `usage: { utilization: 0.72, resetsAt }` sets `usage_paused_until` to that reset time,
     and with `utilization: 0.5` leaves it unchanged.
