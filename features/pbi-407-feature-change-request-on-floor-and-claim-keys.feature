@@ -159,7 +159,7 @@ Feature: Floor shows an item in FeatureChangeRequest, and it lends the final-sta
     Scenario: Once the final-stage item no longer depends on the item in FeatureChangeRequest, the item further along goes back to its own group and priority
       Given item "A" has an open PR and is InReview, with priority 1
       And item "A" depends on item "B" on the board
-      And item "B" moved to FeatureChangeRequest 1 hour ago
+      And item "B" moved to FeatureChangeRequest 1 hour ago and has priority 5
       And item "B" depends on item "D" on the board
       And item "D" is Queued and has priority 5
       When the poller reads the board
