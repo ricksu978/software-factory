@@ -207,7 +207,15 @@ Given("every scheduler tick of the second worker fails", function () {
 // ---- When ----
 
 When("item {string} is queued before the first worker hears of its lost lock", long, async function (name: string) {
+  const late = ctx(this).lateMs;
+  const lostAt = p157(this).stoppedAt;
+  assert.ok(late, "the scenario set no delay before the first worker hears of its lost lock");
+  assert.ok(lostAt !== undefined, "the first worker's lock connection wasn't ended before the item was queued");
   await newItem(p17(this), name, "Queued");
+  // The first worker's notice is held back until lostAt + late on the real clock, so it hasn't come yet if that's ahead.
+  const left = lostAt + late - Date.now();
+  assert.ok(left > 0, `item ${name} was queued ${-left} ms after the first worker heard of its lost lock, not before`);
+  assert.equal(first(this).exit, undefined, "the first worker had already stopped when the item was queued");
 });
 
 When("the second worker's fake clock moves at most {int} seconds on from the lock loss", long, async function (s: number) {

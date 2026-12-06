@@ -141,8 +141,12 @@ export const LOCK_RETRY_MS = 15_000;
 /** How often the holder checks its lock connection with a query, so a connection that died silently is caught too. */
 export const LOCK_CHECK_MS = 5_000;
 
-/** The worker lock in pg_locks: a bigint advisory key has its high half in classid, its low half in objid and objsubid 1. */
-const LOCK_ROW = `locktype = 'advisory' and classid = 0 and objid = ${WORKER_LOCK_KEY} and objsubid = 1 and granted`;
+/**
+ * The worker lock in pg_locks: a bigint advisory key has its high half in classid, its low half in objid and objsubid 1.
+ * Advisory locks are per database but pg_locks lists the whole server's, so the row must be this database's.
+ */
+const LOCK_ROW = `locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
+  and classid = 0 and objid = ${WORKER_LOCK_KEY} and objsubid = 1 and granted`;
 
 /** The session that holds the worker lock, or null when none does. */
 async function lockHolder(pool: pg.Pool): Promise<number | null> {

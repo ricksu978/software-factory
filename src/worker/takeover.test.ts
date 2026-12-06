@@ -39,7 +39,8 @@ describe("the standby's takeover watch (PBI 435)", () => {
     await clock.advance(14_999);
     assert.equal(lines.length, 2);
     await clock.advance(1);
-    assert.equal(lines.at(-1), "The worker hasn't launched a cell 30 seconds after the lock loss, at 2026-01-01T09:00:30.000Z: "
+    assert.equal(lines.at(-1), "The worker hasn't launched a cell 30 seconds after the lock loss, counted from 2026-01-01T09:00:00.000Z, "
+      + "when it last saw the old holder holding the lock, at 2026-01-01T09:00:30.000Z: "
       + "the last step it reached was taking the worker lock.");
   });
 
@@ -52,7 +53,8 @@ describe("the standby's takeover watch (PBI 435)", () => {
     // The old holder was last seen at 09:00:15, so the deadline is 09:00:45.
     w.held(22);
     await clock.advance(15_000);
-    assert.deepEqual(lines, ["The worker hasn't launched a cell 30 seconds after the lock loss, at 2026-01-01T09:00:45.000Z: "
+    assert.deepEqual(lines, ["The worker hasn't launched a cell 30 seconds after the lock loss, counted from 2026-01-01T09:00:15.000Z, "
+      + "when it last saw the old holder holding the lock, at 2026-01-01T09:00:45.000Z: "
       + "the last step it reached was retrying the worker lock."]);
   });
 

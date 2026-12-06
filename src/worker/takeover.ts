@@ -5,7 +5,8 @@
 //
 // The standby can't see the moment the holder's session ended. It sees the holder at each try for the lock, so it
 // counts the 30 seconds from the last time it saw the old holder still holding the lock. The lock loss came after
-// that, so the line comes no later than 30 seconds after the loss.
+// that, so the line comes no later than 30 seconds after the loss, but it can come up to one retry earlier. The line
+// says the time it counts from, so a reader can tell how far before the loss that was.
 import type { Clock } from "../clock.ts";
 
 /** How long after the lock loss a takeover should have launched a cell for a queued item. */
@@ -42,13 +43,16 @@ export function takeoverWatch(d: TakeoverDeps): TakeoverWatch {
   let lost = false;
   let step: "retrying" | "taking" | "launched" = "retrying";
   let timer: unknown;
+  /** The time the deadline counts from, the last time the standby saw the old holder, if it saw it at all. */
+  let from: number | undefined;
 
   /** The old holder lost the lock: the deadline starts from when the standby last saw it holding the lock. */
   const loss = () => {
     if (lost) return;
     lost = true;
-    const from = lastSeen ?? d.clock.now().getTime();
-    timer = d.clock.setTimeout(deadline, Math.max(from + TAKEOVER_DEADLINE_MS - d.clock.now().getTime(), 0));
+    from = lastSeen;
+    const start = lastSeen ?? d.clock.now().getTime();
+    timer = d.clock.setTimeout(deadline, Math.max(start + TAKEOVER_DEADLINE_MS - d.clock.now().getTime(), 0));
   };
   const deadline = async () => {
     timer = undefined;
@@ -61,7 +65,8 @@ export function takeoverWatch(d: TakeoverDeps): TakeoverWatch {
       return;
     }
     if (!queued || (step as string) === "launched") return;
-    d.log.log(`The worker hasn't launched a cell 30 seconds after the lock loss, at ${at()}: `
+    const since = from === undefined ? "" : `, counted from ${new Date(from).toISOString()}, when it last saw the old holder holding the lock`;
+    d.log.log(`The worker hasn't launched a cell 30 seconds after the lock loss${since}, at ${at()}: `
       + `the last step it reached was ${step} the worker lock.`);
   };
 
