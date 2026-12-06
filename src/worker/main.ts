@@ -11,7 +11,7 @@ import { App } from "@octokit/app";
 import { join } from "node:path";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
-import { githubRepoHost } from "../adapters/github/repo-host.ts";
+import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
@@ -30,6 +30,10 @@ import { factoryRepoAt, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
+import { agentCovering, fileDueRetros, type RetroFilingDeps } from "../control/retro-filing.ts";
+import { githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import { OPT_IN_LABEL } from "../adapters/contract.ts";
+import { factoryRepoName } from "./main-defaults.ts";
 
 type Egress = (cfg: { image: string; controlUrl: string; blob: string }) => Promise<void>;
 
@@ -84,6 +88,11 @@ export type WorkerDeps = {
    * clock. Without it, Retros stay queued.
    */
   retro?: Pick<RetroDeps, "agent" | "model">;
+  /**
+   * Where and how a recorded Retro's improvements are filed as retro PBIs or comments (PBI 452). With it, each Retro
+   * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
+   */
+  retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults">;
 };
 
 export type Worker = {
@@ -297,6 +306,10 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
   const filesMemo: FilesMemo = new Map();
   const recheckHours: RecheckHoursMemo = new Map();
   const slow = { clock };
+  // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
+  // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
+  // against the current default Definition of Ready (PBI 452).
+  const defaults = d.cellImage && mainDefaults(d.cellImage);
   const loops = [every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
     const now = d.now ? d.now() : clock.now();
     try {
@@ -321,15 +334,15 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
     const retro = d.retro;
-    loops.push(every(clock, d.tickMs ?? TICK_MS, "running due Retros", () => runDueRetros({
-      pool: d.pool, agent: retro.agent, model: retro.model, now: () => (d.now ? d.now() : clock.now()),
-      records: (itemId) => stageRecords(d.pool, itemId),
-    }), runs, log));
+    const now = () => (d.now ? d.now() : clock.now());
+    const filing = d.retroFiling;
+    loops.push(every(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
+      await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId) });
+      // PBI 452: each recorded Retro's improvements become retro PBIs, or comments on open ones that cover them.
+      if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, ...(defaults ? { defaults } : {}) });
+    }, runs, log));
   }
   loops.push(every(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
-  // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
-  // change to one re-checks NotReady items on the next poll with no restart (PBI 261).
-  const defaults = d.cellImage && mainDefaults(d.cellImage);
   // Each rule an item says it changes is held to the factory's spec and policy files on that same fetched main (PBI 395).
   const factoryRepo = d.cellImage && factoryRepoAt(d.cellImage);
   // Each board files its splits as child issues on itself (PBI 144). One board's polls run one at a time, so a recheck
@@ -390,6 +403,16 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
   const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
   const effort = () => currentEffort(pool);
+  const checkout = join(import.meta.dirname, "..", "..");
+  const factoryRepo = env.FACTORY_REPO || await factoryRepoName({ checkout });
+  if (!factoryRepo) console.warn("The factory's own repo isn't known, so Retros aren't filed as retro PBIs. Set FACTORY_REPO to owner/name.");
+  const retroFiling: WorkerDeps["retroFiling"] = factoryRepo && installationId !== null
+    ? {
+      factoryRepo, optInLabel: OPT_IN_LABEL, model: sop.models.coding, writer: (a) => runAgent(a),
+      tracker: githubRetroTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
+      covering: agentCovering(runAgent, sop.models.coding, pool),
+    }
+    : undefined;
   return startWorker({
     pool, sources, repoHost, launcher: dockerLauncher({ image }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
@@ -398,9 +421,11 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     split: { sop, agent: runAgent, seen: new Map(), effort },
     // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451).
     retro: { agent: runAgent, model: sop.models.coding },
+    // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
+    ...(retroFiling ? { retroFiling } : {}),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
-    cellImage: { checkout: join(import.meta.dirname, "..", ".."), builder: dockerBuilder(), tag: image },
+    cellImage: { checkout, builder: dockerBuilder(), tag: image },
   });
 }
 

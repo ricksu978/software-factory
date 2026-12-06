@@ -162,6 +162,8 @@ Given("the factory's opt-in label is {string}", function (label: string) {
 async function addPbi(world: object, title: string, number: number, name: string, records: { stage: string; record: string }[]): Promise<void> {
   const c = retroCtx(world);
   repo(world, name);
+  // The filing sweep files every recorded Retro in the database, so the Retros earlier scenarios recorded count as filed.
+  await need().pool.query("update retro set filed_at = now() where recorded_at is not null and filed_at is null");
   const ext = await c.board.seed({ externalId: String(number), title, labels: [ctx(world).optInLabel || "factory"], status: "In Progress", repo: name });
   const id = (await need().pool.query<{ id: string }>(
     "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, 'Accepted', $4) returning id", [c.sourceId, ext, title, name],

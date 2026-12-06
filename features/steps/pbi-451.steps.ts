@@ -24,6 +24,7 @@
 // - The Retro agent's reply is the JSON object src/control/retro.ts describes, with the keys "What went well" and "What
 //   can be improved". A scenario's table row becomes an entry under its section, with an empty cell left out, and a
 //   section with no row is left out. A readable Retro has one entry under each, citing "Green attempt 1 transcript".
+//   Each improvement says it is about "code" (PBI 452), as does one from a table without an `about` column.
 // - A call that ends in an API error is a result that isn't ok, and a call stopped by a usage limit is one with
 //   `limit.resetsAt`, as runAgent reports them. A call that fails before using any tokens throws, as a run that never
 //   started does. A call nothing is scripted for ends in an API error.
@@ -105,8 +106,17 @@ export const setNow = (world: object, at: Date) => {
 function readableRows(): Row[] {
   return [
     { section: "What went well", text: "Specify covered every criterion first time" },
-    { section: "What can be improved", text: "Green broke the lint rule it was told about", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript" },
+    { section: "What can be improved", text: "Green broke the lint rule it was told about", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript", about: "code" },
   ];
+}
+
+/**
+ * A table's rows as the reply's entries. Since PBI 452 each improvement also says whether it is about the factory's
+ * process or the PBI's code. This feature's tables predate that, so an improvement row from a table without an `about`
+ * column says "code".
+ */
+function tableRows(table: DataTable): Row[] {
+  return table.hashes().map((r) => ("about" in r || r.section !== "What can be improved" ? r : { ...r, about: "code" }));
 }
 
 /** The reply's text: one JSON object, each section a key holding its rows, an empty cell left out. */
@@ -293,11 +303,11 @@ Given("every call to the Retro agent ends in an API error", function () {
 });
 
 Given("the Retro agent replies with this Retro:", function (table: DataTable) {
-  ctx(this).replies = [{ kind: "retro", rows: table.hashes() }];
+  ctx(this).replies = [{ kind: "retro", rows: tableRows(table) }];
 });
 
 Given("the Retro agent's first call replies with this Retro:", function (table: DataTable) {
-  ctx(this).replies[0] = { kind: "retro", rows: table.hashes() };
+  ctx(this).replies[0] = { kind: "retro", rows: tableRows(table) };
 });
 
 Given("the Retro agent replies with a readable Retro, using {int} tokens in and {int} out at a cost of ${float}",

@@ -17,9 +17,10 @@
 //
 // The reply the Retro agent is asked for is one JSON object, with the keys "What went well" and "What can be improved".
 // "What went well" holds a list of { "text" }, and "What can be improved" a list of { "text", "kind", "stage",
-// "record" }, where kind is "mistake" or "inefficiency", stage is the stage the item was in, and record names one of
-// the records the call was given. A reply missing either key, or with an improvement missing its kind, stage or
-// record, or with a kind other than those two, or citing a record the call wasn't given, isn't a Retro: it's recorded
+// "record", "about" }, where kind is "mistake" or "inefficiency", stage is the stage the item was in, record names one of
+// the records the call was given, and about is "process" or "code" (PBI 452). A reply missing either key, or with an
+// improvement missing its kind, stage, record or about, or with a kind or an about other than those, or citing a
+// record the call wasn't given, isn't a Retro: it's recorded
 // as a call, and the Retro is tried again. A Retro that has made MAX_TRIES calls that failed or couldn't be read, a
 // usage limit's not counted, is given up: it stays unrecorded, is never due again, and the worker's log says so. A
 // given-up Retro doesn't wait, so the item's next close, after a reopen, queues a new one.
@@ -38,7 +39,13 @@ export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.t
  */
 export type RetroRecord = { stage: string; record: string; detail?: string };
 
-export type RetroImprovement = { text: string; kind: "mistake" | "inefficiency"; stage: string; record: string };
+/**
+ * One item under "What can be improved". `about` says where the problem lies (PBI 452): the factory's own process, or
+ * the code of the PBI the Retro is on. It decides which repo the problem's retro PBI is filed in.
+ */
+export type RetroImprovement = {
+  text: string; kind: "mistake" | "inefficiency"; stage: string; record: string; about: "process" | "code";
+};
 
 /** A recorded Retro: its two sections. */
 export type Retro = { wentWell: { text: string }[]; canBeImproved: RetroImprovement[] };
@@ -327,10 +334,11 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "",
     `Look back over the run and write down "${WENT_WELL}" and "${CAN_BE_IMPROVED}".`,
     `Each item under "${CAN_BE_IMPROVED}" says whether it is a mistake or an inefficiency (its kind), which stage it was in, and the record that shows it, named exactly as above.`,
+    `Each also says what it is about: "process" when the problem lies in how the software factory works (its stages, prompts, policies or checks), or "code" when it lies in the item's own repo and code.`,
     "",
     "Reply with one JSON object and nothing else, in this shape:",
-    `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "..."}]}`,
-    `The kind is "mistake" or "inefficiency". Both keys are required, and a section with nothing in it holds an empty list.`,
+    `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "process"}]}`,
+    `The kind is "mistake" or "inefficiency", and the about is "process" or "code". Both keys are required, and a section with nothing in it holds an empty list.`,
   ].join("\n");
 }
 
@@ -364,10 +372,12 @@ export function parseRetro(text: string, records: RetroRecord[]): Retro | null {
   const canBeImproved: RetroImprovement[] = [];
   for (const e of better) {
     if (typeof e !== "object" || e === null) return null;
-    const { text: t, kind, stage, record } = e as Record<string, unknown>;
+    const { text: t, kind, stage, record, about: rawAbout } = e as Record<string, unknown>;
     if (!nonEmpty(t) || (kind !== "mistake" && kind !== "inefficiency") || !nonEmpty(stage) || !nonEmpty(record)) return null;
+    const about = typeof rawAbout === "string" ? rawAbout.trim() : rawAbout;
+    if (about !== "process" && about !== "code") return null;
     if (!known.has(record.trim())) return null;
-    canBeImproved.push({ text: t.trim(), kind, stage: stage.trim(), record: record.trim() });
+    canBeImproved.push({ text: t.trim(), kind, stage: stage.trim(), record: record.trim(), about });
   }
   return { wentWell, canBeImproved };
 }

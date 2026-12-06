@@ -13,7 +13,7 @@ import {
 
 const readable = JSON.stringify({
   "What went well": [{ text: "Specify covered every criterion" }],
-  "What can be improved": [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript" }],
+  "What can be improved": [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript", about: "code" }],
 });
 
 const given: RetroRecord[] = [{ stage: "Green", record: "Green attempt 1 transcript" }, { stage: "Green", record: "r" }];
@@ -22,7 +22,7 @@ describe("parseRetro", () => {
   test("reads both sections", () => {
     assert.deepEqual(parseRetro(readable, given), {
       wentWell: [{ text: "Specify covered every criterion" }],
-      canBeImproved: [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript" }],
+      canBeImproved: [{ text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript", about: "code" }],
     });
   });
 
@@ -40,20 +40,23 @@ describe("parseRetro", () => {
     for (const t of ["I am not sure", "[]", "{not json}", ""]) assert.equal(parseRetro(t, given), null, t);
   });
 
-  test("turns down an improvement without a known kind, a stage or a record", () => {
-    const improvement = { text: "t", kind: "mistake", stage: "Green", record: "r" };
-    for (const broken of [{ kind: undefined }, { kind: "bad luck" }, { stage: "" }, { record: " " }, { text: "" }]) {
+  test("turns down an improvement without a known kind, a stage, a record or whether it is about process or code", () => {
+    const improvement = { text: "t", kind: "mistake", stage: "Green", record: "r", about: "process" };
+    const brokens = [{ kind: undefined }, { kind: "bad luck" }, { stage: "" }, { record: " " }, { text: "" }, { about: undefined }, { about: "both" }];
+    for (const broken of brokens) {
       const reply = JSON.stringify({ "What went well": [], "What can be improved": [{ ...improvement, ...broken }] });
       assert.equal(parseRetro(reply, given), null, JSON.stringify(broken));
     }
     const ok = JSON.stringify({ "What went well": [], "What can be improved": [{ ...improvement, kind: "inefficiency" }] });
     assert.equal(parseRetro(ok, given)?.canBeImproved[0].kind, "inefficiency");
+    const code = JSON.stringify({ "What went well": [], "What can be improved": [{ ...improvement, about: " code " }] });
+    assert.equal(parseRetro(code, given)?.canBeImproved[0].about, "code");
   });
 });
 
 test("parseRetro turns down an improvement citing a record the call wasn't given", () => {
   const reply = (record: string) => JSON.stringify({
-    "What went well": [], "What can be improved": [{ text: "Review missed a bug", kind: "mistake", stage: "Review", record }],
+    "What went well": [], "What can be improved": [{ text: "Review missed a bug", kind: "mistake", stage: "Review", record, about: "process" }],
   });
   assert.equal(parseRetro(reply("Review round 7 findings"), given), null);
   assert.equal(parseRetro(reply("Green attempt 1 transcript"), []), null);
@@ -63,7 +66,7 @@ test("parseRetro turns down an improvement citing a record the call wasn't given
 describe("retroPrompt", () => {
   test("names the item, each record by stage and the reply asked for", () => {
     const p = retroPrompt("Checkout", [{ stage: "Green", record: "Green attempt 2 transcript", detail: "failed" }]);
-    for (const s of ['"Checkout"', "Stage: Green. Record: Green attempt 2 transcript. failed", "What went well", "What can be improved", "mistake", "inefficiency"]) {
+    for (const s of ['"Checkout"', "Stage: Green. Record: Green attempt 2 transcript. failed", "What went well", "What can be improved", "mistake", "inefficiency", '"about"', '"process"', '"code"']) {
       assert.ok(p.includes(s), s);
     }
   });
