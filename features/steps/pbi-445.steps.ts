@@ -4,7 +4,7 @@
 import { After, Before, Given, Then, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { startCellImage } from "../../src/worker/cell-image.ts";
-import { builtFrom, ctx, current, deps, endFactory, gains, sha } from "./pbi-210.steps.ts";
+import { builtFrom, ctx, current, deps, endFactory, gains, git, sha } from "./pbi-210.steps.ts";
 import { long } from "./pbi-8.steps.ts";
 
 // PBI 156's "When the worker starts" hands the start to `workerStart` when a scenario sets one. Here the worker's start
@@ -22,7 +22,14 @@ After({ tags: "@pbi-445", ...long }, async function () {
 });
 
 Given("`main` gains commit {string} that changes these files:", function (name: string, table: DataTable) {
-  gains(this, name, table.hashes().map((r) => r.file));
+  const files = table.hashes().map((r) => r.file);
+  assert.ok(files.length > 0, `commit ${name} has no files to change`);
+  gains(this, name, files);
+  const c = ctx(this);
+  const head = git(c.origin, "rev-parse", "main");
+  assert.equal(head, sha(c, name), `main isn't at ${name} after the push`);
+  const changed = git(c.origin, "diff", "--name-only", `${head}^`, head).split("\n").filter(Boolean).sort();
+  assert.deepEqual(changed, [...files].sort(), `commit ${name} doesn't change exactly the table's files`);
 });
 
 Then("the cell image {string} has been built from commit {string}", function (tag: string, name: string) {
