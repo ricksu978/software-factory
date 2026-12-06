@@ -30,7 +30,7 @@ import { factoryRepoAt, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
-import { agentCovering, fileDueRetros, type RetroFilingDeps } from "../control/retro-filing.ts";
+import { agentCovering, fileDueRetros, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
 import { githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import { factoryRepoName } from "./main-defaults.ts";
 
@@ -91,7 +91,7 @@ export type WorkerDeps = {
    * Where and how a recorded Retro's improvements are filed as retro PBIs or comments (PBI 452). With it, each Retro
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
-  retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults">;
+  retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
 };
 
 export type Worker = {
@@ -338,7 +338,8 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     loops.push(every(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
       await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId) });
       // PBI 452: each recorded Retro's improvements become retro PBIs, or comments on open ones that cover them.
-      if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, ...(defaults ? { defaults } : {}) });
+      // Each goes on the board that maps the repo it's filed in, so the factory picks it up there.
+      if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
     }, runs, log));
   }
   loops.push(every(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
@@ -407,8 +408,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   if (!factoryRepo) console.warn("The factory's own repo isn't known, so Retros aren't filed as retro PBIs. Set FACTORY_REPO to owner/name.");
   const retroFiling: WorkerDeps["retroFiling"] = factoryRepo && installationId !== null
     ? {
-      // Each retro PBI carries the opt-in label of the Retro's item's source; this is the poller's default, for a source
-      // that sets none.
+      // Each retro PBI carries the opt-in label of the board that maps the repo it's filed in; this is the poller's
+      // default, for a repo no board maps.
       factoryRepo, optInLabel: "factory", model: sop.models.coding, writer: (a) => runAgent(a),
       tracker: githubRetroTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
       covering: agentCovering(runAgent, sop.models.coding, pool),

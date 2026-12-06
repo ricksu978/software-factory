@@ -8471,8 +8471,10 @@ from spec §6 rows 1 to 7:
 - The worker runs `fileDueRetros` after each `runDueRetros` when given `retroFiling`.
   `main` gives it when the factory's repo is known, from `FACTORY_REPO` or the checkout's `origin` remote (`factoryRepoName`), and the App has an installation.
   Its tracker is `githubRetroTracker` (`src/adapters/github/retro-tracker.ts`), and its writer and `agentCovering` run on the coding model.
-- Each retro PBI carries the opt-in label of the backlog source of the item the Retro is on, `field_map.optInLabel` as the poller reads it.
-  `fileDueRetros` reads it with the due Retros, and `RetroFilingDeps.optInLabel`, which `main` sets to `"factory"`, stands in for a source that sets none.
+- Each retro PBI goes on the backlog board that maps the repo it is filed in, and carries that board's opt-in label, so the poller takes it in there.
+  `RetroFilingDeps.boardFor` finds the board: the worker gives `sourceBoards`, the first source by URL whose `repo_map` names the repo and that files splits.
+  It adds the issue with `SplitBoard.addRepoIssue` in the source's backlog status, after filing it, and again when a retry finds it by its marker, since an add that failed leaves the improvement unhandled.
+  `RetroFilingDeps.optInLabel`, which `main` sets to `"factory"`, stands in for a repo no board maps, and that issue goes on no board, with a warning in the log.
 - The sweep claims each due Retro by moving `filing_due_at` past the filing, as the Retro sweep does.
   `fileRetro` handles one item's Retros at once, and files nothing an earlier handling did.
 - `repoFor` sends a `process` improvement to the factory's repo and a `code` one to the item's.

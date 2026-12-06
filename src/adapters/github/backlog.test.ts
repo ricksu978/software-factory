@@ -146,6 +146,16 @@ describe("githubBacklog: the split board (PBI 144)", () => {
     assert.deepEqual(calls.at(-1), { route: "POST /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", params: { owner: "o", repo: "r", issue_number: 5, issue_id: 300 } });
   });
 
+  test("addRepoIssue puts an issue of a named repo on the board in the status, though the board never saw it (PBI 452)", async () => {
+    const { board, calls } = splitClient();
+    await board.addRepoIssue!("acme/factory", 41, "Backlog");
+    assert.deepEqual(calls.find((c) => c.route === "GET /repos/{owner}/{repo}/issues/{issue_number}")!.params, { owner: "acme", repo: "factory", issue_number: 41 });
+    const gql = calls.filter((x) => x.route === "graphql").map((x) => x.params);
+    assert.ok(gql.some((v) => v.query.includes("addProjectV2ItemById") && v.content === "N41" && v.project === "P1"));
+    assert.ok(gql.some((v) => v.query.includes("updateProjectV2ItemFieldValue") && v.item === "I5" && v.option === "O1"));
+    assert.ok(!gql.some((v) => v.query.includes("items(")), "no board read to find the issue");
+  });
+
   test("fileItem files an issue with the labels and its dedupe marker, and puts it on the board in the Eligible status (PBI 255)", async () => {
     const { client, calls } = splitClient();
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1,

@@ -8,7 +8,7 @@ import type { RetroImprovement } from "./retro.ts";
 import { RETRY_BASE_MS } from "./retro.ts";
 import {
   coveringPrompt, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody,
-  sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroFilingDeps, type RetroIssue, type RetroTracker,
+  sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
 const imp: RetroImprovement = { text: "Green broke a lint rule", kind: "inefficiency", stage: "Green", record: "Green attempt 1 transcript", about: "code" };
@@ -124,10 +124,11 @@ describe("filing a Retro", dbTest, () => {
     return t;
   }
 
-  function deps(tracker: Fake, covers: number[] = [], now = at): RetroFilingDeps & { writes: AgentArgs[] } {
+  function deps(tracker: Fake, covers: number[] = [], now = at, boards: Record<string, RetroBoard> = {}): RetroFilingDeps & { writes: AgentArgs[] } {
     const writes: AgentArgs[] = [];
     return {
       pool: db.pool, now: () => now, factoryRepo: "acme/factory", optInLabel: "factory", tracker, model: "m", writes,
+      boardFor: async (repo) => boards[repo] ?? null,
       covering: async (_i, candidates) => candidates.map((c) => c.number).filter((n) => covers.includes(n)),
       writer: async (a): Promise<AgentResult> => {
         writes.push(a);
@@ -152,12 +153,76 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(d.writes.length, 3);
   });
 
-  test("each retro PBI carries the opt-in label of the item's own backlog source, when it sets one", async () => {
-    await db.pool.query(`update backlog_source set field_map = '{"optInLabel": "ready-for-factory"}' where id = $1`, [sourceId]);
+  /** A board that maps a repo, recording each issue put on it, and refusing the first `refuse` adds. */
+  function boardOf(optInLabel: string, refuse = 0): RetroBoard & { added: string[] } {
+    const b = {
+      optInLabel, added: [] as string[],
+      async add(repo: string, number: number) {
+        if (refuse > 0 && refuse--) throw new Error("502");
+        b.added.push(`${repo}#${number}`);
+      },
+    };
+    return b;
+  }
+
+  test("each retro PBI goes on the board that maps the repo it's filed in, carrying that board's opt-in label", async () => {
     await recorded([imp, { ...imp, about: "process" }]);
     const t = fake();
+    const shop = boardOf("ready-for-factory");
+    const factory = boardOf("factory-work");
+    await fileDueRetros(deps(t, [], at, { "acme/shop": shop, "acme/factory": factory }));
+    assert.deepEqual(t.issues.map((i) => [i.repo, i.labels]), [["acme/shop", ["ready-for-factory", "retro"]], ["acme/factory", ["factory-work", "retro"]]]);
+    assert.deepEqual(shop.added, ["acme/shop#1000"]);
+    assert.deepEqual(factory.added, ["acme/factory#1001"]);
+  });
+
+  test("a retro PBI filed in a repo no board maps carries the default opt-in label, and is still recorded", async () => {
+    const id = await recorded([imp]);
+    const t = fake();
     await fileDueRetros(deps(t));
-    assert.deepEqual(t.issues.map((i) => i.labels), [["ready-for-factory", "retro"], ["ready-for-factory", "retro"]]);
+    assert.deepEqual(t.issues.map((i) => i.labels), [["factory", "retro"]]);
+    const { rows } = await db.pool.query<{ filed_at: Date | null }>("select filed_at from retro where item_id = $1", [id]);
+    assert.ok(rows[0].filed_at);
+  });
+
+  test("a retro PBI filed but refused by the board is put on it on the next try, and not filed again", async () => {
+    await recorded([imp]);
+    const t = fake();
+    const shop = boardOf("factory", 1);
+    await fileDueRetros(deps(t, [], at, { "acme/shop": shop }));
+    assert.equal(t.issues.length, 1);
+    assert.deepEqual(shop.added, []);
+    await fileDueRetros(deps(t, [], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }));
+    assert.equal(t.issues.length, 1);
+    assert.deepEqual(shop.added, ["acme/shop#1000"]);
+  });
+
+  test("a covered problem only gets a comment, and puts nothing on the board", async () => {
+    await recorded([imp]);
+    const t = fake();
+    t.issues.push({ ...issue(300), comments: [] });
+    const shop = boardOf("factory");
+    await fileDueRetros(deps(t, [300], at, { "acme/shop": shop }));
+    assert.deepEqual(shop.added, []);
+  });
+
+  test("the board for a repo is the first source by URL whose repo_map names it and that can take issues", async () => {
+    const added: string[] = [];
+    const board = (tag: string) => ({ addRepoIssue: async (r: string, n: number, st: string) => { added.push(`${tag} ${r}#${n} ${st}`); } });
+    const ids = (await db.pool.query<{ id: string }>(
+      `insert into backlog_source (adapter, url, repo_map) values
+         ('github', 'https://github.com/orgs/acme/projects/2', '{"acme/shop": "x"}'),
+         ('github', 'https://github.com/orgs/acme/projects/1', '{"acme/shop": "y", "acme/factory": "z"}')
+       returning id`,
+    )).rows.map((r) => r.id);
+    const file = (tag: string, optInLabel: string) => ({ board: board(tag) as never, optInLabel, backlogStatus: "Backlog", criteriaHeading: "AC" });
+    const boardFor = sourceBoards(db.pool, [{ id: ids[0], file: file("p2", "two") }, { id: ids[1], file: file("p1", "one") }]);
+    const shop = await boardFor("acme/shop");
+    assert.equal(shop?.optInLabel, "one");
+    await shop!.add("acme/shop", 5);
+    assert.deepEqual(added, ["p1 acme/shop#5 Backlog"]);
+    assert.equal(await boardFor("acme/other"), null);
+    assert.equal(await sourceBoards(db.pool, [{ id: ids[1] }])("acme/factory"), null, "a source that can't file has no board");
   });
 
   test("comments on an open covering retro PBI, and links a new one to a closed one", async () => {

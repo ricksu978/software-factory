@@ -1571,11 +1571,15 @@ stateDiagram-v2
 
     Otherwise it files one retro PBI,
 
-    carrying the <code>retro</code> label and the opt-in label of the backlog source the Retro's PBI came from,
+    carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
 
-    so it enters the factory the way that PBI did.
+    and puts it on that board in its backlog status, as it does a split's child issue,
 
-    A source whose field map sets no opt-in label gives the poller's default, <code>factory</code>.
+    so the poller takes it in there as it does any item.
+
+    A repo no board maps gets the issue with the poller's default opt-in label, <code>factory</code>, on no board,
+
+    and the log says so, since the factory won't pick it up.
 
     Another agent call on the coding model writes its title,
 

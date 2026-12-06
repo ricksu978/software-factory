@@ -133,6 +133,8 @@ function deps(world: object): RetroFilingDeps {
   const c = ctx(world);
   return {
     pool: need().pool, now: () => now(world), factoryRepo: c.factoryRepo, optInLabel: c.optInLabel,
+    // One board maps both repos and picks work up by the factory's opt-in label, as the factory's own board does.
+    boardFor: async () => ({ optInLabel: c.optInLabel, add: async () => {} }),
     tracker: tracker(world), writer: writer(world), model: "claude-opus-5-5",
     covering: async (imp: RetroImprovement, candidates: RetroIssue[]) =>
       candidates.filter((i) => c.covers.get(`${i.repo}#${i.number}`)?.has(imp.text)).map((i) => i.number),

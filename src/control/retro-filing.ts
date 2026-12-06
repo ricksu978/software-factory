@@ -1,9 +1,11 @@
 // PBI 452: a Retro files a retro PBI for each mistake or inefficiency, or comments on an open one. Once a PBI's Retro
 // (PBI 451) is recorded, each item under "What can be improved" becomes work. Each improvement says whether it is
 // about the factory's process or the PBI's own code: a process problem goes to the factory's repo, and a code problem
-// to the PBI's repo. There the factory files one PBI for the problem, carrying the factory's opt-in label and a `retro`
-// label, written against that repo's Definition of Ready (its `.factory/dor.md`, or the factory's default), with the
-// improvement's text, kind, stage and record, and a link back to the PBI it came from.
+// to the PBI's repo. There the factory files one PBI for the problem, carrying a `retro` label, written against that
+// repo's Definition of Ready (its `.factory/dor.md`, or the factory's default), with the improvement's text, kind, stage
+// and record, and a link back to the PBI it came from. The PBI goes on the backlog board that maps that repo, in its
+// backlog status, and carries that board's opt-in label, so the poller takes it in as it does a split (PBI 255). A repo
+// no board maps gets the issue with the factory's default opt-in label and on no board, and the log says so.
 // When an open `retro` issue in that repo already covers the problem, the factory comments on it with the new
 // occurrence and the link back instead, and files nothing. When only a closed `retro` issue covers it, the new PBI
 // links to the closed one, which stays closed. A repo without a `retro` label gets one the first time the factory
@@ -19,6 +21,7 @@ import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { issueUrl } from "../core/links.ts";
+import type { FileSplitDeps } from "../gate/file-split.ts";
 import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.ts";
 import { currentEffort } from "../store/effort.ts";
 import { retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
@@ -53,17 +56,39 @@ export interface RetroTracker {
   readFile(repo: string, path: string): Promise<string | null>;
 }
 
+/** A backlog board a retro PBI goes on, so the factory picks it up there. */
+export type RetroBoard = {
+  /** The label the board's poller picks work up by, as its field map's optInLabel. */
+  optInLabel: string;
+  /** Puts issue `number` of `repo` on the board in its backlog status. Putting one that's already there changes nothing. */
+  add(repo: string, number: number): Promise<void>;
+};
+
+/** The board of each source whose repo_map names `repo`, the first by URL, as the poller reads it, or null when none. */
+export function sourceBoards(pool: pg.Pool, sources: { id: string; file?: FileSplitDeps }[]): RetroFilingDeps["boardFor"] {
+  return async (repo) => {
+    const ids = (await pool.query<{ id: string }>("select id from backlog_source where repo_map ? $1 order by url", [repo])).rows.map((r) => r.id);
+    for (const id of ids) {
+      const file = sources.find((s) => s.id === id)?.file;
+      const addRepoIssue = file?.board.addRepoIssue;
+      if (file && addRepoIssue) {
+        return { optInLabel: file.optInLabel, add: (r, n) => addRepoIssue.call(file.board, r, n, file.backlogStatus) };
+      }
+    }
+    return null;
+  };
+}
+
 export type RetroFilingDeps = {
   pool: pg.Pool;
   now: () => Date;
   /** The factory's own repo, where a process problem is filed, as "owner/name". */
   factoryRepo: string;
-  /**
-   * The opt-in label each retro PBI carries beside RETRO_LABEL when the backlog source of the item the Retro is on sets
-   * none. A source that sets one (its field map's optInLabel, as the poller reads it) gives its own.
-   */
+  /** The opt-in label a retro PBI carries beside RETRO_LABEL when no board maps the repo it is filed in. */
   optInLabel: string;
   tracker: RetroTracker;
+  /** The backlog board that maps `repo`, where a retro PBI filed there goes, or null when none does. */
+  boardFor: (repo: string) => Promise<RetroBoard | null>;
   /** The agent that writes a retro PBI against the Definition of Ready of `repo`, the repo it is filed in. */
   writer: (a: AgentArgs, repo: string) => Promise<AgentResult>;
   /** The model the writer runs on. */
@@ -215,13 +240,10 @@ function jsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-type Due = {
-  id: string; item_id: string; body: Retro; filing_tries: number; title: string; repo: string | null; external_id: string; opt_in_label: string | null;
-};
+type Due = { id: string; item_id: string; body: Retro; filing_tries: number; title: string; repo: string | null; external_id: string };
 
-// The opt-in label is the one the item's own backlog source picks work up by, so a retro PBI enters the factory there.
-const DUE_SELECT = `select r.id, r.item_id, r.body, r.filing_tries, i.title, i.repo, i.external_id, s.field_map->>'optInLabel' as opt_in_label
-  from retro r join item i on i.id = r.item_id left join backlog_source s on s.id = i.source_id where r.recorded_at is not null and r.filed_at is null`;
+const DUE_SELECT = `select r.id, r.item_id, r.body, r.filing_tries, i.title, i.repo, i.external_id
+  from retro r join item i on i.id = r.item_id where r.recorded_at is not null and r.filed_at is null`;
 
 /** Files or comments for every recorded Retro whose filing isn't finished and is due at `now()`. */
 export async function fileDueRetros(d: RetroFilingDeps): Promise<void> {
@@ -269,7 +291,7 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
   for (const [i, imp] of improvements.entries()) {
     if (handled.has(i)) continue;
     try {
-      const done = await fileImprovement(d, r.id, i, imp, source, r.opt_in_label || d.optInLabel);
+      const done = await fileImprovement(d, r.id, i, imp, source);
       if (!done) continue;
       await d.pool.query(
         `insert into retro_filing (retro_id, improvement, repo, action, issue_number, done_at) values ($1, $2, $3, $4, $5, $6)
@@ -294,17 +316,22 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
 type Done = { repo: string; action: "filed" | "commented"; number: number };
 
 /** Files or comments for one improvement. Null when it has nowhere to go: a code problem of an item with no repo. */
-async function fileImprovement(d: RetroFilingDeps, retroId: string, index: number, imp: RetroImprovement, source: RetroSource, optInLabel: string): Promise<Done | null> {
+async function fileImprovement(d: RetroFilingDeps, retroId: string, index: number, imp: RetroImprovement, source: RetroSource): Promise<Done | null> {
   const repo = repoFor(imp.about, d.factoryRepo, source.repo);
   if (!repo) {
     console.warn(`The Retro on ${JSON.stringify(source.title)} found a code problem, but the item has no repo to file it in: ${imp.text}`);
     return null;
   }
   const marker = filingMarker(retroId, index);
+  const board = await d.boardFor(repo);
   const candidates = (await d.tracker.issuesWithLabel(repo, RETRO_LABEL)).filter((i) => i.labels.includes(RETRO_LABEL));
   // Filed before but not recorded, as when the worker stopped between the two: the marker says so, and it is not filed twice.
   const mine = candidates.find((i) => i.body.includes(marker));
-  if (mine) return { repo, action: "filed", number: mine.number };
+  if (mine) {
+    // It may have been filed but not put on the board yet, and a second add leaves it as it is.
+    await board?.add(repo, mine.number);
+    return { repo, action: "filed", number: mine.number };
+  }
   // Each improvement of one Retro gets its own retro PBI, so one this Retro filed for another improvement doesn't count.
   const others = candidates.filter((i) => !i.body.includes(`<!-- factory-retro ${retroId}#`));
   const covering = new Set(others.length ? await d.covering(imp, others) : []);
@@ -326,7 +353,10 @@ async function fileImprovement(d: RetroFilingDeps, retroId: string, index: numbe
   if (!written) throw new Error(result.ok ? "the writer's reply isn't a PBI" : `the writer failed: ${result.text}`);
   if (!(await d.tracker.label(repo, RETRO_LABEL))) await d.tracker.createLabel(repo, { ...RETRO_LABEL_DEF });
   const number = await d.tracker.fileIssue(repo, {
-    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker }), labels: [...new Set([optInLabel, RETRO_LABEL])],
+    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker }), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
   });
+  if (!board) console.warn(`No backlog board maps ${repo}, so retro PBI ${repo}#${number} is on no board and the factory won't pick it up.`);
+  // An add that fails leaves the improvement unhandled: the next try finds the issue by its marker and adds it then.
+  await board?.add(repo, number);
   return { repo, action: "filed", number };
 }
