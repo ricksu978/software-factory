@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -217,6 +217,16 @@ describe("sh's time limit (PBI 399)", () => {
     const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 300);
     assert.equal(r.stopped, true);
     assert.ok(Date.now() - t < 10_000, "sh waited for the command's children");
+  });
+
+  test("a command whose signal aborts is stopped, its children too, and isn't counted stopped at its limit (PBI 437)", async () => {
+    const t = Date.now();
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 200);
+    const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 60_000, ac.signal);
+    assert.equal(r.stopped, false);
+    assert.notEqual(r.code, 0);
+    assert.ok(Date.now() - t < 10_000, "sh kept running after its signal aborted");
   });
 });
 
@@ -2732,4 +2742,181 @@ test("ciLogs keeps the whole finding under CI_LOGS_CHARS however many checks fai
   assert.ok(finding.includes(`https://ci/${LOGGED_CHECKS + NAMED_CHECKS - 1}/`), "the named checks have their URL");
   assert.ok(!finding.includes(`https://ci/${LOGGED_CHECKS + NAMED_CHECKS}/`));
   assert.ok(finding.includes(`CI failed ${100 - LOGGED_CHECKS - NAMED_CHECKS} more checks`));
+});
+
+describe("a test run a stage's agent starts in the background (PBI 437)", () => {
+  test("a run that sent its output to a file and appended its own exit line is pointed at that file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "r437-"));
+    const cmd = `sh -c 'printf "..F.."; exit 1' > bdd-430.log 2>&1; echo "exit $?" >> bdd-430.log`;
+    const text = backgroundRunResult(cmd, await sh(cmd, dir, 60_000), 15);
+    assert.match(text, /exited 0\. That is the whole command's exit status, which can be its last step's/);
+    assert.match(text, /output went wherever the command sent it.*read that file/s);
+    assert.doesNotMatch(text, /say no more/);
+  });
+
+  /** A shell that runs every command at once, answering a background run with `run`, and records each run's limit. */
+  const shellFor = (run: { code: number; all: string; stopped?: boolean }, limits: number[]) =>
+    async (command: string, cwd: string, limitMs: number) => {
+      if (command === "npm test") limits.push(limitMs);
+      return command === "npm test" ? { ...run, out: run.all.slice(-2000) } : sh(command, cwd, limitMs);
+    };
+
+  /** Green's brief starts `npm test` and then waits on its log until the cell aborts the call. */
+  const waitOnLog: Script = async (a, stage) => {
+    if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+    a.backgroundRun("npm test");
+    await new Promise((res) => (a.signal.aborted ? res(null) : a.signal.addEventListener("abort", res, { once: true })));
+    // An aborted call has no result message, so its session is the one its first message named (PBI 437).
+    return { ok: false, text: "", sessionId: "s-green" };
+  };
+
+  test("a call that waits on its run's log is aborted once the run has ended, and the stage's next call has the run's exit status and last lines", async () => {
+    const limits: number[] = [];
+    const slept: number[] = [];
+    const out = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join("\n") + "\n......F";
+    const h = harness({ nextStage: "green", signedOff: true, script: waitOnLog,
+      deps: { shell: shellFor({ code: 1, all: out }, limits), sleep: async (ms) => void slept.push(ms) } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const at = green.findIndex((a) => a.prompt.includes("# Green"));
+    const next = green[at + 1];
+    assert.ok(next, "no call came after the wait");
+    assert.equal(next.resume, "s-green", "the call after the wait resumes no session");
+    assert.match(next.prompt, /`npm test`/);
+    assert.match(next.prompt, /exited 1/);
+    assert.match(next.prompt, /\.\.\.\.\.\.F/);
+    assert.match(next.prompt, /line 100/);
+    assert.doesNotMatch(next.prompt, /^line 1$/m);
+    assert.doesNotMatch(next.prompt, /# Green/, "a call that resumes its session isn't handed its brief again");
+    assert.deepEqual(limits, [15 * 60_000]);
+    assert.deepEqual(slept.filter((ms) => ms === 4 * 60_000 || ms === 60_000), [4 * 60_000, 60_000],
+      "the cell didn't interrupt the call at 4 minutes after the run ended and abort it at 5");
+  });
+
+  test("a call that waits on its run's log is interrupted first, and the stage counts what it spent (PBI 437)", async () => {
+    let aborted = false;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      await new Promise((res) => (a.interrupt?.aborted ? res(null) : a.interrupt?.addEventListener("abort", res, { once: true })));
+      aborted = a.signal.aborted;
+      // An interrupted call still ends with its result, which carries its spend.
+      return { ok: false, text: "", sessionId: "s-green", costUsd: 7, tokensIn: 700, tokensOut: 70 };
+    }, deps: { shell: shellFor({ code: 1, all: "......F" }, []) } });
+    await h.run();
+    assert.equal(aborted, false, "the call was aborted, not interrupted");
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started");
+    assert.ok(green.some((c) => (c.body.costUsd as number) >= 7 && (c.body.tokensIn as number) >= 700), "the stage's meter lost the interrupted call's spend");
+  });
+
+  test("a run the cell stopped at its limit hands the stage the gate's message, with no exit status", async () => {
+    const h = harness({ nextStage: "green", signedOff: true, script: waitOnLog,
+      deps: { shell: shellFor({ code: 1, all: "Totals add up\n.....", stopped: true }, []) } });
+    h.deps.config.commandTimeoutMinutes = 40;
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.ok(next.prompt.includes(stoppedFinding("the test run you started in the background", "npm test", 40, "Totals add up\n.....")));
+    assert.doesNotMatch(next.prompt, /exited/);
+  });
+
+  test("a call that ends by itself before its run ends gets the run's result once the run ends", async () => {
+    const script: Script = (a, stage) => {
+      if (stage === "green" && a.mode === "cell" && !a.agent && a.prompt.includes("# Green")) a.backgroundRun?.("npm test");
+    };
+    const h = harness({ nextStage: "green", signedOff: true, script, deps: { shell: shellFor({ code: 0, all: "ok\n" }, []) } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("a call that ends abnormally stops its background runs and waits for them before the cell goes on", async () => {
+    const seen: { aborted: boolean; settled: boolean }[] = [];
+    const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
+      if (command !== "npm test") return sh(command, cwd, limitMs);
+      const run = { aborted: false, settled: false };
+      seen.push(run);
+      await new Promise((res) => signal?.addEventListener("abort", res, { once: true }));
+      run.aborted = true;
+      run.settled = true;
+      return { code: 143, out: "", all: "" };
+    };
+    const h = harness({ nextStage: "green", signedOff: true, script: (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      return { ok: false, text: "", limit: { resetsAt: 1 } };
+    }, deps: { shell } });
+    await h.run();
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0], { aborted: true, settled: true });
+  });
+
+  test("a stop that comes while the cell waits on a finished call's background run stops the run, and the stage makes no further call", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    let armed = false;
+    let over = false;
+    const seen: boolean[] = [];
+    const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
+      if (command !== "npm test") return sh(command, cwd, limitMs);
+      // The stop comes once the call is over, while the cell waits on the run.
+      await new Promise((res) => setTimeout(res, 100));
+      assert.ok(over, "the call wasn't over before the stop");
+      armed = true;
+      mock.timers.tick(60_000);
+      // A run the stop doesn't reach ends by itself 3 seconds on, standing in for one that runs to its limit.
+      await new Promise((res) => {
+        const by = setTimeout(res, 3_000);
+        signal?.addEventListener("abort", () => { clearTimeout(by); res(null); }, { once: true });
+      });
+      seen.push(signal?.aborted ?? false);
+      return { code: 143, out: "", all: "" };
+    };
+    const h = harness({ nextStage: "green", signedOff: true, lease: async () => ({ stop: armed }), script: (a, stage) => {
+      if (stage !== "green" || a.mode !== "cell" || a.agent || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      setImmediate(() => { over = true; });
+    }, deps: { shell } });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(seen, [true]);
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    assert.equal(green.length, 1, "the stage made a call after the stop");
+  });
+
+  test("a background run starts in the agent's directory within the checkout, and in the checkout's root otherwise", async () => {
+    const cwds: string[] = [];
+    let root = "";
+    const shell = async (command: string, cwd: string, limitMs: number) => {
+      if (command !== "npm test") return sh(command, cwd, limitMs);
+      cwds.push(cwd);
+      return { code: 0, out: "ok\n", all: "ok\n" };
+    };
+    let started = false;
+    const h = harness({ nextStage: "green", signedOff: true, script: (a, stage) => {
+      if (started || stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      started = true;
+      root = a.cwd;
+      a.backgroundRun("npm test", join(a.cwd, "web"));
+      a.backgroundRun("npm test", "/somewhere/else");
+      a.backgroundRun("npm test");
+    }, deps: { shell } });
+    await h.run();
+    assert.deepEqual(cwds, [join(root, "web"), root, root]);
+  });
+
+  test("a call with no session to resume is handed its brief again with the run's result", async () => {
+    let started = false;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (started || stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.startsWith("# Green") || !a.backgroundRun) return;
+      started = true;
+      a.backgroundRun("npm test");
+      await new Promise((res) => (a.signal.aborted ? res(null) : a.signal.addEventListener("abort", res, { once: true })));
+      return { ok: false, text: "" };
+    }, deps: { shell: shellFor({ code: 0, all: "ok\n" }, []) } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.startsWith("# Green")) + 1]!;
+    assert.equal(next.resume, undefined);
+    assert.match(next.prompt, /^# Green[\s\S]*`npm test`.*exited 0/);
+  });
 });

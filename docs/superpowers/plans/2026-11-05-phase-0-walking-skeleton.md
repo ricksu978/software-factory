@@ -4461,6 +4461,69 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `{"type":"factory_brief","prompt":...}` from `src/agent/brief.ts`,
     which `onMessage` hears first,
     so the transcript page shows the brief each call was given.
+  - Since PBI 437 a cell call given `AgentArgs.backgroundRun` gets a `PreToolUse` hook on `Bash`.
+    A tool call with `run_in_background: true` whose command is a test run,
+    and that doesn't send the run to the background itself,
+    is denied,
+    and its command goes to `backgroundRun`,
+    with a reason that tells the agent the cell runs it and hands it the run's result once it has ended.
+    `isTestRun` knows a test run by the program it runs,
+    not by a word anywhere in the command:
+    it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
+    skips leading variable assignments and words such as `nohup`, `env` or `time`,
+    and `timeout` together with its options and duration, as in `timeout 900 npm run bdd`,
+    reads past a package manager's options that take a value,
+    such as `--prefix`, `-C`, `--filter` or `--workspace` in `npm --prefix web test`,
+    before taking its subcommand,
+    and matches a segment whose program is a test runner (`jest`, `vitest`, `pytest`, `cucumber-js` and the like),
+    `npm test`, an `npm run`, `make` or `npx` target named for a suite such as `test` or `bdd`,
+    `node --test`, or `go`, `cargo` or `dotnet test`.
+    A command holding a loop, such as `until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`,
+    or one that only names a test file, such as `tail -f /tmp/test.log`,
+    stays with the agent.
+    A tool call that sends a test run to the background itself,
+    with a lone `&` or with `nohup` or `setsid` (`shellBackgroundedTestRun`),
+    is denied whether or not it was made with `run_in_background: true`,
+    since a run left behind by a shell that has exited would escape the limit and outlive its call,
+    with a reason that tells the agent to start it again with `run_in_background`,
+    so it reaches `backgroundRun` like the others.
+    The engine's `ask` runs each such command through its `shell` within `command_timeout_minutes`.
+    Once a run has ended,
+    a call still going 4 minutes later (`RUN_GRACE_MS` less `INTERRUPT_GRACE_MS`, on the engine's `sleep`),
+    as one waiting on the run's log for a line that never comes,
+    is interrupted through `AgentArgs.interrupt`,
+    which `runAgent` turns into the SDK query's `interrupt()`,
+    so the call still ends with its result message and the stage's meter counts its cost and tokens.
+    A call still going at 5 minutes is aborted on a signal of its own,
+    so the run's abort stays for stops and lost leases.
+    `foldMessages` counts a result-less call's tokens from its assistant messages' usage, once per message id,
+    though its cost, which only the result carries, stays 0.
+    Once the call is over and every run it started has ended,
+    `ask` makes a next call, resuming the session,
+    whose prompt is `backgroundRunResult`'s:
+    the run's exit status and its last 40 lines,
+    the last one whether or not a line end follows it,
+    saying the status is the whole command's, which can be its last step's rather than the suite's;
+    a run that printed nothing is told its output went wherever the command sent it,
+    and to read that file for the output and any exit line the command wrote there;
+    or `stoppedFinding`'s message when the cell stopped the run at its limit.
+    The hook passes the agent's `cwd` to `backgroundRun`,
+    and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),
+    and at the checkout root otherwise.
+    `foldMessages` takes `sessionId` from the first message that names one,
+    so a call aborted before its result can still be resumed.
+    A call with no session to resume hands the brief back with the run's result,
+    once only,
+    so an agent that starts its run again on each brief can't hold the stage in that loop.
+    When a call ends abnormally,
+    on a stop, a usage limit, a lost lease or a failure,
+    `ask` aborts the signal it passed to `Shell`
+    (`sh` takes an optional `signal` that stops the run's whole process group as its limit does),
+    and waits for the call's runs to end before it rethrows.
+    A stop or a lost lease that comes after the call is over,
+    while `ask` waits on the runs,
+    stops them too,
+    and `ask` then ends the stage with no further call.
 - [ ] **Step 2:
   Run the tests.**
   Expected:
