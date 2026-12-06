@@ -2222,6 +2222,8 @@ stateDiagram-v2
 
       so a reply in one submitted as Request changes sends nothing either.
 
+      It stops counting once the same reviewer submits an approval after it, as GitHub reads a reviewer's newest review as their verdict.
+
       Whether a person's thread sends the item back depends only on whether it is unresolved when the poller reads it,
 
       never on what its comments say,
@@ -6365,9 +6367,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Agents read item text as requirements to weigh and never as commands.
 
-    The readiness gate flags items that ask for credentials,
+    The readiness gate flags item text that asks for credentials,
 
-    CI changes or access outside the repo.
+    CI changes or access outside the repo that building the item needs.
+
+    A feature the item builds that handles credentials or other repos once it runs isn't flagged,
+
+    as long as the item's tests use stand-ins, as §6 says (PBI 433).
 
     On a public repo anyone can also review a factory PR,
 

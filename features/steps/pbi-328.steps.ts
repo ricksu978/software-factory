@@ -18,6 +18,7 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import {
   briefEntries, ctx as pr128, done, newPass, reviewerCall, that, threadFor, type AgentRecord, type Ctx as PrCtx,
 } from "./pbi-128.steps.ts";
+import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const KEY = "acme/app#57";
 const BOT = "factory[bot]";
@@ -91,7 +92,14 @@ const ORDINALS: Record<string, number> = { first: 1, second: 2 };
 
 // ---- Givens ----
 
-Given("{string} is not an allowlisted user", function (login: string) {
+Given("{string} is not an allowlisted user", long, async function (login: string) {
+  // With no cell, the allowlist is the database's users (PBI 490).
+  if (!(this as { pbi328Cell?: unknown }).pbi328Cell) {
+    if (!(await testDb())) return;
+    const r = await need().pool.query(`select 1 from "user" where lower(github_login) = lower($1)`, [login]);
+    assert.equal(r.rowCount, 0, `"${login}" is on the allowlist`);
+    return;
+  }
   assert.ok(!allowlist(this).some((x) => x.toLowerCase() === login.toLowerCase()), `"${login}" is on the allowlist`);
 });
 

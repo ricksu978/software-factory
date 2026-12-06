@@ -11,6 +11,9 @@ Given("the allowlisted user's login is stored as {string}", long, async function
   // PBI 328's cell scenarios keep the allowlist on the cell's fake control plane, with no database.
   const cellOnly = (this as { pbi328Cell?: { allow(login: string): void } }).pbi328Cell;
   if (cellOnly) return cellOnly.allow(login);
+  // A login already on the allowlist in another case is the same user, stored now as `login` (PBI 490).
+  const stored = await need().pool.query(`update "user" set github_login = $1 where lower(github_login) = lower($1)`, [login]);
+  if (stored.rowCount) return;
   await need().pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/dev', $1, $1, 'owner')`, [login]);
 });
 

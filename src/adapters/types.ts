@@ -116,6 +116,20 @@ export function newestCause<T extends { kind: string; submittedAt: string }>(cau
   return best;
 }
 
+/**
+ * The change requests in `requests` that their reviewer hasn't approved over (PBI 490). A reviewer's newest word is
+ * what counts: one submitted after that reviewer's newest approval in `approvals` still stands, and one before it asks
+ * for nothing. An approval speaks only for its own reviewer, so it never clears another's request.
+ */
+export function notApprovedOver<T extends { author: string; submittedAt: string }>(requests: T[], approvals: { author: string; submittedAt: string }[]): T[] {
+  const approved = new Map<string, number>();
+  for (const a of approvals) {
+    const key = loginKey(a.author);
+    approved.set(key, Math.max(approved.get(key) ?? -Infinity, Date.parse(a.submittedAt)));
+  }
+  return requests.filter((r) => Date.parse(r.submittedAt) > (approved.get(loginKey(r.author)) ?? -Infinity));
+}
+
 export type Review = { id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string };
 
 /**

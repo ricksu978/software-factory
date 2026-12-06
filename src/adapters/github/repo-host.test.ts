@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
-import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, standingSummaries, type Review } from "../types.ts";
+import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
 
@@ -90,7 +90,7 @@ describe("githubRepoHost", () => {
   test("prState takes the newest changes-requested review from a trusted login and ignores a stranger's newer one", async () => {
     const reviews = [
       { id: 1, state: "CHANGES_REQUESTED", body: "Split it", submitted_at: "2026-11-06T01:00:00Z", user: { login: "Owner" } },
-      { id: 2, state: "APPROVED", body: "", submitted_at: "2026-11-06T03:00:00Z", user: { login: "owner" } },
+      { id: 2, state: "APPROVED", body: "", submitted_at: "2026-11-06T00:30:00Z", user: { login: "owner" } },
       { id: 3, state: "CHANGES_REQUESTED", body: "Split it", submitted_at: "2026-11-06T04:00:00Z", user: { login: "stranger" } },
     ];
     const { host } = stubGitHub({
@@ -103,6 +103,21 @@ describe("githubRepoHost", () => {
       lastChangesRequested: { kind: "review", author: "Owner", body: "Split it", submittedAt: "2026-11-06T01:00:00Z" },
     });
     assert.equal((await host.prState("o/r", 3, [])).lastChangesRequestedAt, null);
+  });
+
+  test("prState sets aside a change request its reviewer approved over, but not another reviewer's (PBI 490)", async () => {
+    const reviews = [
+      { id: 1, state: "CHANGES_REQUESTED", body: "Add a test", submitted_at: "2026-11-06T01:00:00Z", user: { login: "lead" } },
+      { id: 2, state: "CHANGES_REQUESTED", body: "Split it", submitted_at: "2026-11-06T02:00:00Z", user: { login: "Owner" } },
+      { id: 3, state: "APPROVED", body: "Thanks", submitted_at: "2026-11-06T03:00:00Z", user: { login: "owner" } },
+    ];
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ merged: false, merge_commit_sha: "tmp", state: "open", mergeable: true, head: { sha: "h1" } }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => reviews,
+    }, () => ({ repository: { pullRequest: { reviewThreads: { nodes: [] }, reviews: { nodes: [] } } } }));
+    assert.equal((await host.prState("o/r", 3, ["owner"])).lastChangesRequested, null);
+    assert.deepEqual((await host.prState("o/r", 3, ["owner", "lead"])).lastChangesRequested,
+      { kind: "review", author: "lead", body: "Add a test", submittedAt: "2026-11-06T01:00:00Z" });
   });
 
   test("prState counts a trusted comment in an unresolved thread, so a review that only comments still requests changes", async () => {
@@ -220,6 +235,19 @@ describe("githubRepoHost", () => {
     assert.deepEqual(ids([r("1", "dev", "changes_requested", "  ")]), [], "an empty summary adds nothing");
     assert.deepEqual(ids([r("1", "Dev", "changes_requested"), r("2", "dev", "approved")]), [], "logins compare without case");
     assert.deepEqual(ids([r("1", "dev", "changes_requested"), r("2", "lead", "changes_requested")]), ["1", "2"]);
+  });
+
+  test("a change request stands only when its reviewer hasn't approved since (PBI 490)", () => {
+    const at = (m: number) => `2026-12-04T09:${String(m).padStart(2, "0")}:00Z`;
+    const cr = (author: string, m: number) => ({ author, submittedAt: at(m) });
+    const ok = (author: string, m: number) => ({ author, submittedAt: at(m) });
+    assert.deepEqual(notApprovedOver([cr("octo", 0)], [ok("octo", 10)]), []);
+    assert.deepEqual(notApprovedOver([cr("octo", 10)], [ok("octo", 0)]), [cr("octo", 10)]);
+    assert.deepEqual(notApprovedOver([cr("octo", 0), cr("octo", 10)], [ok("octo", 5)]), [cr("octo", 10)]);
+    assert.deepEqual(notApprovedOver([cr("octo", 0), cr("octo", 5)], [ok("octo", 10)]), [], "every request before the approval");
+    assert.deepEqual(notApprovedOver([cr("rick", 0), cr("octo", 5)], [ok("octo", 10)]), [cr("rick", 0)], "one reviewer's approval clears only their own");
+    assert.deepEqual(notApprovedOver([cr("RickSu", 0)], [ok("ricksu", 10)]), [], "logins compare without case");
+    assert.deepEqual(notApprovedOver([cr("octo", 10)], [ok("octo", 0), ok("octo", 5)]), [cr("octo", 10)]);
   });
 
   test("fakeRepoHost passes the same resolved-thread case", async () => {
