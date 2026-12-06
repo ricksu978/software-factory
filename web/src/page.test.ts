@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import type { ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
+import { issueUrl } from "../../src/core/links.ts";
 import { NO_ACCESS_TEXT, type Shell, type ShellPage } from "./shell.ts";
 
 let vite: ViteDevServer;
@@ -204,16 +205,20 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
   assert.match(pending, /<h2[^>]*>Retro<\/h2><p[^>]*>The Retro is pending/);
   assert.doesNotMatch(pending, /What went well|What can be improved/);
   assert.match(render({ retro: { state: "given up", tries: 8 } }), /given up after 8 calls/);
+  // The addresses are built, not written out, since the SPA's sources name no address with a host (PBI 278).
+  const shop7 = issueUrl("acme/shop", "7")!;
+  const factory300 = issueUrl("acme/factory", "300")!;
+  const esc = (u: string) => u.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   const imp = { text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript", about: "code" };
   const recorded = render({ retro: { state: "recorded", wentWell: [{ text: "Specify was quick" }], canBeImproved: [
-    { ...imp, pbi: { repo: "acme/shop", number: 7, action: "filed", url: "https://github.com/acme/shop/issues/7" } },
-    { ...imp, text: "Review re-read", kind: "inefficiency", pbi: { repo: "acme/factory", number: 300, action: "commented", url: "https://github.com/acme/factory/issues/300" } },
+    { ...imp, pbi: { repo: "acme/shop", number: 7, action: "filed", url: shop7 } },
+    { ...imp, text: "Review re-read", kind: "inefficiency", pbi: { repo: "acme/factory", number: 300, action: "commented", url: factory300 } },
     { ...imp, text: "Not yet", pbi: null },
   ] } });
   assert.doesNotMatch(recorded, /pending/);
   assert.match(recorded, /<h3[^>]*>What went well<\/h3><ul[^>]*><li>Specify was quick<\/li><\/ul>/);
-  assert.match(recorded, /<li>Green broke a lint rule <span[^>]*>mistake, at Green, in Green attempt 1 transcript<\/span>. Filed as <a[^>]*href="https:\/\/github.com\/acme\/shop\/issues\/7">acme\/shop#7<\/a><\/li>/);
-  assert.match(recorded, /<li>Review re-read [^]*?Commented on <a[^>]*href="https:\/\/github.com\/acme\/factory\/issues\/300">acme\/factory#300<\/a><\/li>/);
+  assert.match(recorded, new RegExp(`<li>Green broke a lint rule <span[^>]*>mistake, at Green, in Green attempt 1 transcript</span>. Filed as <a[^>]*href="${esc(shop7)}">acme/shop#7</a></li>`));
+  assert.match(recorded, new RegExp(`<li>Review re-read [^]*?Commented on <a[^>]*href="${esc(factory300)}">acme/factory#300</a></li>`));
   assert.match(recorded, /<li>Not yet [^<]*<span[^>]*>[^<]*<\/span>. Not filed yet.<\/li>/);
   assert.match(render({ retro: { state: "recorded", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
 });
