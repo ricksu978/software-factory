@@ -15,7 +15,7 @@ import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-chang
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
   runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type ReadinessCheck,
-  type RuleChanges as RuleChangesData, type RunDetailProps, type Stage,
+  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type Stage,
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
 import { buttonsFor } from "../forms.ts";
@@ -230,6 +230,43 @@ function Files({ files }: { files: { path: string; text: string }[] }) {
   ));
 }
 
+/**
+ * PBI 453: the item's Retro. Pending until it has run; once it has, what went well and what can be improved, each
+ * improvement with its kind, stage and record and a link to the PBI the Retro filed for it or commented on.
+ */
+function RetroSection({ r }: { r: RetroData }) {
+  const h3 = "mt-3 font-semibold";
+  return (
+    <>
+      <H2>Retro</H2>
+      {r.state === "pending" && <Empty>The Retro is pending: it runs after the PBI closes, and is tried again later when a call fails.</Empty>}
+      {r.state === "given up" && <Empty>The Retro was given up after {r.tries} calls that failed or couldn't be read.</Empty>}
+      {r.state === "none" && <Empty>This item has no Retro: a split parent's children each get their own, and an item closed before Retros ran gets none.</Empty>}
+      {r.state === "recorded" && (
+        <>
+          <h3 className={h3}>What went well</h3>
+          {r.wentWell.length
+            ? <ul className="ml-6 list-disc">{r.wentWell.map((w, i) => <li key={i}>{w.text}</li>)}</ul>
+            : <Empty>Nothing written down.</Empty>}
+          <h3 className={h3}>What can be improved</h3>
+          {r.canBeImproved.length ? (
+            <ul className="ml-6 list-disc">
+              {r.canBeImproved.map((imp, i) => (
+                <li key={i}>
+                  {imp.text} <span className="text-muted-foreground">{imp.kind}, at {imp.stage}, in {imp.record}</span>.{" "}
+                  {imp.pbi
+                    ? <>{imp.pbi.action === "filed" ? "Filed as" : "Commented on"} <A href={imp.pbi.url}>{imp.pbi.repo}#{imp.pbi.number}</A></>
+                    : "Not filed yet."}
+                </li>
+              ))}
+            </ul>
+          ) : <Empty>Nothing to improve.</Empty>}
+        </>
+      )}
+    </>
+  );
+}
+
 /** The Stages table: each attempt, how long it took, what it used and cost, its transcript and its notes. */
 function Stages({ d, zone, now }: { d: ItemData; zone: string; now: Date }) {
   // An attempt with no end is running only while the item is In progress on an open run, and only if it's the run's
@@ -384,6 +421,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
         </>
       )}
       {d.durations && <TimeSection t={d.durations} />}
+      {d.retro && <RetroSection r={d.retro} />}
       <H2>Policy results</H2>
       {d.policies.length ? (
         <Table>

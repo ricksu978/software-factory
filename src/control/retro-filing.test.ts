@@ -7,7 +7,7 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  coveringPrompt, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody,
+  coveringPrompt, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -151,6 +151,40 @@ describe("filing a Retro", dbTest, () => {
     await fileDueRetros(d);
     assert.equal(t.issues.length, 3);
     assert.equal(d.writes.length, 3);
+  });
+
+  test("the item page's Retro: pending while open or waiting, then both sections with the PBI each improvement went to (PBI 453)", async () => {
+    const open = (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state) values ($1, '121', 'Open', 'InProgress') returning id", [sourceId],
+    )).rows[0].id;
+    assert.deepEqual(await retroView(db.pool, open), { state: "pending" });
+    await db.pool.query("update item set state = 'Done', final_stage = 'Done' where id = $1", [open]);
+    assert.deepEqual(await retroView(db.pool, open), { state: "none" });
+    await db.pool.query("insert into retro (item_id, queued_at, due_at) values ($1, $2, $2)", [open, at]);
+    assert.deepEqual(await retroView(db.pool, open), { state: "pending" });
+    await db.pool.query("update retro set given_up_at = $2, tries = 8 where item_id = $1", [open, at]);
+    assert.deepEqual(await retroView(db.pool, open), { state: "given up", tries: 8 });
+
+    const id = await recorded([imp, { ...imp, text: "Other", about: "process" }]);
+    await db.pool.query("update item set final_stage = 'Done' where id = $1", [id]);
+    const t = fake();
+    t.issues.push({ repo: "acme/factory", number: 300, title: "Other", body: "b", open: true, labels: [RETRO_LABEL], comments: [] });
+    await fileDueRetros(deps(t, [300]));
+    assert.deepEqual(await retroView(db.pool, id), {
+      state: "recorded", wentWell: [],
+      canBeImproved: [
+        { ...imp, pbi: { repo: "acme/shop", number: 1001, action: "filed", url: "https://github.com/acme/shop/issues/1001" } },
+        { ...imp, text: "Other", about: "process", pbi: { repo: "acme/factory", number: 300, action: "commented", url: "https://github.com/acme/factory/issues/300" } },
+      ],
+    });
+  });
+
+  test("the item page's Retro shows an improvement not filed yet with no PBI (PBI 453)", async () => {
+    const id = await recorded([imp]);
+    await db.pool.query("update item set final_stage = 'Done' where id = $1", [id]);
+    const view = await retroView(db.pool, id);
+    assert.equal(view.state, "recorded");
+    assert.deepEqual(view.state === "recorded" && view.canBeImproved.map((i) => i.pbi), [null]);
   });
 
   /** A board that maps a repo, recording each issue put on it, and refusing the first `refuse` adds. */
