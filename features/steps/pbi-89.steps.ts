@@ -433,12 +433,16 @@ export async function open(c: Ctx, path: string) {
   if (r.status === 200) recordOpened(c.login, page === "item" ? "Run detail" : page === "floor" ? "Floor" : page);
 }
 
-When("the viewer opens the item's Run detail", async function () {
+// Opening a page reads it through the BFF and renders it. On a loaded CI runner, with the suite's workers and a
+// nested suite run sharing it, that has taken over cucumber's default 5 seconds, so these steps get longer.
+const OPEN = { timeout: 30_000 };
+
+When("the viewer opens the item's Run detail", OPEN, async function () {
   const c = ctx(this);
   await open(c, `/items/${c.itemId}`);
 });
 
-When("the viewer opens {string}", async function (path: string) {
+When("the viewer opens {string}", OPEN, async function (path: string) {
   await open(ctx(this), path);
 });
 
