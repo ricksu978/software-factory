@@ -61,7 +61,7 @@ type Reply =
   | { kind: "throw" }
   | { kind: "hang" };
 
-type Ctx = {
+export type Ctx = {
   board: ReturnType<typeof fakeBacklog>;
   sourceId?: string;
   items: Map<string, { id: string; ext: string }>;
@@ -81,7 +81,7 @@ type Ctx = {
   onHang: () => void;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi451?: Ctx };
   if (!w.pbi451) {
     let release!: () => void;
@@ -97,8 +97,8 @@ function ctx(world: object): Ctx {
 }
 
 const pool = () => need().pool;
-const now = (world: object) => gateCtx(world).now?.() ?? new Date(START);
-const setNow = (world: object, at: Date) => {
+export const now = (world: object) => gateCtx(world).now?.() ?? new Date(START);
+export const setNow = (world: object, at: Date) => {
   gateCtx(world).now = () => at;
 };
 
@@ -157,10 +157,18 @@ function deps(world: object): RetroDeps {
   };
 }
 
+/**
+ * What runs after each Retro sweep has finished, in order, as PBI 452's filing of the Retros recorded. Each hook does
+ * nothing for a scenario it doesn't belong to.
+ */
+export const onSweep: ((world: object) => Promise<void>)[] = [];
+
 /** Runs the factory's Retro sweep, and waits for it, or for a call that hasn't replied to be left hanging. */
-async function sweep(world: object): Promise<void> {
+export async function sweep(world: object): Promise<void> {
   const c = ctx(world);
-  const run = runDueRetros(deps(world));
+  const run = runDueRetros(deps(world)).then(async () => {
+    for (const h of onSweep) await h(world);
+  });
   c.sweeps.push(run.catch(() => undefined));
   await Promise.race([run, c.hung]);
 }
@@ -176,7 +184,7 @@ async function addItem(world: object, title: string, state: string): Promise<{ i
   return it;
 }
 
-function item(world: object, title: string): { id: string; ext: string } {
+export function item(world: object, title: string): { id: string; ext: string } {
   const it = ctx(world).items.get(title);
   assert.ok(it, `no item "${title}" in this scenario`);
   return it;
@@ -196,7 +204,8 @@ async function splitInto(world: object, parent: string, children: string[]): Pro
   }
 }
 
-Before({ tags: "@pbi-451", ...long }, async function () {
+// PBI 452 runs on the same close path and Retro sweep, so its scenarios get this set-up too.
+Before({ tags: "@pbi-451 or @pbi-452", ...long }, async function () {
   const db = await testDb();
   assert.ok(db, "src/store/test-db.ts doesn't exist");
   // A worker's scenarios share its database one at a time, and the sweep runs every Retro due in it. Retros an earlier
@@ -211,7 +220,7 @@ Before({ tags: "@pbi-451", ...long }, async function () {
   onTimeSet.push(told);
 });
 
-After({ tags: "@pbi-451", ...long }, async function () {
+After({ tags: "@pbi-451 or @pbi-452", ...long }, async function () {
   const c = ctx(this);
   c.release();
   await Promise.all(c.sweeps);
