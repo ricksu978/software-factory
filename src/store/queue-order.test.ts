@@ -533,18 +533,18 @@ describe("claim keys (PBI 320)", dbTest, () => {
     await db.pool.query("insert into question (item_id, kind, body, answer) values ($1, 'needs_input', 'q', 'a')", [id]);
   }
 
-  test("in the final-stage group, bug items come first within each priority, after the higher priorities", async () => {
+  test("PBI 514: a final-stage bug item comes before every final-stage item without the label, whatever their priorities", async () => {
     await inLoop(await item("A", "Queued", 1, 1), "address", ["pr-review"]);
     await inLoop(await item("C", "Queued", 2, 2), "address", ["pr-review"]);
     const b = await item("B", "Queued", 3, 2);
     await inLoop(b, "address", ["pr-review"]);
     await bug(b);
     await item("X", "Queued", 4, 1);
-    assert.deepEqual(await order(), ["A", "B", "C", "X"]);
+    assert.deepEqual(await order(), ["B", "A", "C", "X"]);
     assert.equal((await claimKeys(db.pool, [b])).get(b)?.bug, true);
   });
 
-  test("outside the group, bug items come first at every claim priority, and before answered items", async () => {
+  test("PBI 514: outside the group, bug items come before every other item, answered ones included", async () => {
     const n = await item("N", "NeedsInput", 1, 1);
     await answered(n);
     await item("A", "Queued", 2, 1);
@@ -553,15 +553,15 @@ describe("claim keys (PBI 320)", dbTest, () => {
     await answered(m);
     await item("P", "Queued", 5, 2);
     await bug(await item("Q", "Queued", 6, 2));
-    assert.deepEqual(await order(), ["B", "N", "A", "Q", "M", "P"]);
+    assert.deepEqual(await order(), ["B", "Q", "N", "A", "M", "P"]);
   });
 
-  test("PBI 491: at priorities 3 to 5 too, a bug item comes first within its priority and after every higher one", async () => {
+  test("PBI 514: bug items at priorities 3 to 5 come before every item without the label", async () => {
     for (const p of [3, 4, 5]) {
       await item(`A${p}`, "Queued", p * 10, p);
       await bug(await item(`B${p}`, "Queued", p * 10 + 1, p));
     }
-    assert.deepEqual(await order(), ["B3", "A3", "B4", "A4", "B5", "A5"]);
+    assert.deepEqual(await order(), ["B3", "B4", "B5", "A3", "A4", "A5"]);
   });
 
   test("PBI 491: Move up doesn't take an item past a bug item at priority 3", async () => {
@@ -595,5 +595,113 @@ describe("claim keys (PBI 320)", dbTest, () => {
     )).rows[0].id;
     await withTx(db.pool, (tx) => moveInQueue(tx, c, "up", { reason: "unit", createdBy: op }));
     assert.deepEqual(await order(), ["B", "C"]);
+  });
+});
+
+// PBI 514: bug items first, then the final-stage group, then priority, then answered items, then the oldest issue.
+describe("claim order by issue age (PBI 514)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  let source: string;
+  let operator: string;
+
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+  beforeEach(async () => {
+    await db.pool.query(`truncate item, backlog_source, override, "user" cascade`);
+    source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    operator = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'op', 'op', 'operator') returning id`,
+    )).rows[0].id;
+  });
+
+  const base = Date.parse("2026-09-01T09:00:00Z");
+  /** An item whose issue was created `minute` minutes after the base time, at board rank `rank`. */
+  async function item(name: string, opts: { minute: number; rank: number; p?: number; bug?: boolean; state?: string }): Promise<string> {
+    return (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state, backlog_rank, board_priority, bug_label, issue_created_at)
+       values ($1, $2, $2, $3, $4, $5, $6, $7) returning id`,
+      [source, name, opts.state ?? "Queued", opts.rank, opts.p ?? 3, opts.bug ?? false, new Date(base + opts.minute * 60_000)],
+    )).rows[0].id;
+  }
+  async function inLoop(id: string): Promise<void> {
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, run_number, next_stage, pr_number, pr_url) values ($1, 1, 'address', 7, 'https://github.com/o/r/pull/7') returning id", [id],
+    )).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'pr-review', 1, 'passed')", [run]);
+  }
+  const order = async () => (await nextUp(db.pool, 20)).map((r) => r.external_id);
+  const move = (id: string, dir: "up" | "down") => withTx(db.pool, (c) => moveInQueue(c, id, dir, { reason: "unit", createdBy: operator }));
+  const rank = async (r: [string, number][]) => {
+    for (const [id, n] of r) await db.pool.query("update item set backlog_rank = $2 where id = $1", [id, n]);
+    await withTx(db.pool, (c) => keepMovesInPlace(c));
+  };
+
+  test("a bug item comes before every item without the label, whatever its group or priority", async () => {
+    await inLoop(await item("F", { minute: 0, rank: 1, p: 1 }));
+    await item("A", { minute: 1, rank: 2, p: 1 });
+    await item("B", { minute: 2, rank: 3, p: 5, bug: true });
+    assert.deepEqual(await order(), ["B", "F", "A"]);
+  });
+
+  test("among bug items and among the rest, the final-stage group comes first, then priority", async () => {
+    await item("N2", { minute: 0, rank: 1, p: 2 });
+    await inLoop(await item("G3", { minute: 1, rank: 2, p: 3 }));
+    await item("B1", { minute: 2, rank: 3, p: 1, bug: true });
+    await inLoop(await item("F5", { minute: 3, rank: 4, p: 5, bug: true }));
+    assert.deepEqual(await order(), ["F5", "B1", "G3", "N2"]);
+  });
+
+  test("within one bug label, group and priority, the older issue comes first, whatever the board's order", async () => {
+    await item("A", { minute: 2, rank: 1 });
+    await item("B", { minute: 0, rank: 2 });
+    await item("C", { minute: 1, rank: 3 });
+    assert.deepEqual(await order(), ["B", "C", "A"]);
+  });
+
+  test("an answered item still comes before a Queued one with an older issue", async () => {
+    await item("Q", { minute: 0, rank: 1 });
+    const n = await item("N", { minute: 1, rank: 2, state: "NeedsInput" });
+    await db.pool.query("insert into question (item_id, kind, body, answer) values ($1, 'needs_input', 'q', 'a')", [n]);
+    assert.deepEqual(await order(), ["N", "Q"]);
+  });
+
+  test("a move holds when the board is reordered, however the board puts the two items", async () => {
+    const a = await item("A", { minute: 0, rank: 3 });
+    const b = await item("B", { minute: 1, rank: 2 });
+    const c = await item("C", { minute: 2, rank: 1 });
+    await move(c, "up");
+    assert.deepEqual(await order(), ["A", "C", "B"]);
+    await rank([[b, 1], [a, 2], [c, 3]]);
+    assert.deepEqual(await order(), ["A", "C", "B"]);
+    const o = (await db.pool.query("select cleared_at from override where target_id = $1", [c])).rows[0];
+    assert.equal(o.cleared_at, null);
+  });
+
+  test("a move holds when a newer issue joins, and Move down stays among its group", async () => {
+    await item("A", { minute: 0, rank: 3 });
+    await item("B", { minute: 1, rank: 2 });
+    const c = await item("C", { minute: 2, rank: 1 });
+    await move(c, "up");
+    await item("D", { minute: 9, rank: 0 });
+    await rank([]);
+    assert.deepEqual(await order(), ["A", "C", "B", "D"]);
+    const x = await item("X", { minute: 10, rank: 9, bug: true });
+    await move(x, "down");
+    assert.deepEqual(await order(), ["X", "A", "C", "B", "D"]);
+  });
+
+  test("a move down past the last item of its group and a move up to the front each land at the group's end", async () => {
+    const a = await item("A", { minute: 0, rank: 1 });
+    await item("B", { minute: 1, rank: 2 });
+    const c = await item("C", { minute: 2, rank: 3 });
+    await move(a, "down");
+    await move(a, "down");
+    assert.deepEqual(await order(), ["B", "C", "A"]);
+    await move(c, "up");
+    assert.deepEqual(await order(), ["C", "B", "A"]);
   });
 });
