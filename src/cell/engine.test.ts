@@ -2789,7 +2789,24 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.doesNotMatch(next.prompt, /^line 1$/m);
     assert.doesNotMatch(next.prompt, /# Green/, "a call that resumes its session isn't handed its brief again");
     assert.deepEqual(limits, [15 * 60_000]);
-    assert.ok(slept.includes(5 * 60_000), "the cell gave the call no 5 minutes after the run ended");
+    assert.deepEqual(slept.filter((ms) => ms === 4 * 60_000 || ms === 60_000), [4 * 60_000, 60_000],
+      "the cell didn't interrupt the call at 4 minutes after the run ended and abort it at 5");
+  });
+
+  test("a call that waits on its run's log is interrupted first, and the stage counts what it spent (PBI 437)", async () => {
+    let aborted = false;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      await new Promise((res) => (a.interrupt?.aborted ? res(null) : a.interrupt?.addEventListener("abort", res, { once: true })));
+      aborted = a.signal.aborted;
+      // An interrupted call still ends with its result, which carries its spend.
+      return { ok: false, text: "", sessionId: "s-green", costUsd: 7, tokensIn: 700, tokensOut: 70 };
+    }, deps: { shell: shellFor({ code: 1, all: "......F" }, []) } });
+    await h.run();
+    assert.equal(aborted, false, "the call was aborted, not interrupted");
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started");
+    assert.ok(green.some((c) => (c.body.costUsd as number) >= 7 && (c.body.tokensIn as number) >= 700), "the stage's meter lost the interrupted call's spend");
   });
 
   test("a run the cell stopped at its limit hands the stage the gate's message, with no exit status", async () => {

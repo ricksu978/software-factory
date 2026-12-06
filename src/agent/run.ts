@@ -40,6 +40,11 @@ export type AgentArgs = {
    * runs its test runs itself.
    */
   backgroundRun?: (command: string, cwd?: string) => void;
+  /**
+   * PBI 437: when it aborts, the call is interrupted, not aborted: its turn stops and it still ends with its result
+   * message, so its cost and tokens are counted. `signal` stays the hard stop.
+   */
+  interrupt?: AbortSignal;
 };
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
@@ -203,6 +208,8 @@ export function agentOptions(a: AgentArgs): Options {
 export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: (line: string) => void): Promise<Omit<AgentResult, "model">> {
   const r: Omit<AgentResult, "model"> = { ok: false, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, limit: null, usage: null, transcript: "" };
   const lines: string[] = [];
+  const seen = new Set<string>();
+  let gotResult = false;
   try {
     for await (const m of msgs) {
       const line = JSON.stringify(m);
@@ -226,6 +233,16 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         r.costUsd = models.reduce((s, u) => s + u.costUSD, 0);
         r.tokensIn = models.reduce((s, u) => s + u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, 0);
         r.tokensOut = models.reduce((s, u) => s + u.outputTokens, 0);
+        gotResult = true;
+      } else if (m.type === "assistant" && !gotResult) {
+        // PBI 437: a call aborted before its result still counts the tokens its messages report. One response comes as
+        // a message per content block, each with the same id and usage, so each id counts once.
+        const u = m.message?.usage;
+        if (u && !seen.has(m.message.id)) {
+          seen.add(m.message.id);
+          r.tokensIn += (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+          r.tokensOut += u.output_tokens ?? 0;
+        }
       }
     }
   } catch (e) {
@@ -250,7 +267,11 @@ export async function runAgent(a: AgentArgs, send: Send = query): Promise<AgentR
   assertNamed(a);
   const brief = briefLine(a.prompt);
   a.onMessage?.(brief);
-  const r = await foldMessages(send({ prompt: a.prompt, options: agentOptions(a) }), a.onMessage);
+  const q = send({ prompt: a.prompt, options: agentOptions(a) }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
+  const interrupt = () => void q.interrupt?.().catch((e) => console.error("interrupting the call failed:", e));
+  if (a.interrupt?.aborted) interrupt();
+  else a.interrupt?.addEventListener("abort", interrupt, { once: true });
+  const r = await foldMessages(q, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model };
 }
 

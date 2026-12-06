@@ -4476,10 +4476,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so it reaches `backgroundRun` like the others.
     The engine's `ask` runs each such command through its `shell` within `command_timeout_minutes`.
     Once a run has ended,
-    a call still going 5 minutes later (`RUN_GRACE_MS`, on the engine's `sleep`),
+    a call still going 4 minutes later (`RUN_GRACE_MS` less `INTERRUPT_GRACE_MS`, on the engine's `sleep`),
     as one waiting on the run's log for a line that never comes,
-    is aborted on a signal of its own,
+    is interrupted through `AgentArgs.interrupt`,
+    which `runAgent` turns into the SDK query's `interrupt()`,
+    so the call still ends with its result message and the stage's meter counts its cost and tokens.
+    A call still going at 5 minutes is aborted on a signal of its own,
     so the run's abort stays for stops and lost leases.
+    `foldMessages` counts a result-less call's tokens from its assistant messages' usage, once per message id,
+    though its cost, which only the result carries, stays 0.
     Once the call is over and every run it started has ended,
     `ask` makes a next call, resuming the session,
     whose prompt is `backgroundRunResult`'s:

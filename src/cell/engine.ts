@@ -272,6 +272,8 @@ export function stoppedFinding(what: string, command: string, minutes: number, o
 
 /** How long a call may go on after a test run it started in the background has ended, before the cell aborts it (PBI 437). */
 export const RUN_GRACE_MS = 5 * 60_000;
+/** How long before RUN_GRACE_MS the cell interrupts a call, which then has until RUN_GRACE_MS to end with its result (PBI 437). */
+export const INTERRUPT_GRACE_MS = 60_000;
 /** How many of a background test run's last lines of output the stage gets with its exit status (PBI 437). */
 const RUN_TAIL_LINES = 40;
 
@@ -1037,8 +1039,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // `resume` carries on an earlier call's session, as the PR review's restate does (PBI 190).
   // PBI 437: each test run the call starts in the background, the cell runs within the repo's limit. Once one has ended,
-  // a call still going RUN_GRACE_MS later, as one waiting on the run's log for a line that never comes, is aborted. Once
-  // the call is over and its runs have ended, the stage goes on with a call that hands it their results.
+  // a call still going INTERRUPT_GRACE_MS before RUN_GRACE_MS later, as one waiting on the run's log for a line that
+  // never comes, is interrupted, so it ends with its result and its spend is counted, and is aborted only if it is still
+  // going at RUN_GRACE_MS. Once the call is over and its runs have ended, the stage goes on with a call that hands it
+  // their results.
   const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string): Promise<AgentResult> => {
     let next = prompt;
     let session = resume;
@@ -1046,6 +1050,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     for (;;) {
       const runs: Promise<string>[] = [];
       const call = new AbortController();
+      const interrupt = new AbortController();
       // Stops the call's background runs when the call ends abnormally, so none outlives it in the checkout.
       const cancel = new AbortController();
       // A stop or a lost lease stops them too, even once the call is over and the cell waits on them.
@@ -1054,12 +1059,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const backgroundRun = (command: string, cwd?: string) => {
         const ended = exec(command, withinCheckout(cwd), runSignal).then((r) => backgroundRunResult(command, r, limitMinutes));
         runs.push(ended);
-        void ended.then(() => graceSleep(RUN_GRACE_MS)).then(() => { if (!over) call.abort(new Error(`the agent's call was still going ${RUN_GRACE_MS / 60_000} minutes after its test run \`${command}\` ended`)); });
+        // The call is interrupted first, so it still ends with its result and the stage's meter counts what it spent.
+        // Only a call the interrupt doesn't end is aborted, at RUN_GRACE_MS, so the stage still goes on within it.
+        void ended.then(() => graceSleep(RUN_GRACE_MS - INTERRUPT_GRACE_MS)).then(() => {
+          if (over) return;
+          interrupt.abort();
+          return graceSleep(INTERRUPT_GRACE_MS).then(() => { if (!over) call.abort(new Error(`the agent's call was still going ${RUN_GRACE_MS / 60_000} minutes after its test run \`${command}\` ended`)); });
+        });
       };
       let r: AgentResult;
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
-          signal: AbortSignal.any([abort.signal, call.signal]), backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
+          signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
       } catch (e) {
         // A stop, a usage limit, a lost lease or a failed call: the call's runs are stopped and over before the cell goes on.
         cancel.abort();

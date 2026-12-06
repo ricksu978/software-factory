@@ -125,7 +125,34 @@ test("onMessage hears each message's transcript line as it arrives, before the c
   assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
 });
 
+test("a call aborted before its result still counts its assistant messages' tokens, each response once (PBI 437)", async () => {
+  const msg = (id: string, input: number, output: number) => ({ type: "assistant", parent_tool_use_id: null, ...ids,
+    message: { id, usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: 100, cache_creation_input_tokens: 10 } } });
+  const r = await fold(msg("m1", 5, 2), msg("m1", 5, 2), msg("m2", 7, 3));
+  assert.equal(r.tokensIn, 5 + 110 + 7 + 110);
+  assert.equal(r.tokensOut, 5);
+  // A result's totals replace them, since modelUsage is the whole call's.
+  const done = await fold(msg("m1", 5, 2), result("success", false, { "claude-opus-5-5": usage(1, 9, 4) }));
+  assert.equal(done.tokensIn, 9);
+  assert.equal(done.tokensOut, 4);
+});
+
 const base = { prompt: "p", model: "claude-haiku-5-5", effort: "medium" as const, cwd: ".", signal: new AbortController().signal };
+
+test("a call's interrupt signal interrupts the query, which still ends with its result and cost (PBI 437)", async () => {
+  const stop = new AbortController();
+  let interrupted = 0;
+  let wake = () => {};
+  const send: Send = () => Object.assign((async function* () {
+    await new Promise<void>((res) => { wake = res; });
+    yield result("error_during_execution", true, { "claude-opus-5-5": usage(3) }, { errors: ["interrupted"] });
+  })(), { interrupt: async () => { interrupted++; wake(); } }) as never;
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, send);
+  stop.abort();
+  const r = await ran;
+  assert.equal(interrupted, 1);
+  assert.equal(r.costUsd, 3);
+});
 
 test("a call's options name its model and its effort (PBI 319)", () => {
   for (const mode of ["judge", "cell"] as const) {
