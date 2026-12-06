@@ -111,8 +111,16 @@ Given("the parent issue carries the label {string} instead of {string}", async f
   await replaceItem(c, c.parentId!, (fi) => ({ labels: [...fi.labels.filter((l) => l !== old), label] }));
 });
 
-Given("the owner has done nothing since", function () {
-  // Nothing: no label, no status, no comment from the owner between the polls.
+Given("the owner has done nothing since", async function () {
+  // The owner has changed no child since the poll: each is still open and carries the labels it was filed with.
+  const c = ctx(this);
+  polled(c);
+  assert.ok(c.filed.length > 0, "the factory has filed no child");
+  for (const f of c.filed) {
+    const fi = await item(c, f.externalId);
+    assert.ok(!fi.closed, `child "${f.title}" is closed`);
+    assert.deepEqual([...fi.labels].sort(), [...f.labels].sort(), `child "${f.title}"'s labels changed since it was filed`);
+  }
 });
 
 // The step texts below are PBI 237's too, and cucumber can't scope a definition to a tag, so pbi-237.steps.ts defines
