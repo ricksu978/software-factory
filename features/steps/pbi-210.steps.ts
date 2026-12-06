@@ -48,6 +48,8 @@ export type Ctx = {
   exits: unknown[];
   /** Whether the factory has polled yet. Steps whose wording is both a Given and a Then set up before it, and check after. */
   polled: boolean;
+  /** The lines the worker's cell image loop logs, as `console.log` and `console.error` would print them. */
+  logs: string[];
   checkoutEdit?: { path: string; text: string };
   /** Set by the @local scenario, which runs against the owner's real factory. */
   local?: { merged: string; before: string; imageBefore: string };
@@ -126,7 +128,10 @@ export function deps(c: Ctx): CellImageDeps {
       },
     },
     tag: CELL_IMAGE,
-    log: { log: () => {}, error: () => {} },
+    log: {
+      log: (...a: unknown[]) => void c.logs.push(a.map(String).join(" ")),
+      error: (...a: unknown[]) => void c.logs.push(a.map(String).join(" ")),
+    },
   };
 }
 
@@ -138,7 +143,7 @@ export const current = (c: Ctx, tag = CELL_IMAGE): Image | null => {
 const describe = (i: Image | null) => (i ? `${i.id}, labelled ${JSON.stringify(i.labels)}` : "no image");
 
 /** Asserts `image` records commit `name` and holds exactly that commit's files. */
-function builtFrom(c: Ctx, image: Image | null, name: string) {
+export function builtFrom(c: Ctx, image: Image | null, name: string) {
   const want = sha(c, name);
   assert.ok(image, `there is no image, where one built from ${name} was expected`);
   assert.equal(image.labels[REVISION_LABEL], want, `the image records ${image.labels[REVISION_LABEL] ?? "no commit"}, not ${name} (${want})`);
@@ -197,7 +202,7 @@ export async function startMain(world: object, name: string, files: Record<strin
   const root = mkdtempSync(join(tmpdir(), "pbi210-"));
   const c: Ctx = {
     root, origin: join(root, "origin.git"), seed: join(root, "seed"), checkout: join(root, "checkout"), shas: new Map(),
-    images: new Map(), tags: new Map(), builds: 0, failures: [], always: null, cells: new Map(), stopped: [], since, exits: [], polled: false,
+    images: new Map(), tags: new Map(), builds: 0, failures: [], always: null, cells: new Map(), stopped: [], since, exits: [], polled: false, logs: [],
   };
   (world as { pbi210?: Ctx }).pbi210 = c;
   git(root, "init", "-q", "--bare", "-b", "main", c.origin);
@@ -220,7 +225,7 @@ Given("the factory last saw `main` at commit {string}", function (name: string) 
 
 // ---- main and the operator's checkout ----
 
-function gains(world: object, name: string, paths: string[]) {
+export function gains(world: object, name: string, paths: string[]) {
   const c = ctx(world);
   commit(c, c.seed, name, paths);
   git(c.seed, "push", "-q", "origin", "main");
