@@ -34,6 +34,7 @@ import { loadPolicy } from "../../src/policy/policy.ts";
 import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
+import { pbi437 } from "./pbi-437.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 180_000 };
@@ -364,6 +365,8 @@ Given("the repo's bdd.parse is {string}", function (cmd: string) {
 });
 
 Given(/^the repo's "\.factory\/config\.yml" sets `command_timeout_minutes` to (.+)$/, function (value: string) {
+  // PBI 437's feature shares this step, for its agents' test runs.
+  if (pbi437.active(this)) return pbi437.timeout(this, value);
   mine(this).timeout = value;
 });
 
@@ -436,10 +439,13 @@ Given("bdd.run writes a whole report with every scenario passed after that", fun
 When(/^the cell (?:runs Green|checks the Definition of Done in Green)$/, long, async function () {
   // PBI 382's feature shares "the cell runs Green", and its steps run the whole cell from Green.
   if (pbi382.active(this)) return pbi382.runGreen(this);
+  // PBI 437's feature shares it too, as it shares "the cell runs Red".
+  if (pbi437.active(this)) return pbi437.run(this, "green");
   await runStage(this, "green");
 });
 
 When("the cell runs Red", long, async function () {
+  if (pbi437.active(this)) return pbi437.run(this, "red");
   await runStage(this, "red");
 });
 

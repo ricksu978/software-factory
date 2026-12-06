@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, foldMessages, haikuJudge, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 
@@ -125,7 +125,34 @@ test("onMessage hears each message's transcript line as it arrives, before the c
   assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
 });
 
+test("a call aborted before its result still counts its assistant messages' tokens, each response once (PBI 437)", async () => {
+  const msg = (id: string, input: number, output: number) => ({ type: "assistant", parent_tool_use_id: null, ...ids,
+    message: { id, usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: 100, cache_creation_input_tokens: 10 } } });
+  const r = await fold(msg("m1", 5, 2), msg("m1", 5, 2), msg("m2", 7, 3));
+  assert.equal(r.tokensIn, 5 + 110 + 7 + 110);
+  assert.equal(r.tokensOut, 5);
+  // A result's totals replace them, since modelUsage is the whole call's.
+  const done = await fold(msg("m1", 5, 2), result("success", false, { "claude-opus-5-5": usage(1, 9, 4) }));
+  assert.equal(done.tokensIn, 9);
+  assert.equal(done.tokensOut, 4);
+});
+
 const base = { prompt: "p", model: "claude-haiku-5-5", effort: "medium" as const, cwd: ".", signal: new AbortController().signal };
+
+test("a call's interrupt signal interrupts the query, which still ends with its result and cost (PBI 437)", async () => {
+  const stop = new AbortController();
+  let interrupted = 0;
+  let wake = () => {};
+  const send: Send = () => Object.assign((async function* () {
+    await new Promise<void>((res) => { wake = res; });
+    yield result("error_during_execution", true, { "claude-opus-5-5": usage(3) }, { errors: ["interrupted"] });
+  })(), { interrupt: async () => { interrupted++; wake(); } }) as never;
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, send);
+  stop.abort();
+  const r = await ran;
+  assert.equal(interrupted, 1);
+  assert.equal(r.costUsd, 3);
+});
 
 test("a call's options name its model and its effort (PBI 319)", () => {
   for (const mode of ["judge", "cell"] as const) {
@@ -304,6 +331,12 @@ test("a run's session id comes back, so a later call can resume it (PBI 190)", a
   assert.equal(r.sessionId, "s-7");
 });
 
+test("a call aborted before its result still names its session, from its first message (PBI 437)", async () => {
+  const r = await fold({ type: "system", subtype: "init", ...ids, session_id: "s-init" });
+  assert.equal(r.ok, false);
+  assert.equal(r.sessionId, "s-init");
+});
+
 test("a call that names a session resumes it, and one that names none starts fresh (PBI 190)", () => {
   assert.equal(agentOptions({ ...base, mode: "cell", agent: "factory-pr-reviewer", resume: "s-7" }).resume, "s-7");
   assert.equal("resume" in agentOptions({ ...base, mode: "cell" }), false);
@@ -316,4 +349,67 @@ test("a call's transcript starts with the brief it was given, which onMessage he
   const lines = r.transcript.trimEnd().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(lines, [{ type: BRIEF_TYPE, prompt: "Write the <b>feature</b> files" }, ...msgs]);
   assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
+});
+
+describe("a test run the call starts in the background (PBI 437)", () => {
+  const preToolUse = (o: ReturnType<typeof agentOptions>) => {
+    const m = o.hooks?.PreToolUse?.find((x) => x.matcher === "Bash");
+    assert.ok(m, "no PreToolUse hook on Bash");
+    return (tool_input: unknown, cwd = ".") => m.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input, tool_use_id: "t", session_id: "s", transcript_path: "", cwd } as never,
+      "t", { signal: new AbortController().signal });
+  };
+
+  test("a background test run goes to the cell, and the agent is told the cell hands it the run's result", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const out = await hook({ command: "npm run bdd 2>&1 | tee /tmp/bdd.log", run_in_background: true }) as any;
+    assert.deepEqual(runs, ["npm run bdd 2>&1 | tee /tmp/bdd.log"]);
+    assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /cell/);
+  });
+
+  test("a background test run goes to the cell with the agent's working directory", async () => {
+    const runs: [string, string | undefined][] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => runs.push([c, cwd]) }));
+    await hook({ command: "npm test", run_in_background: true }, "/repo/web");
+    assert.deepEqual(runs, [["npm test", "/repo/web"]]);
+  });
+
+  test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    assert.deepEqual(await hook({ command: "npm test" }), {});
+    assert.deepEqual(await hook({ command: "npm test", run_in_background: false }), {});
+    assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
+    assert.deepEqual(await hook({ command: `until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, run_in_background: true }), {});
+    assert.deepEqual(await hook({ command: "tail -f /tmp/test.log", run_in_background: true }), {});
+    assert.deepEqual(await hook({ command: "npm run dev &" }), {});
+    assert.deepEqual(runs, []);
+  });
+
+  test("a test run sent to the background with & or nohup is refused, and the agent told to use run_in_background", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    for (const input of [{ command: "npm run bdd > /tmp/bdd.log 2>&1 &" }, { command: "nohup npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: false },
+      { command: "npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: true }, { command: "timeout 900 npm run bdd > /tmp/bdd.log 2>&1 &" },
+      { command: `(npm run bdd > /tmp/bdd.log 2>&1; echo "exit:$?" >> /tmp/bdd.log) &` }]) {
+      const out = await hook(input) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecision, "deny", input.command);
+      assert.match(out.hookSpecificOutput.permissionDecisionReason, /run_in_background: true/);
+    }
+    assert.deepEqual(runs, []);
+  });
+
+  test("a command is a test run by the program it runs, not by a word in it", () => {
+    for (const c of ["npm test", "npm run bdd 2>&1 | tee /tmp/bdd.log", "cd web && npx cucumber-js", "CI=1 npm run test:unit", "pytest -q", "python -m pytest", "node --test src", "make test", "npx playwright test",
+      "timeout 900 npm run bdd", "timeout -k 10 -s KILL 15m npm test", "npm --prefix web test", "pnpm -C web run test:unit", "yarn --cwd web test"])
+      assert.ok(isTestRun(c), c);
+    for (const c of [`until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, "tail -f /tmp/test.log", "cat /tmp/bdd.log", "npm run dev", "grep -n spec src/a.ts", "sleep 30; cat test.log", "timeout 5 tail -f /tmp/test.log", "npm --prefix test run dev"])
+      assert.ok(!isTestRun(c), c);
+  });
+
+  test("a call given no hand, and a judge, get no hook", () => {
+    assert.equal(agentOptions({ ...base, mode: "cell" }).hooks, undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);
+  });
 });
