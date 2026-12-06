@@ -239,12 +239,15 @@ Given("the parent issue is itself a child the factory filed for an earlier split
   await replaceItem(c, c.parentId, (fi) => ({ body: `<!-- factory-split-0123456789abcdef-1 -->\n\n${fi.body}` }));
 });
 
+// Since PBI 153 the factory labels the children of a factory-filed item too, so a child filed unlabelled is one an
+// earlier factory filed. The step leaves each child as such a filing left it: without the label, before any poll.
 Given("children {string}, {string} and {string} were filed without the label {string}", long, async function (a: string, b: string, d: string, label: string) {
-  const c = main(this).c;
+  const m = main(this);
   for (const child of [a, b, d]) {
-    const fi = await c.fake.adapter.getItem(issueNo(child));
-    assert.ok(fi, `child ${child} was never filed`);
-    assert.ok(!fi.labels.includes(label), `child ${child} was filed with "${label}"`);
+    const n = issueNo(child);
+    assert.ok(await m.c.fake.adapter.getItem(n), `child ${child} was never filed`);
+    assert.equal(await stateOf(m.sourceId, n), null, `a poll has already listed child ${child}`);
+    await replaceItem(m.c, n, (fi) => ({ labels: fi.labels.filter((l) => l !== label) }));
   }
 });
 

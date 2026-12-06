@@ -230,14 +230,16 @@ export function agent(c: Ctx, fi?: FactoryItem) {
 
 /**
  * The judge passes every dor.md line and raises no flag; only the parent, once set so, is oversized, and any other
- * parent set so (PBI 226). A child set oversized is oversized too, and a child set to fail fails line 1 for its reason
- * (PBI 153).
+ * parent set so (PBI 226). A child set oversized is oversized too, and a filed child set to fail fails line 1 for its
+ * reason (PBI 153). The proposed child the gate checks before filing (PBI 264) passes, so the child is filed and then
+ * fails the readiness gate as the item it is.
  */
 export function judge(c: Ctx) {
   return async (item: FactoryItem, dor: Policy) => {
     c.judged.push({ id: item.externalId, dor });
     const isParent = item.externalId === c.parentId;
-    const fails = isParent ? undefined : c.failedChildren.get(item.title);
+    const proposed = item.externalId.includes("/split-");
+    const fails = isParent || proposed ? undefined : c.failedChildren.get(item.title);
     const oversized = (isParent ? c.oversized : c.oversizedChildren.has(item.title)) || (c.alsoOversized?.has(item.externalId) ?? false);
     return [
       ...dor.criteria.map((cr) => JSON.stringify(

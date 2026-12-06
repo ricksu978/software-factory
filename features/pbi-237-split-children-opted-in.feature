@@ -5,10 +5,10 @@ Feature: Children of a split get the opt-in label when the factory files them
   it to each child before any enters the factory. With this item each child gets the opt-in label
   as it's filed, so the poller takes it in as Eligible and the readiness gate judges it like any
   other item. A child blocked by an earlier child still waits until that child's issue closes. A
-  child of a factory-filed child doesn't get the label, so a split can't keep splitting without a
-  person looking. The comment on the parent says the children are opted in, and that removing a
-  child's label withdraws it. A child whose label the owner removes is withdrawn as any item is,
-  and the factory never puts the label back. The board, the repo, the readiness judge and the
+  child of a factory-filed child gets the label too, since PBI 153 sends an oversized child's own
+  children into the factory. The comment on the parent says the children are opted in, and that
+  removing a child's label withdraws it. A child whose label the owner removes is withdrawn as any
+  item is, and the factory never puts the label back. The board, the repo, the readiness judge and the
   coding model are scripted here, so these scenarios need no model and no network.
 
   Background:
@@ -113,21 +113,7 @@ Feature: Children of a split get the opt-in label when the factory files them
       Then the factory holds child "Payment receipts" in state "Queued"
       And the factory has started no run for child "Payment receipts"
 
-  Rule: A child filed from a split of a factory-filed child doesn't get the label, and waits for the owner
-
-    @ac-3
-    Scenario: The children of a split of a factory-filed child carry no opt-in label
-      Given the factory has polled the backlog once
-      And the readiness judge finds child "Card payments" oversized
-      And the coding model proposes this split of child "Card payments":
-        | child | title         | body                            | criteria | needs |
-        | 1     | Card capture  | Card capture for Card payments  | 1        |       |
-        | 2     | Card failures | Card failures for Card payments | 2        | 1     |
-      When the factory polls the backlog again
-      And the factory polls the backlog again
-      Then child "Card payments" has 2 sub-issues
-      And the factory holds child "Card payments" as an item
-      And none of child "Card payments"'s sub-issues carries the label "factory"
+  Rule: A factory-filed child that is oversized is split as today, and PBI 153 labels its children
 
     @ac-3
     Scenario: The split of a factory-filed child is posted and filed as today
@@ -146,33 +132,6 @@ Feature: Children of a split get the opt-in label when the factory files them
         | Card failures |
       And child "Card failures" is blocked by "Card capture" only
       And child "Card payments" no longer carries the label "factory"
-
-    @ac-3
-    Scenario: The factory takes up no grandchild until the owner adds the label to it
-      Given the factory has polled the backlog once
-      And the readiness judge finds child "Card payments" oversized
-      And the coding model proposes this split of child "Card payments":
-        | child | title         | body                            | criteria | needs |
-        | 1     | Card capture  | Card capture for Card payments  | 1        |       |
-        | 2     | Card failures | Card failures for Card payments | 2        | 1     |
-      And the factory has polled the backlog twice more
-      When the factory polls the backlog again
-      Then the factory holds child "Card payments" as an item
-      And the factory holds no item for "Card capture" or "Card failures"
-
-    @ac-3
-    Scenario: The link comment on a factory-filed child says its children wait for the owner
-      Given the factory has polled the backlog once
-      And the readiness judge finds child "Card payments" oversized
-      And the coding model proposes this split of child "Card payments":
-        | child | title         | body                            | criteria | needs |
-        | 1     | Card capture  | Card capture for Card payments  | 1        |       |
-        | 2     | Card failures | Card failures for Card payments | 2        | 1     |
-      When the factory polls the backlog again
-      And the factory polls the backlog again
-      Then child "Card payments" has one comment linking to its children
-      And the factory holds child "Card payments" as an item
-      And that comment says none of the children carries the label "factory"
 
   Rule: The comment on the parent says the children are opted in, and that removing a child's label withdraws it
 

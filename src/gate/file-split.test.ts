@@ -158,12 +158,14 @@ describe("fileSplit", () => {
     assert.deepEqual(s.issues.map((i) => i.labels), [[], ["factory"], ["factory"]]);
   });
 
-  test("the children of a factory-filed child carry no label, and its comment says they wait for the owner", async () => {
+  test("the children of a factory-filed child carry the opt-in label too, and its comment says they entered the factory (PBI 153)", async () => {
     const filedChild = { ...parent, body: childBody(parent, children[0], 1, "Acceptance criteria") };
     const { s, fake, run } = await setup([], filedChild);
     await run();
-    assert.deepEqual(s.issues.map((i) => i.labels), [[], [], []]);
-    assert.match((await fake.comments("12"))[0], /None of them carries the `factory` label/);
+    assert.deepEqual(s.issues.map((i) => i.labels), [["factory"], ["factory"], ["factory"]]);
+    const comment = (await fake.comments("12"))[0];
+    assert.match(comment, /carries the `factory` label and has entered the factory/);
+    assert.doesNotMatch(comment, /None of them carries|Add it/);
   });
 
   test("an item is factory-filed when its body carries a split marker", () => {
@@ -171,10 +173,12 @@ describe("fileSplit", () => {
     assert.equal(factoryFiled({ ...parent, body: childBody(parent, children[0], 1, "Acceptance criteria") }), true);
   });
 
-  test("the link comment says whether the children are opted in", () => {
-    const filed = [{ externalId: "1", title: "A", url: "u1" }];
-    assert.match(filedComment(filed, "factory", true), /entered the factory/);
-    assert.match(filedComment(filed, "factory", false), /None of them carries/);
+  test("the link comment says the children entered the factory and links each one", () => {
+    const filed = [{ externalId: "1", title: "A", url: "u1" }, { externalId: "2", title: "B", url: "u2" }];
+    const body = filedComment(filed, "factory");
+    assert.match(body, /entered the factory/);
+    assert.match(body, /\[A\]\(u1\)/);
+    assert.match(body, /\[B\]\(u2\)/);
   });
 
   test("a child's body opens with the proposal's body and lists its criteria under the heading, with the marker", () => {

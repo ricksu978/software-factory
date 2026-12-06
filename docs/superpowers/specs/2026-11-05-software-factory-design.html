@@ -4260,15 +4260,13 @@ Feature: Export invoices to CSV
 
     never on a child it finds already filed (PBI 237).
 
-    A parent the factory filed itself,
+    A parent the factory filed itself is no exception:
 
-    whose body carries a split marker,
+    when the judge finds a child oversized,
 
-    is the exception.
+    its own children carry the label and enter the factory the same way,
 
-    Its children carry no label and wait for the owner,
-
-    so a split can't keep splitting without a person looking.
+    so no split waits for the owner's approval (PBI 153).
 
     Once every child is filed,
 
@@ -4277,12 +4275,6 @@ Feature: Export invoices to CSV
     The comment says the children carry the label and have entered the factory,
 
     and that removing a child's label withdraws that child,
-
-    or,
-
-    for a parent the factory filed,
-
-    that none of them carries it,
 
     and the gate leaves it not ready.
 
@@ -4441,6 +4433,12 @@ Feature: Export invoices to CSV
     when there is one,
 
     says why a split couldn't be proposed.
+
+    An oversized item that passes every check still starts,
+
+    and gets one comment per item text saying why a split couldn't be proposed (PBI 153),
+
+    unless the coding model gave no answer.
 
     A coding-model run that fails or times out isn't an answer:
 
@@ -5487,7 +5485,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       or it's without the opt-in label,
 
-      because the owner took it off or a split of a factory-filed item filed it unlabelled.
+      because the owner took it off or a split of a factory-filed item filed it unlabelled before PBI 153.
 
       A Split parent with none kept,
 

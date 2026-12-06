@@ -3839,6 +3839,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     An invalid split,
     an unreadable reply or a failed run posts none,
     and a not-ready item's readiness comment says "a split couldn't be proposed because" and the reason.
+    A ready item whose split couldn't be proposed, for any reason but no answer,
+    still starts and gets one comment saying the same,
+    under `dedupeKey = "readiness:split-unproposed:" + itemTextHash(item) + ":" + ctx.readinessSha` (PBI 153).
     For a failed or thrown run the reason is "the coding model gave no answer".
     `splitUnanswered(split)` is true for that outcome.
     Its readiness comment goes under `dedupeKey = "readiness:split-unanswered:" + itemTextHash(item) + ":" + ctx.readinessSha`,
@@ -3920,16 +3923,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and adds each `needs` blocker it lacks.
     A child found already filed is never labelled again,
     so a label the owner took off stays off.
-    A parent the factory filed,
-    which `factoryFiled(parent)` reads from the split marker in its body,
-    files its children with no label,
-    so a split of a factory-filed child waits for the owner.
+    A parent the factory filed itself labels its children the same way,
+    so an oversized child's own children enter the factory with no owner approval (PBI 153).
     Then it posts one comment linking to every child,
     under `dedupeKey = "split-filed:" + key`,
-    from `filedComment(filed, optInLabel, optedIn)`:
-    opted-in children "carry the label and have entered the factory",
-    and removing a child's label withdraws that child;
-    otherwise none of them carries it,
+    from `filedComment(filed, optInLabel)`:
+    the children "carry the label and have entered the factory",
+    and removing a child's label withdraws that child,
     and takes the opt-in label off the parent,
     in that order,
     so a parent never loses its label before its comment is up.

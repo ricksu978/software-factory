@@ -167,6 +167,23 @@ describe("gate: an oversized item (PBI 143)", () => {
     assert.match(all[0], /a split couldn't be proposed because the coding model's reply couldn't be read/);
   });
 
+  test("a ready item whose split couldn't be proposed stays ready, and one comment says why, once per text (PBI 153)", async () => {
+    const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"] });
+    const out = await gate(s.item, s.ctx(judged(true), { split: split(true, "no") }));
+    await gate(s.item, s.ctx(judged(true), { split: split(true, "no") }));
+    assert.equal(out.ready, true);
+    const all = await s.fake.comments(s.id);
+    assert.equal(all.length, 1);
+    assert.match(all[0], /a split couldn't be proposed because the coding model's reply couldn't be read/);
+    assert.doesNotMatch(all[0], /can't start/);
+  });
+
+  test("a ready item whose split went unanswered gets no comment, since the next poll asks again (PBI 153)", async () => {
+    const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"] });
+    await gate(s.item, s.ctx(judged(true), { split: split(false, "") }));
+    assert.deepEqual(await s.fake.comments(s.id), []);
+  });
+
   test("a filed split leaves the item not ready, with no readiness comment, and the proposal says it files the children (PBI 144)", async () => {
     const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"], repo: "o/r" });
     let n = 0;

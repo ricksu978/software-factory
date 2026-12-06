@@ -322,10 +322,6 @@ Given("the factory has polled the backlog twice", long, async function () {
   await pollN(this, 2);
 });
 
-Given("the factory has polled the backlog twice more", long, async function () {
-  await pollN(this, 2);
-});
-
 When("the factory polls the backlog {int} more times", long, async function (n: number) {
   await pollN(this, n);
 });
@@ -387,18 +383,6 @@ Then("the factory holds child {string} in a state other than {string}", long, as
   assert.notEqual((await held(this, title)).state, state, `child "${title}"'s state`);
 });
 
-Then("the factory holds no item for {string} or {string}", long, async function (a: string, b: string) {
-  const c = ctx144(this);
-  polled(c);
-  const k = ctx(this);
-  const ids = c.filed.filter((i) => i.title === a || i.title === b).map((i) => i.externalId);
-  const r = await pool().query<{ title: string }>(
-    "select title from item where source_id = $1 and (external_id = any($2) or title = any($3))",
-    [k.sourceId, ids, [a, b]],
-  );
-  assert.deepEqual(r.rows.map((x) => x.title), [], "the factory holds items for the grandchildren");
-});
-
 Then("each child's history starts with a move to {string}", long, async function (state: string) {
   const c = ctx144(this);
   polled(c);
@@ -454,20 +438,7 @@ Then(/^child "([^"]*)" (?:doesn't|no longer) carr(?:y|ies) the label "([^"]*)"$/
   assert.ok(!(await labelled(this, title, label)), `child "${title}" carries "${label}"`);
 });
 
-Then("none of child {string}'s sub-issues carries the label {string}", async function (title: string, label: string) {
-  const c = ctx144(this);
-  const kids = c.subIssues.get(child(this, title).externalId) ?? [];
-  assert.ok(kids.length > 0, `child "${title}" has no sub-issues`);
-  for (const id of kids) assert.ok(!(await boardItem(c, id)).labels.includes(label), `"${titleOf(c, id)}" carries "${label}"`);
-});
-
 // --- A child's own split -------------------------------------------------------------------------------------------
-
-Then(/^child "([^"]*)" has (\d+) sub-issues?$/, function (title: string, n: string) {
-  const c = ctx144(this);
-  const kids = (c.subIssues.get(child(this, title).externalId) ?? []).map((id) => titleOf(c, id));
-  assert.equal(kids.length, Number(n), `child "${title}"'s sub-issues: ${kids.join(", ") || "none"}`);
-});
 
 // Shared with PBI 153.
 Then("child {string} has these sub-issues, in order:", async function (title: string, table: DataTable) {
@@ -514,8 +485,3 @@ Then("that comment doesn't ask the owner to add the label {string} to a child", 
   assert.deepEqual(asks, [], `the comment asks the owner to add "${label}" to a child:\n${body}`);
 });
 
-Then("that comment says none of the children carries the label {string}", async function (label: string) {
-  const body = await thatComment(this);
-  const says = sentences(body).some((s) => namesLabel(s, label) && /\b(carr(y|ies)|ha(s|ve))\b/i.test(s) && negated(s));
-  assert.ok(says, `the comment doesn't say none of the children carries "${label}":\n${body}`);
-});

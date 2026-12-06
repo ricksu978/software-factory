@@ -1,9 +1,9 @@
 // Filing a proposed split as child PBIs (PBI 144). Once the gate has posted a valid split on an oversized parent, it
 // files each child as an issue in the parent's repo: a sub-issue of the parent, on the parent's board in the backlog
 // status, and blocked by the earlier children it needs. Each child carries the opt-in label as it's filed, so it
-// enters the factory like any item (PBI 237), unless the parent is itself a child the factory filed: then its children
-// carry no label and wait for the owner, so a split can't keep splitting without a person looking. Then the parent
-// loses its opt-in label and gets one comment linking to each child.
+// enters the factory like any item with no owner action (PBI 237), the children of a child the factory filed too, so
+// an oversized child is split the same way (PBI 153). Then the parent loses its opt-in label and gets one comment
+// saying its children went into the factory and linking to each one.
 import { createHash } from "node:crypto";
 import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import { itemTextHash, type SplitChild } from "./split.ts";
@@ -140,14 +140,12 @@ export function childBody(parent: FactoryItem, child: SplitChild, n: number, hea
 }
 
 /**
- * The parent's one comment once every child is filed: a link to each child, and whether the children have entered the
- * factory (`optedIn`) or wait for the owner to add the label.
+ * The parent's one comment once every child is filed: a link to each child, and that the children have entered the
+ * factory with the opt-in label (PBI 153).
  */
-export function filedComment(filed: ChildIssue[], optInLabel: string, optedIn: boolean): string {
+export function filedComment(filed: ChildIssue[], optInLabel: string): string {
   const list = filed.map((c, i) => `${i + 1}. [${c.title}](${c.url})`).join("\n");
-  const how = optedIn
-    ? `Each of them carries the \`${optInLabel}\` label and has entered the factory. Removing the \`${optInLabel}\` label from a child withdraws that child.`
-    : `None of them carries the \`${optInLabel}\` label, because the factory filed this item from a split of its own. Add it to a child when it should enter the factory.`;
+  const how = `Each of them carries the \`${optInLabel}\` label and has entered the factory. Removing the \`${optInLabel}\` label from a child withdraws that child.`;
   return `The factory filed this item's split as ${filed.length} child items:\n\n${list}\n\n${how} This item has left the factory.\n`;
 }
 
@@ -188,8 +186,7 @@ export async function fileSplit(parent: FactoryItem, children: SplitChild[], ada
   const repo = parent.repo!;
   const key = splitKey(parent);
   const { subs, found } = prior;
-  const optedIn = !factoryFiled(parent);
-  const labels = optedIn ? [deps.optInLabel] : [];
+  const labels = [deps.optInLabel];
   const filed: ChildIssue[] = [];
   for (const [i, child] of children.entries()) {
     const issue = found[i] ?? (await board.createIssue(repo, child.title, childBody(parent, child, i + 1, deps.criteriaHeading), labels));
@@ -207,7 +204,7 @@ export async function fileSplit(parent: FactoryItem, children: SplitChild[], ada
     }
   }
   // The comment goes before the label comes off: a parent without its label is never gated again to post it.
-  await adapter.comment(parent.externalId, filedComment(filed, deps.optInLabel, optedIn), `split-filed:${key}`);
+  await adapter.comment(parent.externalId, filedComment(filed, deps.optInLabel), `split-filed:${key}`);
   await board.removeLabel(parent.externalId, deps.optInLabel);
   return filed;
 }

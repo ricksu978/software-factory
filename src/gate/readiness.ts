@@ -438,6 +438,13 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
       ? `readiness:split-unanswered:${itemTextHash(item)}:${ctx.readinessSha}`
       : `readiness:${item.updatedAt}:${ctx.readinessSha}${rulesApproved ? ":rules-approved" : ""}`;
     await ctx.adapter.comment(item.externalId, body, key);
+  } else if (split && !split.proposed && !splitUnanswered(split)) {
+    // PBI 153: an oversized item whose split isn't sound still starts (PBI 143), and one comment per text says why it
+    // wasn't split, as a child the factory filed and found oversized would otherwise start with no word. A split that
+    // went unanswered says nothing: the poller asks again on the next poll.
+    await ctx.adapter.comment(item.externalId,
+      `The factory can start this item. It passed every readiness check. The judge found it too big for one Sprint, but a split couldn't be proposed because ${split.reason}.\n`,
+      `readiness:split-unproposed:${itemTextHash(item)}:${ctx.readinessSha}`);
   }
   return { ready: failed.length === 0, results, oversized, split, ruleChanges, ...(proposed ? { proposed } : {}) };
 }
