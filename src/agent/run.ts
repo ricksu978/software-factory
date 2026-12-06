@@ -55,6 +55,8 @@ const TEST_NAME = /(^|[^a-z0-9])(test|tests|bdd|spec|specs|e2e|cucumber)([^a-z0-
 const RUNNERS = new Set(["jest", "vitest", "mocha", "pytest", "py.test", "cucumber", "cucumber-js", "rspec", "tox", "ava", "tap", "karma"]);
 /** Words before a segment's program that don't change what it runs. */
 const PREFIXES = new Set(["nohup", "setsid", "time", "env", "exec", "command", "nice", "stdbuf"]);
+/** Options of npm, pnpm, yarn and bun that take a value as the next word, before the subcommand. */
+const PM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--dir", "--cwd", "--filter", "-F", "--workspace", "-w"]);
 /** Shell words that start a loop or a test of a condition: a command holding one is the agent's own wait, not a run. */
 const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi", "elif", "else"]);
 
@@ -71,14 +73,33 @@ function segments(command: string): string[][] {
 /** Whether one simple command's words run a test suite: by its program, not by a word anywhere in it. */
 function runsTests(words: string[]): boolean {
   let i = 0;
-  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!) || PREFIXES.has(words[i]!) || (words[i]!.startsWith("-") && i > 0))) i++;
+  for (;;) {
+    const w = words[i];
+    if (w === undefined) break;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || PREFIXES.has(w) || (w.startsWith("-") && i > 0)) { i++; continue; }
+    if (w === "timeout") {
+      // `timeout [options] DURATION command`: -s and -k take a value, as their long forms do without `=`.
+      i++;
+      while (words[i]?.startsWith("-")) i += ["-s", "-k", "--signal", "--kill-after"].includes(words[i]!) ? 2 : 1;
+      i++;
+      continue;
+    }
+    break;
+  }
   const prog = (words[i] ?? "").split("/").pop()!;
-  const rest = words.slice(i + 1).filter((w) => !w.startsWith("-"));
   const flags = words.slice(i + 1);
+  const pm = prog === "npm" || prog === "pnpm" || prog === "yarn" || prog === "bun";
+  const rest: string[] = [];
+  for (let j = 0; j < flags.length; j++) {
+    const f = flags[j]!;
+    if (!f.startsWith("-")) rest.push(f);
+    // A package manager's option that takes a value, such as `--prefix web`, holds no subcommand.
+    else if (pm && rest.length === 0 && PM_VALUE_OPTIONS.has(f)) j++;
+  }
   if (RUNNERS.has(prog)) return true;
   if (prog === "npx" || prog === "pnpx" || prog === "bunx") return rest.length > 0 && runsTests(rest);
   if (prog === "playwright") return rest[0] === "test";
-  if (prog === "npm" || prog === "pnpm" || prog === "yarn" || prog === "bun") {
+  if (pm) {
     const [sub, script] = rest;
     if (sub === "test" || sub === "t") return true;
     if (sub === "run" || sub === "run-script") return script !== undefined && TEST_NAME.test(script);
@@ -119,13 +140,14 @@ export function backgroundTestRun(input: unknown): string | null {
 }
 
 /**
- * PBI 437: the command of a foreground Bash call that sends a test run to the background itself, with `&` or `nohup`,
+ * PBI 437: the command of a Bash call, foreground or run_in_background, that sends a test run to the background itself, with `&` or `nohup`,
  * or null. Such a run would stay in the agent's shell, out of the cell's hands, so the agent is told to start it again
  * with `run_in_background`.
  */
 export function shellBackgroundedTestRun(input: unknown): string | null {
   const i = input as { command?: unknown; run_in_background?: unknown } | null;
-  if (!i || i.run_in_background === true || typeof i.command !== "string") return null;
+  // Whichever way the call is made: a `&` in a run_in_background call still leaves the run behind once its shell exits.
+  if (!i || typeof i.command !== "string") return null;
   return backgrounds(i.command) && isTestRun(i.command) ? i.command : null;
 }
 

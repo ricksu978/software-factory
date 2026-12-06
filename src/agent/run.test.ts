@@ -391,6 +391,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     const runs: string[] = [];
     const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
     for (const input of [{ command: "npm run bdd > /tmp/bdd.log 2>&1 &" }, { command: "nohup npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: false },
+      { command: "npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: true }, { command: "timeout 900 npm run bdd > /tmp/bdd.log 2>&1 &" },
       { command: `(npm run bdd > /tmp/bdd.log 2>&1; echo "exit:$?" >> /tmp/bdd.log) &` }]) {
       const out = await hook(input) as any;
       assert.equal(out.hookSpecificOutput.permissionDecision, "deny", input.command);
@@ -400,9 +401,10 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   });
 
   test("a command is a test run by the program it runs, not by a word in it", () => {
-    for (const c of ["npm test", "npm run bdd 2>&1 | tee /tmp/bdd.log", "cd web && npx cucumber-js", "CI=1 npm run test:unit", "pytest -q", "python -m pytest", "node --test src", "make test", "npx playwright test"])
+    for (const c of ["npm test", "npm run bdd 2>&1 | tee /tmp/bdd.log", "cd web && npx cucumber-js", "CI=1 npm run test:unit", "pytest -q", "python -m pytest", "node --test src", "make test", "npx playwright test",
+      "timeout 900 npm run bdd", "timeout -k 10 -s KILL 15m npm test", "npm --prefix web test", "pnpm -C web run test:unit", "yarn --cwd web test"])
       assert.ok(isTestRun(c), c);
-    for (const c of [`until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, "tail -f /tmp/test.log", "cat /tmp/bdd.log", "npm run dev", "grep -n spec src/a.ts", "sleep 30; cat test.log"])
+    for (const c of [`until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, "tail -f /tmp/test.log", "cat /tmp/bdd.log", "npm run dev", "grep -n spec src/a.ts", "sleep 30; cat test.log", "timeout 5 tail -f /tmp/test.log", "npm --prefix test run dev"])
       assert.ok(!isTestRun(c), c);
   });
 
