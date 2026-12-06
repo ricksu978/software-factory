@@ -5,6 +5,7 @@ import type pg from "pg";
 import { parse } from "yaml";
 import { seedOwner } from "../../scripts/seed-owner.ts";
 import { createPool, migrate } from "./db.ts";
+import { localIssuer, readRealm, realmTestOwner } from "./keycloak-owner.ts";
 
 type Source = { repo: string; installationId: number; owner: { type: "user" | "org"; login: string }; projectNumber: number; fieldMap: unknown; trustedBot?: string };
 
@@ -61,20 +62,21 @@ async function ensurePrincipal(pool: pg.Pool, { principal, role }: PrincipalGran
   await pool.query(`grant ${role} to "${principal.replaceAll('"', '""')}"`);
 }
 
-async function upsertDevOwner(pool: pg.Pool, login: string): Promise<void> {
-  await pool.query(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', $1, $1, 'owner', true)
-     on conflict (provider, subject) do update set github_login = excluded.github_login, role = 'owner', product_owner = true`,
-    [login],
-  );
+/** The local Keycloak realm's test owner: the realm's issuer and the subject the realm import gives it. */
+async function localOwner(env: NodeJS.ProcessEnv): Promise<{ issuer: string; subject: string }> {
+  const owner = realmTestOwner(readRealm());
+  return { issuer: await localIssuer(env, owner.realm), subject: owner.subject };
 }
 
 export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (args[0] === "seed-owner") {
     const pool = createPool(env.FACTORY_DB_URI);
     try {
-      await migrate(pool);
+      // The seed goes in before 025 and commits, so its replaces= can give a user known only by a provider an issuer
+      // that 025 needs to find before it drops provider. Then the rest of the migrations run.
+      await migrate(pool, {}, "025");
       await seedOwner(pool, args.slice(1));
+      await migrate(pool);
       return 0;
     } catch (e) {
       console.error((e as Error).message);
@@ -89,17 +91,28 @@ export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<numb
   }
   const pool = createPool(env.FACTORY_DB_URI);
   try {
-    await migrate(pool);
+    // Locally the realm's test owner is the owner (redesign step 5), keyed by issuer and subject, so someone can sign
+    // in through Keycloak as an owner. The issuer comes first: under floating ports a Keycloak that doesn't answer
+    // fails migrate before it changes anything.
+    const local = env.FACTORY_ENV === "local" ? await localOwner(env) : undefined;
+    // Migration 025 moves the dev owner of earlier versions onto this owner, in the transaction that drops provider.
+    await migrate(pool, local ? { "factory.owner_issuer": local.issuer, "factory.owner_subject": local.subject } : {});
     for (const g of principalGrants(env)) await ensurePrincipal(pool, g);
     const sources = env.FACTORY_SOURCES ?? "config/sources.yml";
     if (existsSync(sources)) await upsertSources(pool, sources);
-    if (env.FACTORY_ENV === "local") {
-      if (env.FACTORY_DEV_LOGIN) await upsertDevOwner(pool, env.FACTORY_DEV_LOGIN);
+    if (local) {
+      // The owner holds FACTORY_DEV_LOGIN as its GitHub login, so its /approve comments and reviews count (step 9).
+      const login = env.FACTORY_DEV_LOGIN ? [`github-login=${env.FACTORY_DEV_LOGIN}`, "product-owner"] : [];
+      await seedOwner(pool, [`issuer=${local.issuer}`, `subject=${local.subject}`, ...login]);
       // Keeps PBI 2's restart scenario working: each local run adds one probe row.
       await pool.query("create table if not exists probe_runs (id serial primary key, at timestamptz not null default now())");
       await pool.query("insert into probe_runs default values");
     }
     return 0;
+  } catch (e) {
+    // The stack too: this catches every step of migrate, not just the Keycloak lookup.
+    console.error((e as Error).stack ?? String(e));
+    return 1;
   } finally {
     await pool.end();
   }

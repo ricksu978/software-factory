@@ -10,22 +10,28 @@ import type { FactoryItem } from "../../src/adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../../src/agent/run.ts";
 import type { ItemState } from "../../src/core/states.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../src/gate/file-split.ts";
-import { gate } from "../../src/gate/readiness.ts";
-import { SPLIT_HEADING, type SplitOutcome } from "../../src/gate/split.ts";
+import { gate, type GateContext } from "../../src/gate/readiness.ts";
+import { itemTextHash, SPLIT_HEADING, type SplitChild, type SplitOutcome } from "../../src/gate/split.ts";
 import { loadPolicy, type Policy } from "../../src/policy/policy.ts";
-import { readinessItemHash } from "../../src/watcher/poller.ts";
 
 const HEADING = "Acceptance criteria";
 export const DOR = "- [ ] Has a title\n";
 
 type Fake = ReturnType<typeof fakeBacklog>;
-/** The item's state in the state machine, and the readiness item hash (open dependencies included) it was gated at. */
+/** The item's state in the state machine, and the item text hash it was gated at. */
 type State = { state: ItemState; hash: string };
 export type Issue = ChildIssue & { repo: string; labels: string[] };
 type Refusal = "file" | "sub-issue" | "board" | "block" | "comment";
 
 export type Ctx = {
   fake: Fake;
+  /** The repo's .factory/dor.md, which a step may change between polls (PBI 202). */
+  dor: string;
+  /**
+   * The splits kept for filing, by item text hash, as the poller keeps them in the database (PBI 144's splits store).
+   * Unset, the gate is given no store, as PBI 144's own scenarios run. It survives a restart.
+   */
+  kept?: Map<string, SplitChild[]>;
   repo: string;
   label: string;
   backlogStatus: string;
@@ -63,15 +69,48 @@ export type Ctx = {
   /** A step's setting that waits for its child to exist, such as the owner labelling a child that wasn't filed. */
   errors: unknown[];
   polls: number;
+  /**
+   * What a poll runs instead of this file's in-memory pass, for the scenarios that set it; unset, a poll is the
+   * in-memory pass below. PBI 237's and PBI 225's scenarios poll with the real poller, store and scheduler, on this
+   * file's board, repo and refusals, so the steps the features share read the same context. A driver counts its own
+   * poll in `polls`.
+   */
+  driver?: (c: Ctx) => Promise<void>;
+  /** PBI 226: other parents, by external id, the judge also finds oversized. */
+  alsoOversized?: Set<string>;
+  /** PBI 226: the coding model's reply for a parent whose title its prompt names, before `reply`. */
+  replies?: { title: string; reply: string }[];
+  /**
+   * PBI 226: titles of children the board files without the labels the factory asks for, as every child was filed
+   * before PBI 237 gave children the opt-in label, so a child can still be one that never entered the factory.
+   */
+  unlabelled?: Set<string>;
+  /** PBI 264: a scripted judge that replaces this harness's, which passes every line. */
+  judgeOverride?: (item: FactoryItem, dor: Policy) => Promise<string>;
+  /** PBI 264: a scripted coding model that replaces this harness's, which always answers `reply`. */
+  agentOverride?: (a: AgentArgs) => Promise<AgentResult>;
+  /** PBI 264: more of the gate's context, such as the App's missing permissions. */
+  gateExtras?: Partial<GateContext>;
+  /** PBI 264: every body the factory wrote over an issue, in order. */
+  edits: { externalId: string; body: string }[];
+  /** PBI 264: issues the factory's App opened other than through filing a split. */
+  appOpened: Set<string>;
+  /** PBI 264: issues whose body a person edited. */
+  personEdited: Set<string>;
+  /** PBI 264: the in-memory pass takes up a Queued child even while an earlier child it needs is open. */
+  ignoreBlockers?: boolean;
+  /** PBI 227: the issue numbers the repo gives the next filed children, in order. Empty, the fake board numbers them. */
+  ids: string[];
 };
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi144?: Ctx };
   w.pbi144 ??= {
-    fake: fakeBacklog(), repo: "", label: "factory", backlogStatus: "Backlog", criteria: [], oversized: false, reply: "",
+    fake: fakeBacklog(), dor: DOR, repo: "", label: "factory", backlogStatus: "Backlog", criteria: [], oversized: false, reply: "",
     childReplies: new Map(), oversizedChildren: new Set(), failedChildren: new Map(), judged: [],
     requests: [], states: new Map(), seen: new Map(), runs: new Set(), started: new Set(), stages: new Map(), wip: 1,
     filed: [], subIssues: new Map(), board: new Map(), blocks: new Map(), refusals: [], errors: [], polls: 0,
+    edits: [], appOpened: new Set(), personEdited: new Set(), ids: [],
   };
   return w.pbi144;
 }
@@ -86,7 +125,7 @@ export function splitReply(table: DataTable): string {
 export const titleOf = (c: Ctx, id: string) => c.filed.find((i) => i.externalId === id)?.title ?? `#${id}`;
 
 /** Throws once for the first matching refusal, then forgets it. */
-function refuse(c: Ctx, kind: Refusal, title: string, blocker?: string): void {
+export function refuse(c: Ctx, kind: Refusal, title: string, blocker?: string): void {
   const at = c.refusals.findIndex((r) => r.kind === kind && r.title === title && (r.blocker === undefined || r.blocker === blocker));
   if (at === -1) return;
   c.refusals.splice(at, 1);
@@ -99,15 +138,19 @@ export async function replaceItem(c: Ctx, id: string, change: (fi: FactoryItem) 
   await c.fake.seed({ ...fi, ...change(fi), externalId: id });
 }
 
-function scriptedBoard(c: Ctx): SplitBoard {
+export function scriptedBoard(c: Ctx): SplitBoard {
   const issue = (id: string): ChildIssue => {
     const found = c.filed.find((i) => i.externalId === id);
     assert.ok(found, `no filed issue ${id}`);
     return { externalId: found.externalId, title: found.title, url: found.url };
   };
   return {
+    // As GitHub's adapter does, each sub-issue comes with its body and whether the App opened it, so a child filed
+    // before its parent's move to Split recorded it is found by its split marker (PBI 226, PBI 228).
     async subIssues(parentId) {
-      return (c.subIssues.get(parentId) ?? []).map(issue);
+      return Promise.all((c.subIssues.get(parentId) ?? []).map(async (id) => ({
+        ...issue(id), body: (await c.fake.adapter.getItem(id))?.body ?? "", openedByApp: true,
+      })));
     },
     async findIssues(repo, text) {
       const out: ChildIssue[] = [];
@@ -118,13 +161,14 @@ function scriptedBoard(c: Ctx): SplitBoard {
       return out;
     },
     // A label filed with the issue (PBI 153) is the issue's from the start, so the next listing sees it.
-    async createIssue(repo: string, title: string, body: string, labels: string[] = []) {
+    async createIssue(repo, title, body, labels = []) {
       refuse(c, "file", title);
+      const next = c.ids.shift();
       const externalId = await c.fake.seed({
-        title, body, acceptanceCriteria: acceptanceCriteria(body, HEADING), labels: [...labels], repo, status: "", fields: {},
+        ...(next ? { externalId: next } : {}), title, body, acceptanceCriteria: acceptanceCriteria(body, HEADING), labels: c.unlabelled?.has(title) ? [] : [...labels], repo, status: "", fields: {},
       });
       const url = `https://github.com/${repo}/issues/${externalId}`;
-      c.filed.push({ externalId, title, url, repo, labels: [...labels] });
+      c.filed.push({ externalId, title, url, repo, labels: c.unlabelled?.has(title) ? [] : [...labels] });
       return { externalId, title, url };
     },
     async addSubIssue(parentId, childId) {
@@ -153,27 +197,48 @@ function scriptedBoard(c: Ctx): SplitBoard {
     async removeLabel(id, label) {
       await replaceItem(c, id, (fi) => ({ labels: fi.labels.filter((l) => l !== label) }));
     },
+    async authorship(id) {
+      return {
+        openedByApp: c.filed.some((i) => i.externalId === id) || c.appOpened.has(id),
+        editedByOthers: c.personEdited.has(id),
+        editedByApp: c.edits.some((e) => e.externalId === id),
+      };
+    },
+    async editBody(id, body) {
+      c.edits.push({ externalId: id, body });
+      await replaceItem(c, id, (fi) => ({
+        body, acceptanceCriteria: acceptanceCriteria(body, HEADING), updatedAt: new Date(Date.parse(fi.updatedAt) + 1000).toISOString(),
+      }));
+    },
   };
 }
 
-/** The coding model answers the parent's split with `reply`, and a child's with that child's own reply, if any. */
-function agent(c: Ctx, fi: FactoryItem) {
-  const text = fi.externalId === c.parentId ? c.reply : (c.childReplies.get(fi.title) ?? "");
+/**
+ * The coding model answers a parent whose title its prompt names with that parent's reply (PBI 226), and otherwise a
+ * parent's split with `reply`. Given the item it splits, it answers a child (any item but a parent) with that child's
+ * own reply, if any, and a child without one gets no split (PBI 153).
+ */
+export function agent(c: Ctx, fi?: FactoryItem) {
   return async (a: AgentArgs): Promise<AgentResult> => {
     c.requests.push(a);
+    const child = fi && fi.externalId !== c.parentId && !c.alsoOversized?.has(fi.externalId);
+    const own = child ? (c.childReplies.get(fi.title) ?? "") : c.reply;
+    const text = c.replies?.find((r) => a.prompt.includes(JSON.stringify(r.title)))?.reply ?? own;
     return { ok: true, text, costUsd: 0, tokensIn: 0, tokensOut: 0, model: a.model, limit: null, usage: null, transcript: "" };
   };
 }
 
 /**
- * The judge passes every dor.md line and raises no flag; only the parent, once set so, is oversized. A child set
- * oversized is oversized too, and a child set to fail fails line 1 for its reason (PBI 153).
+ * The judge passes every dor.md line and raises no flag; only the parent, once set so, is oversized, and any other
+ * parent set so (PBI 226). A child set oversized is oversized too, and a child set to fail fails line 1 for its reason
+ * (PBI 153).
  */
-function judge(c: Ctx) {
+export function judge(c: Ctx) {
   return async (item: FactoryItem, dor: Policy) => {
     c.judged.push({ id: item.externalId, dor });
-    const fails = item.externalId === c.parentId ? undefined : c.failedChildren.get(item.title);
-    const oversized = item.externalId === c.parentId ? c.oversized : c.oversizedChildren.has(item.title);
+    const isParent = item.externalId === c.parentId;
+    const fails = isParent ? undefined : c.failedChildren.get(item.title);
+    const oversized = (isParent ? c.oversized : c.oversizedChildren.has(item.title)) || (c.alsoOversized?.has(item.externalId) ?? false);
     return [
       ...dor.criteria.map((cr) => JSON.stringify(
         cr.index === 1 && fails !== undefined ? { index: cr.index, status: "failed", reason: fails } : { index: cr.index, status: "passed", reason: "ok" },
@@ -184,7 +249,7 @@ function judge(c: Ctx) {
 }
 
 /** The items `id` is blocked by that are still open, as the adapter's openDependencies reads them. */
-async function openDepsOf(c: Ctx, id: string): Promise<string[]> {
+export async function openDepsOf(c: Ctx, id: string): Promise<string[]> {
   const open: string[] = [];
   for (const b of c.blocks.get(id) ?? []) if (!(await c.fake.adapter.getItem(b))?.closed) open.push(b);
   return open;
@@ -192,23 +257,24 @@ async function openDepsOf(c: Ctx, id: string): Promise<string[]> {
 
 /**
  * One poll. As in the poller, an item that leaves the backlog is dropped (here every state counts, so putting the
- * label back always re-gates the item), a NotReady item whose text or open dependencies changed is gated again, and
- * every Eligible item is gated. A gate that throws leaves its item Eligible for the next poll, as the poller's `each`
- * does.
+ * label back always re-gates the item), a NotReady item whose text changed is gated again, and every Eligible item is
+ * gated. A gate that throws leaves its item Eligible for the next poll, as the poller's `each` does.
  */
 export async function poll(c: Ctx): Promise<void> {
-  const dor = await loadPolicy(async (p) => (p === ".factory/dor.md" ? DOR : null), "dor");
-  // The board's issues are the parent and every filed child. They're read one by one rather than through the fake's
-  // listEligible, which knows only its own opt-in label, so a repo's own label (PBI 153) is the one that counts.
-  const board: FactoryItem[] = [];
-  for (const id of [c.parentId!, ...c.filed.map((i) => i.externalId)]) board.push(await item(c, id));
-  const listed = board.filter((fi) => !fi.closed && fi.labels.includes(c.label));
+  if (c.driver) return c.driver(c);
+  const dor = await loadPolicy(async (p) => (p === ".factory/dor.md" ? c.dor : null), "dor");
+  // The board's issues are what the fake's listEligible lists, plus the parent and every filed child. Those are read
+  // one by one, since listEligible knows only the fake's own opt-in label and a repo's own label (PBI 153) is the one
+  // that counts.
+  const board = new Map((await c.fake.adapter.listEligible(null)).items.map((fi) => [fi.externalId, fi]));
+  for (const id of [...(c.parentId ? [c.parentId] : []), ...c.filed.map((i) => i.externalId)]) board.set(id, await item(c, id));
+  const listed = [...board.values()].filter((fi) => !fi.closed && fi.labels.includes(c.label));
   const ids = new Set(listed.map((fi) => fi.externalId));
   for (const id of [...c.states.keys()]) if (!ids.has(id)) c.states.delete(id);
   for (const fi of listed) {
     const st = c.states.get(fi.externalId);
     if (!st) c.states.set(fi.externalId, { state: "Eligible", hash: "" });
-    else if (st.state === "NotReady" && st.hash !== readinessItemHash(fi, await openDepsOf(c, fi.externalId))) st.state = "Eligible";
+    else if (st.state === "NotReady" && st.hash !== itemTextHash(fi)) st.state = "Eligible";
   }
   const file: FileSplitDeps = { board: scriptedBoard(c), optInLabel: c.label, backlogStatus: c.backlogStatus, criteriaHeading: HEADING };
   const adapter = {
@@ -224,17 +290,35 @@ export async function poll(c: Ctx): Promise<void> {
     try {
       const openDeps = await openDepsOf(c, fi.externalId);
       const out = await gate(fi, {
-        readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true, openDeps,
-        judge: judge(c), adapter, split: { sop: { models: { coding: "coding-model" } }, agent: agent(c, fi), seen: c.seen, file },
+        readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true,
+        judge: c.judgeOverride ?? judge(c), adapter,
+        split: { sop: { models: { coding: "coding-model" } }, agent: c.agentOverride ?? agent(c, fi), seen: c.seen, file, effort: async () => "medium" },
+        ...(c.kept ? { splits: keptStore(c.kept) } : {}),
+        ...c.gateExtras,
       });
       st.state = out.ready ? "Queued" : "NotReady";
-      st.hash = readinessItemHash(fi, openDeps);
-      if (out.ready) c.runs.add(fi.externalId);
+      st.hash = itemTextHash(fi);
+      // The scheduler takes up a Queued item only once nothing blocks it (PBI 237: the gate no longer judges blockers).
+      if (out.ready && (openDeps.length === 0 || c.ignoreBlockers)) c.runs.add(fi.externalId);
     } catch (e) {
       c.errors.push(e);
     }
   }
   c.polls++;
+}
+
+/** An in-memory stand-in for the poller's splits store: one split per item text, and the first one kept wins. */
+function keptStore(kept: Map<string, SplitChild[]>) {
+  return {
+    async get(fi: FactoryItem) {
+      return kept.get(itemTextHash(fi)) ?? null;
+    },
+    async keep(fi: FactoryItem, children: SplitChild[]) {
+      const key = itemTextHash(fi);
+      if (!kept.has(key)) kept.set(key, children);
+      return kept.get(key)!;
+    },
+  };
 }
 
 export function polled(c: Ctx): void {
@@ -289,10 +373,15 @@ Given("a repo {string} whose board's backlog status is {string} and whose opt-in
   c.label = label;
 });
 
-Given("a parent issue {string} in {string} on that board, carrying the label {string}", async function (title: string, repo: string, label: string) {
+Given("a parent issue {string} in {string} on that board, carrying the label {string}", async function (named: string, repo: string, label: string) {
   const c = ctx(this);
+  // A name that starts "#N " gives the issue its number too (PBI 227).
+  const m = /^#(\d+) (.+)$/.exec(named);
+  const title = m ? m[2] : named;
   c.parentTitle = title;
-  c.parentId = await c.fake.seed({ title, body: `Redesign the checkout so a shopper can pay more ways.`, acceptanceCriteria: [], labels: [label], repo, status: c.backlogStatus });
+  c.parentId = await c.fake.seed({
+    ...(m ? { externalId: m[1] } : {}), title, body: `Redesign the checkout so a shopper can pay more ways.`, acceptanceCriteria: [], labels: [label], repo, status: c.backlogStatus,
+  });
   c.board.set(c.parentId, c.backlogStatus);
 });
 
@@ -442,21 +531,6 @@ Then("child {string} is blocked by {string} and {string} only", async function (
 });
 
 // --- Labels and runs -----------------------------------------------------------------------------------------------
-
-Then("none of the parent's sub-issues carries the label {string}", async function (label: string) {
-  const c = ctx(this);
-  polled(c);
-  for (const id of c.subIssues.get(c.parentId!) ?? []) {
-    assert.ok(!(await item(c, id)).labels.includes(label), `child "${titleOf(c, id)}" carries "${label}"`);
-  }
-});
-
-Then("the factory has started no run for any of the parent's sub-issues", function () {
-  const c = ctx(this);
-  polled(c);
-  const started = (c.subIssues.get(c.parentId!) ?? []).filter((id) => c.runs.has(id));
-  assert.deepEqual(started.map((id) => titleOf(c, id)), []);
-});
 
 Then("the factory takes up child {string}", function (title: string) {
   const c = ctx(this);

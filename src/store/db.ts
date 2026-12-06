@@ -14,9 +14,11 @@ const migrationsDir = join(import.meta.dirname, "..", "..", "db", "migrations");
  * migrate, the webhook) would still emit an unhandled `error` on the client. Each client therefore gets its own
  * listener when it connects. It logs only while the client is checked out, since the pool logs idle losses. The query in
  * flight still rejects, and on release the pool drops the dead client because it is no longer queryable.
+ * Every connection runs with JIT off. The factory's queries are small, and the claim order's recursive CTE (PBI 320)
+ * crosses the JIT cost threshold on any table, so compiling it cost tens of milliseconds on every scheduler tick.
  */
-export function createPool(url?: string): pg.Pool {
-  const pool = url ? new pg.Pool({ connectionString: url }) : azurePool();
+export function createPool(url?: string, opts: PoolOptions = {}): pg.Pool {
+  const pool = url ? new pg.Pool({ connectionString: url, options: NO_JIT, onConnect: opts.onConnect }) : azurePool(opts);
   pool.on("error", (e) => console.error("database connection lost, the pool will open a fresh one:", e.message));
   const checkedOut = new WeakSet<pg.PoolClient>();
   pool.on("acquire", (c) => checkedOut.add(c));
@@ -29,7 +31,18 @@ export function createPool(url?: string): pg.Pool {
   return pool;
 }
 
-function azurePool(): pg.Pool {
+/** The startup option each connection sends, so a session's queries are never JIT-compiled. */
+const NO_JIT = "-c jit=off";
+
+export type PoolOptions = {
+  /**
+   * Runs on each new connection before the pool hands it out. pg-pool waits for it, and when it rejects, the pool ends
+   * that connection and the checkout, or the query that asked for it, fails with its error. Nothing runs on that client.
+   */
+  onConnect?: (client: pg.ClientBase) => Promise<void>;
+};
+
+function azurePool(opts: PoolOptions): pg.Pool {
   const credential = new DefaultAzureCredential();
   return new pg.Pool({
     host: process.env.PGHOST,
@@ -37,23 +50,29 @@ function azurePool(): pg.Pool {
     database: process.env.PGDATABASE,
     ssl: true,
     password: async () => (await credential.getToken("https://ossrdbms-aad.database.windows.net/.default")).token,
+    options: NO_JIT,
+    onConnect: opts.onConnect,
   });
 }
 
 /**
  * Applies db/migrations/*.sql in name order, each once, under a session advisory lock so two migrators can't race.
  * The connection is destroyed on release, which drops the lock, so a dropped connection can't hide the real error.
+ * Each migration's transaction sees `settings` through current_setting(), as 025 reads the local Keycloak owner.
+ * With `before`, it stops at the first migration whose name doesn't sort before it, as seed-owner stops short of 025.
  */
-export async function migrate(pool: pg.Pool): Promise<void> {
+export async function migrate(pool: pg.Pool, settings: Record<string, string> = {}, before?: string): Promise<void> {
   const c = await pool.connect();
   try {
     await c.query("select pg_advisory_lock(7400)");
     await c.query("create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())");
     const done = new Set((await c.query<{ name: string }>("select name from schema_migrations")).rows.map((r) => r.name));
     for (const name of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
+      if (before !== undefined && name >= before) break;
       if (done.has(name)) continue;
       await c.query("begin");
       try {
+        for (const [k, v] of Object.entries(settings)) await c.query("select set_config($1, $2, true)", [k, v]);
         await c.query(readFileSync(join(migrationsDir, name), "utf8"));
         await c.query("insert into schema_migrations (name) values ($1)", [name]);
         await c.query("commit");
@@ -74,7 +93,7 @@ export function inTx(c: pg.PoolClient): boolean {
   return afterCommit.has(c);
 }
 
-/** Queues work that must run only once the surrounding withTx commits, such as onTransition hooks. */
+/** Queues work that must run only once the surrounding withTx commits, such as a transition's console line. */
 export function runAfterCommit(c: pg.PoolClient, fn: () => Promise<void>): void {
   const queue = afterCommit.get(c);
   if (!queue) throw new Error("runAfterCommit needs a client inside withTx");

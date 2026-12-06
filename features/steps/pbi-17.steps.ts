@@ -124,7 +124,7 @@ export async function freshDb(world: object, wip: number): Promise<void> {
   await d.pool.query("truncate item, override, \"user\", repo cascade");
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = $1, review_capacity = 3, usage_paused_until = null", [wip]);
   await d.pool.query("insert into repo (host_adapter, url) values ('github', $1)", [`https://github.com/${REPO}`]);
-  const u = await d.pool.query<{ id: string }>("insert into \"user\" (provider, subject, role) values ('dev', 'operator', 'operator') returning id");
+  const u = await d.pool.query<{ id: string }>("insert into \"user\" (issuer, subject, role) values ('https://unsigned.test/dev', 'operator', 'operator') returning id");
   const c = ctx(world);
   c.operator = u.rows[0].id;
   // The backlog and repo host the scheduler reads, as Task 6's in-memory fakes. Absent fakes leave the tick unrun.
@@ -162,10 +162,11 @@ Given("item {string} is queued to address requested changes", long, async functi
   await need().pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'open-pr', 1, 'passed')", [run]);
 });
 
+// Asked an hour before the scenario's clock, so a scenario on a clock of its own, such as PBI 320's, keeps it waiting.
 Given("item {string} waits for an unanswered sign-off", long, async function (name: string) {
   const id = await newItem(ctx(this), name, "SignOff");
   await openRun(id, "sign-off");
-  await question(id, "sign_off", false);
+  await question(id, "sign_off", false, at(ctx(this), -60));
 });
 
 Given("item {string} waits for an unanswered sign-off asked {int} days ago", long, async function (name: string, days: number) {
@@ -183,7 +184,7 @@ Given("item {string} waits for a sign-off that has been answered", long, async f
 Given("item {string} waits for an unanswered question", long, async function (name: string) {
   const id = await newItem(ctx(this), name, "NeedsInput");
   await openRun(id, "green");
-  await question(id, "needs_input", false);
+  await question(id, "needs_input", false, at(ctx(this), -60));
 });
 
 Given("item {string} is in review", long, async function (name: string) {
@@ -244,9 +245,10 @@ Then("a cell starts for item {string}", function (name: string) {
   assert.deepEqual(c.started.map((env) => env.ITEM_ID), [c.items[name]]);
 });
 
+// A state needs no tick to read: PBI 140's and PBI 301's scenarios read it after a cell's own calls.
 Then("item {string} is {string}", long, async function (name: string, expected: string) {
   const c = ctx(this);
-  ran(c);
+  assert.ok(c.items[name], `no item ${name}`);
   assert.equal((await state(c.items[name])).state, expected);
 });
 

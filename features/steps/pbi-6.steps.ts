@@ -5,17 +5,22 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Steps record what they observe and assert only in Then, so a missing AppHost or image shows as red, not as a crash.
-// The AppHost runs with `--isolated` and FACTORY_FLOAT_PORTS=1, so Aspire picks control's and Azurite's ports, and
-// sessions in different worktrees never clash on 7400 or 7410. Two runs from the SAME worktree still share its named
+// The AppHost runs with `--isolated` and FACTORY_FLOAT_PORTS=1, so Aspire picks the services' and Azurite's ports, and
+// sessions in different worktrees never clash on pinned ports. Two runs from the SAME worktree still share its named
 // data volumes, so run these scenarios once per worktree at a time. Every aspire command names this AppHost with
-// --apphost, and control's URLs come from `aspire describe` once it's up.
+// --apphost. Since PBI 283 the scenarios look up the split services, not one combined control plane: a scenario goes
+// on only once the BFF, the API, the cell API and the worker are up, and the cell API's URL comes from
+// `aspire describe` then. Under FACTORY_ENV=local the cell API serves the probes and the cell routes cells reach.
 const repo = process.cwd();
-const APPHOST = "--apphost . --non-interactive --nologo";
-let control = "";
-let cellControl = "";
+export const APPHOST = "--apphost . --non-interactive --nologo";
+/** The split services every scenario waits for, by their AppHost resource names. */
+const SERVICES = ["bff", "api", "cell-api", "worker"];
+/** The cell API's URL on this machine, and as a cell container names it, once the AppHost is up. */
+let cellApi = "";
+let cellApiFromCell = "";
 const long = { timeout: 600_000 };
 
-type Ctx = {
+export type Ctx = {
   started: boolean;
   up?: boolean;
   runsBefore?: number | null;
@@ -26,23 +31,23 @@ type Ctx = {
   sdkOut?: string;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi6?: Ctx };
   w.pbi6 ??= { started: false };
   return w.pbi6;
 }
 
-function sh(command: string, input?: string): { status: number | null; out: string; stdout: string; stderr: string } {
+export function sh(command: string, input?: string): { status: number | null; out: string; stdout: string; stderr: string } {
   const r = spawnSync(command, { cwd: repo, shell: true, encoding: "utf8", input, env: { ...process.env, FACTORY_FLOAT_PORTS: "1" } });
   return { status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}`, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
 // Retries because a restart leaves fetch holding a dead keep-alive socket to the old process.
-async function get(path: string): Promise<{ status: number; body: string } | null> {
-  if (!control) return null;
+async function get(base: string, path: string): Promise<{ status: number; body: string } | null> {
+  if (!base) return null;
   for (let attempt = 0; attempt < 10; attempt++) {
     try {
-      const r = await fetch(`${control}${path}`, { signal: AbortSignal.timeout(5_000) });
+      const r = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(5_000) });
       return { status: r.status, body: await r.text() };
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -55,7 +60,7 @@ async function get(path: string): Promise<{ status: number; body: string } | nul
  * `aspire describe` for one resource, or every resource when none is named, parsed from the JSON on stdout. It hands
  * back the exit status and stderr, never stdout, because stdout shows environment values such as FACTORY_DB_URI.
  */
-function describe(resource = ""): { status: number | null; stderr: string; doc: { resources: Record<string, any>[] } | null } {
+export function describe(resource = ""): { status: number | null; stderr: string; doc: { resources: Record<string, any>[] } | null } {
   const r = sh(`aspire describe ${resource} --format Json ${APPHOST}`);
   try {
     return { status: r.status, stderr: r.stderr, doc: JSON.parse(r.stdout.slice(r.stdout.indexOf("{"))) };
@@ -64,26 +69,26 @@ function describe(resource = ""): { status: number | null; stderr: string; doc: 
   }
 }
 
-async function startAspire(c: Ctx): Promise<void> {
+export async function startAspire(c: Ctx): Promise<void> {
   c.started = true;
-  control = "";
-  cellControl = "";
+  cellApi = "";
+  cellApiFromCell = "";
   sh(`aspire start --isolated ${APPHOST}`);
-  const waited = sh(`aspire wait control --status up --timeout 300 ${APPHOST}`);
-  const url = describe("control").doc?.resources[0]?.urls?.[0]?.url;
-  if (waited.status === 0 && typeof url === "string") {
-    control = url.replace(/\/$/, "");
-    cellControl = control.replace("localhost", "host.docker.internal");
+  const down = SERVICES.filter((name) => sh(`aspire wait ${name} --status up --timeout 300 ${APPHOST}`).status !== 0);
+  const url = describe("cell-api").doc?.resources[0]?.urls?.[0]?.url;
+  if (down.length === 0 && typeof url === "string") {
+    cellApi = url.replace(/\/$/, "");
+    cellApiFromCell = cellApi.replace(/\/\/(localhost|127\.0\.0\.1)(?=[:/])/, "//host.docker.internal");
   }
-  c.up = (await get("/")) !== null;
+  c.up = (await get(cellApi, "/probe/runs")) !== null;
 }
 
-function stopAspire(): void {
+export function stopAspire(): void {
   sh(`aspire stop ${APPHOST}`);
 }
 
 async function runCount(): Promise<number | null> {
-  const r = await get("/probe/runs");
+  const r = await get(cellApi, "/probe/runs");
   if (!r || r.status !== 200) return null;
   const n = (JSON.parse(r.body) as { count?: unknown }).count;
   return typeof n === "number" ? n : null;
@@ -111,16 +116,19 @@ When("I start {string} and wait until the control resource answers", long, async
   await startAspire(ctx(this));
 });
 
-// CELL_CONTROL_URL is what the launcher hands each cell, so it must name the port control really answers on, pinned or
-// floated. Read from `aspire describe`, which shows the resource's environment values.
+// CELL_CONTROL_URL is what the worker hands each cell, so it must name the port cells really reach, pinned or floated.
+// Under the split services that is the cell API's port (7401 when pinned), the resource that serves the cell routes.
+// Read from `aspire describe`, which shows the resource's environment values and URLs.
 Then("the control resource tells cells the port it answers on", function () {
   assert.ok(ctx(this).up, "the AppHost never came up");
-  const res = describe("control").doc?.resources[0];
+  const res = describe("worker").doc?.resources[0];
   const told = res?.environment?.CELL_CONTROL_URL;
   // Names only: describe shows values, and FACTORY_DB_URI carries the database password.
-  assert.ok(typeof told === "string", `control has no CELL_CONTROL_URL among ${JSON.stringify(Object.keys(res?.environment ?? {}))}`);
+  assert.ok(typeof told === "string", `the worker has no CELL_CONTROL_URL among ${JSON.stringify(Object.keys(res?.environment ?? {}))}`);
   assert.equal(new URL(told).hostname, "host.docker.internal");
-  assert.equal(new URL(told).port, new URL(control).port, `CELL_CONTROL_URL ${told} doesn't name control's port, ${control}`);
+  const cellApiUrl = describe("cell-api").doc?.resources[0]?.urls?.[0]?.url;
+  assert.ok(typeof cellApiUrl === "string", "aspire describe gave no URL for the cell-api resource");
+  assert.equal(new URL(told).port, new URL(cellApiUrl).port, `CELL_CONTROL_URL ${told} doesn't name the cell API's port, ${cellApiUrl}`);
 });
 
 // Asks Aspire which container and named volume belong to this AppHost's resource, then checks that exact
@@ -135,9 +143,17 @@ Then("the {string} and {string} containers are running, each with a data volume"
     const volumes = ([] as { source?: string; mountType?: string }[]).concat((res?.volumes ?? []) as never);
     const named = volumes.find((v) => v.mountType === "volume" && v.source?.endsWith("-data"));
     assert.ok(named?.source, `"${resource}" has no named data volume in ${JSON.stringify(res.volumes)}`);
-    const state = sh(`docker inspect --format "{{.State.Running}} {{range .Mounts}}{{.Name}} {{end}}" ${id}`).out;
-    assert.match(state, /^true /, `the "${resource}" container isn't running`);
-    assert.ok(state.split(/\s+/).includes(named.source), `the "${resource}" container doesn't mount ${named.source}`);
+    const state = sh(`docker inspect --format "{{.State.Running}} {{.Config.Image}} {{range .Mounts}}{{.Name}}={{.Destination}} {{end}}" ${id}`).out;
+    const [running, image = "", ...mounts] = state.trim().split(/\s+/);
+    assert.equal(running, "true", `the "${resource}" container isn't running`);
+    const mount = mounts.find((m) => m.startsWith(`${named.source}=`));
+    assert.ok(mount, `the "${resource}" container doesn't mount ${named.source}`);
+    // The AppHost pins pg to Postgres 17, whose image keeps its data in an anonymous VOLUME at /var/lib/postgresql/data.
+    // A named volume mounted anywhere else, as when withImageTag() comes after withDataVolume(), loses the data on restart.
+    if (resource === "pg") {
+      assert.match(image, /(^|\/)postgres:17(\.|$)/, `"pg" runs ${image}, not Postgres 17`);
+      assert.equal(mount, `${named.source}=/var/lib/postgresql/data`, `"pg" mounts its data volume at the wrong path`);
+    }
   }
 });
 
@@ -174,13 +190,13 @@ Given("{string} is up", long, async function (_cmd: string) {
 });
 
 When("I ask the control resource for the names of its environment variables", long, async function () {
-  const r = await get("/probe/env");
+  const r = await get(cellApi, "/probe/env");
   ctx(this).envNames = r && r.status === 200 ? (JSON.parse(r.body) as string[]) : null;
 });
 
 Then("the names include {string}, {string}, {string}, {string}, {string} and {string}", function (a: string, b: string, c: string, d: string, e: string, f: string) {
   const names = ctx(this).envNames;
-  assert.ok(names, "the control resource gave no variable names");
+  assert.ok(names, "the cell API gave no variable names");
   for (const n of [a, b, c, d, e, f]) assert.ok(names.includes(n), `"${n}" is missing from ${JSON.stringify(names)}`);
 });
 
@@ -214,13 +230,13 @@ When("a {string} container posts to {string} on the control plane", long, functi
     c.status = null;
     return;
   }
-  const r = inCell(`${image} curl -s -o /dev/null -w "%{http_code}" -X POST ${cellControl}${path}`);
+  const r = inCell(`${image} curl -s -o /dev/null -w "%{http_code}" -X POST ${cellApiFromCell}${path}`);
   c.status = Number.parseInt(r.out.trim(), 10) || null;
 });
 
 When("the container PUTs a blob to an upload URL from {string}", long, async function (path: string) {
   const c = ctx(this);
-  const r = await get(path);
+  const r = await get(cellApi, path);
   if (!c.imageBuilt || !r || r.status !== 200) {
     c.status = null;
     return;

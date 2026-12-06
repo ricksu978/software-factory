@@ -24,6 +24,7 @@ Feature: PBI state machine
       | InReview   | changes_requested | Queued     |
       | InReview   | merged            | Accepted   |
       | InProgress | merged            | Accepted   |
+      | NeedsInput | merged            | Accepted   |
       | InReview   | approvals_met     | Accepted   |
       | Accepted   | dod_verified      | Done       |
       | Accepted   | dod_failed        | Failed     |
@@ -46,6 +47,9 @@ Feature: PBI state machine
       | SignOff    | criteria_changed  | Queued     |
       | NeedsInput | criteria_changed  | Queued     |
       | InReview   | criteria_changed  | Queued     |
+      | Eligible   | withdrawn         | Abandoned  |
+      | NotReady   | withdrawn         | Abandoned  |
+      | Abandoned  | returned          | Eligible   |
 
   @ac-2
   Scenario: Every move the table doesn't list is refused

@@ -17,6 +17,40 @@ const freePort = () =>
     });
   });
 
+/** Answers whether the server on `port` is an egress proxy: only the proxy answers a bare `/` with 400, because that
+ * path is no absolute URL it could forward. */
+const isProxy = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const req = request({ host: "127.0.0.1", port, method: "GET", path: "/", timeout: 2000 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 400);
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(false));
+    req.end();
+  });
+
+/** Starts the proxy script with `env` on a free port, and resolves once it listens. Under the whole suite another
+ * process can take the free port before the proxy binds it, so the proxy exits with EADDRINUSE while the other
+ * process answers in its place. So this checks that the proxy itself answers, and tries another port if it exited. */
+async function startProxy(env: Record<string, string>): Promise<[ChildProcess, number]> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const port = await freePort();
+    // Drop any inherited EGRESS_REFUSED_PORTS, so a test that leaves it unset sees the script's default.
+    const { EGRESS_REFUSED_PORTS: _inherited, ...inherited } = process.env;
+    const proxy = spawn(process.execPath, [script], { env: { ...inherited, EGRESS_PORT: String(port), ...env }, stdio: "ignore" });
+    // A busy machine running the whole suite in parallel can take seconds to start a node process, so allow 30
+    // seconds and fail here, not in every test, if it never comes up.
+    for (let i = 0; i < 300 && proxy.exitCode === null; i++) {
+      if ((await isProxy(port)) && proxy.exitCode === null) return [proxy, port];
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    proxy.kill();
+    if (proxy.exitCode === null) throw new Error(`the egress proxy never listened on ${port}`);
+  }
+  throw new Error("the egress proxy exited on every free port it was given");
+}
+
 describe("egress proxy", () => {
   let upstream: Server;
   let upPort: number;
@@ -30,40 +64,28 @@ describe("egress proxy", () => {
     const sas = createServer((_req, res) => res.writeHead(201).end());
     sasPort = await new Promise((resolve) => sas.listen(0, "127.0.0.1", () => resolve((sas.address() as { port: number }).port)));
     upstream.on("close", () => sas.close());
-    proxyPort = await freePort();
-    proxy = spawn(process.execPath, [script], {
-      env: { ...process.env, EGRESS_PORT: String(proxyPort), EGRESS_ALLOW: `http:127.0.0.1:${upPort},sas:127.0.0.1:${sasPort}` },
-      stdio: "ignore",
-    });
-    // Wait until the proxy listens.
-    for (let i = 0; i < 50; i++) {
-      const up = await new Promise<boolean>((resolve) => {
-        const s = connect(proxyPort, "127.0.0.1");
-        s.on("connect", () => {
-          s.end();
-          resolve(true);
-        });
-        s.on("error", () => resolve(false));
-      });
-      if (up) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
+    [proxy, proxyPort] = await startProxy({ EGRESS_ALLOW: `http:127.0.0.1:${upPort},sas:127.0.0.1:${sasPort}` });
   });
   after(() => {
     proxy?.kill();
     upstream?.close();
   });
 
-  const viaProxy = (url: string, method = "PUT", headers: Record<string, string> = {}) =>
+  const viaProxy = (url: string, method = "PUT", headers: Record<string, string> = {}, port = proxyPort) =>
     new Promise<number>((resolve, reject) => {
-      request({ host: "127.0.0.1", port: proxyPort, method, path: url, headers }, (res) => {
+      const req = request({ host: "127.0.0.1", port, method, path: url, headers, timeout: 10_000 }, (res) => {
         res.resume();
         resolve(res.statusCode ?? 0);
-      }).on("error", reject).end();
+      });
+      // A test that waits on an answer that never comes fails, not hangs the suite.
+      req.on("timeout", () => req.destroy(new Error(`no answer from the proxy on ${port} for ${method} ${url}`)));
+      req.on("error", reject).end();
     });
-  const tunnel = (target: string) =>
-    new Promise<string>((resolve) => {
-      const s = connect(proxyPort, "127.0.0.1", () => s.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`));
+  const tunnel = (target: string, port = proxyPort) =>
+    new Promise<string>((resolve, reject) => {
+      const s = connect(port, "127.0.0.1", () => s.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`));
+      s.setTimeout(10_000, () => s.destroy(new Error(`no answer from the proxy on ${port} to CONNECT ${target}`)));
+      s.on("error", reject);
       s.once("data", (b) => {
         resolve(b.toString().split("\r\n")[0]);
         s.destroy();
@@ -91,5 +113,35 @@ describe("egress proxy", () => {
   test("a host outside the list is refused", async () => {
     assert.equal(await viaProxy("http://example.com/", "GET"), 403);
     assert.match(await tunnel("example.com:443"), /403/);
+  });
+
+  test("a refused port gets 403, plain or tunnelled, even when the allowlist names it", async () => {
+    const [refusing, port] = await startProxy({
+      EGRESS_ALLOW: `http:127.0.0.1:${upPort},tls:localhost:${upPort},sas:127.0.0.1:${sasPort}`, EGRESS_REFUSED_PORTS: `${upPort},1`,
+    });
+    try {
+      assert.equal(await viaProxy(`http://127.0.0.1:${upPort}/`, "GET", {}, port), 403);
+      assert.match(await tunnel(`localhost:${upPort}`, port), /403/);
+      // A port outside the list is still forwarded.
+      assert.equal(await viaProxy(`http://127.0.0.1:${sasPort}/devstoreaccount1/runs/x?sv=1&sig=abc`, "PUT", {}, port), 201);
+    } finally {
+      refusing.kill();
+    }
+  });
+
+  // A real cell's proxy runs without EGRESS_REFUSED_PORTS, so the default is the whole of AC 1's refusal. The proxy
+  // answers 403 before it connects, so this never touches whatever listens on 7400 or 7402.
+  test("unset, the refused ports are 7400 and 7402", async () => {
+    const [defaults, port] = await startProxy({
+      EGRESS_ALLOW: "http:127.0.0.1:7400,http:127.0.0.1:7402,tls:localhost:7400,tls:localhost:7402",
+    });
+    try {
+      assert.equal(await viaProxy("http://127.0.0.1:7400/", "GET", {}, port), 403);
+      assert.equal(await viaProxy("http://127.0.0.1:7402/", "GET", {}, port), 403);
+      assert.match(await tunnel("localhost:7400", port), /403/);
+      assert.match(await tunnel("localhost:7402", port), /403/);
+    } finally {
+      defaults.kill();
+    }
   });
 });

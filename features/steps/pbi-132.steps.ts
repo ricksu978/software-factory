@@ -4,9 +4,10 @@
 // the item", with the real haikuJudge over a scripted agent run. Each scripted run reports its model, tokens and cost
 // the way runAgent does. The gate hands each call it records to `recordCheck`, which these steps keep in memory.
 //
-// Run detail and the Phase 0 report (@ac-3, @ac-4) run the real dashboard on a free port, on PBI 4's shared test
-// database, and an operator signs in with the headers Container Apps adds. Readiness checks go in through the store's
-// recordReadinessCheck, and stages, runs and merges are plain SQL.
+// Run detail and the Phase 0 report (@ac-3, @ac-4) are the SPA's own pages, rendered in UTC from what the orchestrator
+// API answers an operator, with the API built in-process on PBI 4's shared test database through
+// features/support/split-services.ts. Readiness checks go in through the store's recordReadinessCheck, and stages,
+// runs and merges are plain SQL.
 //
 // The page's contract these steps read: a section is an <h2> and what follows it up to the next <h2>. Run detail's
 // "Readiness checks" section is next to its "Stages" section, with one table row per check, oldest first, each
@@ -18,21 +19,16 @@
 // model that records each prompt it is asked.
 import { After, Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fakeBacklog } from "../../src/adapters/fake.ts";
 import type { FactoryItem } from "../../src/adapters/types.ts";
 import { haikuJudge, type AgentArgs, type AgentResult } from "../../src/agent/run.ts";
+import { apiApp } from "../../src/api/main.ts";
 import { stageMeter } from "../../src/cell/engine.ts";
-import { createAuth } from "../../src/http/auth.ts";
-import { dashboardRoutes } from "../../src/http/routes.ts";
-import { startServer } from "../../src/http/server.ts";
 import { recordReadinessCheck } from "../../src/store/readiness-checks.ts";
+import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
 import { checkItem, ctx as gateCtx, item as seedItem, type Judge } from "./pbi-13.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const MODEL = "claude-haiku-4-5";
-const headers = (login: string) => ({ "x-ms-client-principal-idp": "aad", "x-ms-client-principal-id": login, "x-ms-client-principal-name": login });
 
 type Recorded = { title: string; model: string; tokensIn: number; tokensOut: number; costUsd: number; ranAt: Date };
 type DbItem = { id: string; ext: string };
@@ -43,9 +39,8 @@ type Ctx = {
   items: Map<string, DbItem>;
   sourceId?: string;
   dbReady?: boolean;
-  server?: Server;
-  close?: () => Promise<void>;
-  origin?: string;
+  /** The orchestrator API the pages are read from, built on first use. */
+  api?: ReturnType<typeof apiApp>;
   status?: number;
   page?: string;
   /** The cell's script and what the scripted model was asked. */
@@ -71,11 +66,8 @@ Before({ tags: "@pbi-132" }, function () {
 
 After({ tags: "@pbi-132", ...long }, async function () {
   const c = ctx(this);
-  await c.close?.();
-  if (c.server) {
-    c.server.closeAllConnections();
-    await new Promise<void>((resolve) => c.server!.close(() => resolve()));
-  }
+  await c.api?.close();
+  c.api = undefined;
 });
 
 // ---- the judge ----
@@ -109,7 +101,7 @@ function judge(s: Script): Judge {
     return { ...spend, ok: true, text, limit: null, usage: null, transcript: "" };
   };
   // PBI 13 types the policy by the fields its steps read; the gate hands the judge the whole loaded policy.
-  return haikuJudge({ models: { triage: s.model ?? MODEL } }, run) as unknown as Judge;
+  return haikuJudge({ models: { triage: s.model ?? MODEL } }, run, async () => "medium") as unknown as Judge;
 }
 
 Given("an item {string} in that repo", async function (title: string) {
@@ -121,8 +113,12 @@ Given("a judge on the model {string} that passes every line, using {int} tokens 
     gateCtx(this).judge = judge({ model, tokensIn, tokensOut, costUsd: cost });
   });
 
-Given("the time is {string}", function (iso: string) {
+/** Told each time a scenario sets the time, after the gate's clock is set. PBI 451 runs the Retros due then. */
+export const onTimeSet: ((world: object, at: Date) => Promise<void>)[] = [];
+
+Given("the time is {string}", long, async function (iso: string) {
   gateCtx(this).now = () => new Date(iso);
+  for (const told of onTimeSet) await told(this, new Date(iso));
 });
 
 Given("a judge that fails line {int} because {string}, at a cost of ${float}", function (index: number, reason: string, cost: number) {
@@ -255,7 +251,7 @@ async function dbItem(c: Ctx, title: string, state = "Eligible"): Promise<DbItem
 }
 
 async function check(itemId: string, cost: number, ranAt = new Date(), model = MODEL, tokensIn = 1000, tokensOut = 50): Promise<void> {
-  await recordReadinessCheck(pool(), itemId, { model, tokensIn, tokensOut, costUsd: cost, ranAt });
+  await recordReadinessCheck(pool(), itemId, { model, effort: "medium", tokensIn, tokensOut, costUsd: cost, ranAt });
 }
 
 /** A merged run whose stages cost `stages` in all, merged an hour ago. */
@@ -346,17 +342,17 @@ Given("no readiness check has run for any item", long, async function () {
 async function open(world: object, path: string): Promise<void> {
   const c = ctx(world);
   await db(c);
-  await pool().query(`insert into "user" (provider, subject, github_login, role) values ('microsoft', 'operator', 'operator', 'operator') on conflict (provider, subject) do nothing`);
-  if (!c.server) {
-    let handler: ReturnType<typeof dashboardRoutes> | undefined;
-    c.server = await startServer([(req, res) => handler!(req, res)], { port: 0 });
-    c.origin = `http://127.0.0.1:${(c.server.address() as AddressInfo).port}`;
-    handler = dashboardRoutes({ pool: pool(), auth: createAuth({ mode: "azure" }), origin: c.origin, adapter: fakeBacklog().adapter, sourceId: c.sourceId! });
-    c.close = handler.close;
-  }
-  const r = await fetch(`${c.origin}${path}`, { headers: headers("operator"), redirect: "manual" });
+  await pool().query(
+    `insert into "user" (issuer, subject, github_login, role) values ($1, 'operator', 'operator', 'operator') on conflict on constraint user_issuer_subject do nothing`,
+    [TEST_ISSUER],
+  );
+  c.api ??= apiApp({
+    pool: pool(), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-132", readBlob: async () => null, env: {}, verify: testBearer,
+  });
+  const item = /^\/items\/([^/]+)$/.exec(path)?.[1];
+  const r = await callApi(c.api.app, pool(), "operator", "GET", item ? `/v1/items/${item}` : "/v1/phase0");
   c.status = r.status;
-  c.page = await r.text();
+  c.page = r.status === 200 ? await renderPage(item ? "item" : "phase0", r.json, { zone: "UTC" }) : r.text;
 }
 
 When("an operator opens Run detail for {string}", long, async function (title: string) {
@@ -419,8 +415,9 @@ Then("the {string} section lists {int} checks, oldest first", function (name: st
 Then("each listed check shows when it ran, its model, its tokens in and out, and its cost", function () {
   const got = rows(section(this, "Readiness checks"));
   const want = [
-    { at: /2026-11-08[T ]09:00/, tokensIn: "1100 in", tokensOut: "70 out", cost: "$0.0025" },
-    { at: /2026-11-09[T ]10:15/, tokensIn: "1200 in", tokensOut: "80 out", cost: "$0.0031" },
+    // Run detail shows tokens in thousands and cost to the cent, a cost under half a cent as "<$0.01" (PBI 189).
+    { at: /2026-11-08[T ]09:00/, tokensIn: "1.1k in", tokensOut: "70 out", cost: "<$0.01" },
+    { at: /2026-11-09[T ]10:15/, tokensIn: "1.2k in", tokensOut: "80 out", cost: "<$0.01" },
   ];
   assert.equal(got.length, want.length, `the section lists ${got.length} checks`);
   for (const [i, w] of want.entries()) {
@@ -437,7 +434,9 @@ Then("the {string} section still lists the {string} stage at a cost of ${float}"
 Then("the {string} section lists {int} check with a cost of ${float}", function (name: string, n: number, cost: number) {
   const got = rows(section(this, name));
   assert.equal(got.length, n, `the section lists ${got.length} checks:\n${got.join("\n")}`);
-  for (const r of got) assert.ok(r.includes(`$${cost.toFixed(4)}`), `the check doesn't show $${cost.toFixed(4)}: ${r}`);
+  // Run detail shows a check's cost to the cent, and one above zero under half a cent as "<$0.01" (PBI 189).
+  const shown = cost > 0 && cost < 0.005 ? "<$0.01" : `$${cost.toFixed(2)}`;
+  for (const r of got) assert.ok(r.includes(shown), `the check doesn't show ${shown}: ${r}`);
 });
 
 Then("the {string} section says {string}", function (name: string, words: string) {
@@ -490,7 +489,7 @@ export async function runMeteredCell(world: object): Promise<boolean> {
     cell.asked.push(a.prompt);
     return { ok: true, text: "done", costUsd: 0.01, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };
   };
-  const args = (prompt: string): AgentArgs => ({ prompt, model: "claude-opus-5-5", cwd: process.cwd(), mode: "cell", signal: new AbortController().signal });
+  const args = (prompt: string): AgentArgs => ({ prompt, model: "claude-opus-5-5", effort: "medium", cwd: process.cwd(), mode: "cell", signal: new AbortController().signal });
   try {
     const meter = stageMeter(model);
     if (cell.script === "between") {
@@ -517,3 +516,6 @@ Then("the cell run fails with an error that says an AI call was made while no st
 Then("the model is never asked for that call", function () {
   assert.ok(!ctx(this).cell!.asked.includes(OUTSIDE), "the model was asked for the call made while no stage was open");
 });
+
+// PBI 168 asks this judge alongside PBI 12's fake one, so its polls record readiness checks.
+export { judge as scriptedJudge };

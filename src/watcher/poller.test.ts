@@ -6,8 +6,14 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import type { FactoryItem } from "../adapters/types.ts";
 import type { Policy } from "../policy/policy.ts";
+import { fakeClock } from "../clock.ts";
+import { RERUN_DEADLINE_MS } from "./ci-head.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { criteriaHash, pollOnce } from "./poller.ts";
+import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts";
+import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
+import { ruleChangesHash } from "../gate/rule-changes.ts";
+import { RULE_CHANGE_APPROVED } from "../store/rule-changes.ts";
+import { criteriaHash, pollOnce, readinessFingerprint, REQUEUED_FOR_ADDRESS, REQUEUED_FOR_GREEN } from "./poller.ts";
 
 const REPO = "octo/repo";
 const files = {
@@ -70,6 +76,77 @@ describe("pollOnce", dbTest, () => {
     judged = [];
   });
 
+  test("a poll whose listing hands back the board looks every item up there, and reads dependencies in its repo (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const review = await held("InReview", { pr: true });
+    const gone = await held("InReview", { pr: true });
+    const fresh = await seed();
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const board = async () => (await Promise.all([queued.ext, review.ext, fresh].map((e) => fake.adapter.getItem(e)))).filter((i) => i !== null);
+    const onBoard = await board();
+    // Item `gone` was taken off the board, so the read neither lists it nor finds it.
+    fake.adapter.listEligible = async (cursor) => {
+      const l = await list(cursor);
+      return { ...l, items: l.items.filter((i) => i.externalId !== gone.ext), board: onBoard };
+    };
+    fake.adapter.getItem = async (ext) => {
+      throw new Error(`the poll read the board again for item ${ext}`);
+    };
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    assert.equal((await row(gone.ext)).state, "Abandoned");
+    assert.equal((await row(queued.ext)).state, "Queued");
+    assert.equal((await row(review.ext)).state, "InReview");
+    assert.equal((await row(fresh)).state, "Queued");
+    assert.deepEqual(asked.sort(), [[queued.ext, REPO], [review.ext, REPO], [fresh, REPO]].sort());
+  });
+
+  test("a board holding one issue number from two repos resolves it to its first copy, as the adapter's writes do (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const clash = { ...first, repo: "other/repo", labels: [...first.labels, "bug"] };
+    // The issue is unchanged, so only the board read finds it, and both copies are on it.
+    fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [], board: [first, clash] });
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    const r = (await db.pool.query<{ repo: string | null; bug_label: boolean }>(
+      "select repo, bug_label from item where external_id = $1", [queued.ext],
+    )).rows[0];
+    assert.equal(r.repo, first.repo);
+    assert.equal(r.bug_label, first.labels.includes("bug"));
+    assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
+  test("a listing holding one changed issue number from two repos resolves it to its first copy all poll (PBI 470)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const clash = { ...first, repo: "other/repo", labels: [...first.labels, "bug"] };
+    // Both copies changed since the cursor, so the listing holds both, as the board does.
+    fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [first, clash], board: [first, clash] });
+    const asked: [string, string | null | undefined][] = [];
+    fake.adapter.openDependencies = async (ext, repo) => {
+      asked.push([ext, repo]);
+      return [];
+    };
+    await poll();
+    const r = (await db.pool.query<{ repo: string | null; bug_label: boolean }>(
+      "select repo, bug_label from item where external_id = $1", [queued.ext],
+    )).rows[0];
+    assert.equal(r.repo, first.repo);
+    assert.equal(r.bug_label, first.labels.includes("bug"));
+    assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
   test("an item that passes the gate is Queued, with its results and readiness sha stored", async () => {
     const ext = await seed();
     await poll();
@@ -80,8 +157,23 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(results, [{ file: "dor", source: "repo", criterion_index: 1, criterion: "Has a title", status: "passed", checked_sha: "c1" }]);
   });
 
+  test("a permission the App lacks on the repo fails the gate, and granting it gates the item again (PBI 264)", async () => {
+    host.permissionsMissing.set(REPO, ["issues: write"]);
+    const ext = await seed();
+    await poll();
+    const r = await row(ext);
+    assert.equal(r.state, "NotReady");
+    assert.deepEqual(judged, [], "an engine rule failure never asks the judge");
+    const results = (await db.pool.query("select criterion, status from policy_result where item_id = $1", [r.id])).rows;
+    assert.ok(results.some((v) => v.criterion === "app permission" && v.status === "failed"));
+    assert.match((await fake.comments(ext)).join("\n"), /issues: write/);
+    host.permissionsMissing.delete(REPO);
+    await poll();
+    assert.equal((await row(ext)).state, "Queued");
+  });
+
   test("each judge call's spend is stored for the item, a call that failed on a usage limit included (PBI 132)", async () => {
-    const spent = { model: "claude-haiku-4-5", tokensIn: 900, tokensOut: 0, costUsd: 0.0012 };
+    const spent = { model: "claude-haiku-4-5", effort: "xhigh" as const, tokensIn: 900, tokensOut: 0, costUsd: 0.0012 };
     const limited = async (_item: FactoryItem, _dor: Policy, report?: (s: typeof spent) => void): Promise<string> => {
       report?.(spent);
       throw new Error("readiness judge failed: usage limit");
@@ -90,8 +182,8 @@ describe("pollOnce", dbTest, () => {
     await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: limited, sourceId });
     const r = await row(ext);
     assert.equal(r.state, "Eligible");
-    const checks = (await db.pool.query("select model, tokens_in, tokens_out, cost_usd::float8 as cost from readiness_check where item_id = $1", [r.id])).rows;
-    assert.deepEqual(checks, [{ model: "claude-haiku-4-5", tokens_in: 900, tokens_out: 0, cost: 0.0012 }]);
+    const checks = (await db.pool.query("select model, effort, tokens_in, tokens_out, cost_usd::float8 as cost from readiness_check where item_id = $1", [r.id])).rows;
+    assert.deepEqual(checks, [{ model: "claude-haiku-4-5", effort: "xhigh", tokens_in: 900, tokens_out: 0, cost: 0.0012 }]);
   });
 
   test("an oversized item whose split got no answer stays Eligible, and the next poll asks again and posts it", async () => {
@@ -100,7 +192,7 @@ describe("pollOnce", dbTest, () => {
     let answer = false;
     const children = [{ title: "A", body: "Parent t", criteria: [1], needs: [] }, { title: "B", body: "Parent t", criteria: [2], needs: [1] }];
     const agent = async () => (answer ? { ok: true, text: JSON.stringify({ children }) } : { ok: false, text: "usage limit" }) as never;
-    const split = { sop: { models: { coding: "c" } }, agent, seen: new Map() };
+    const split = { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, seen: new Map() };
     const ext = await seed({ acceptanceCriteria: ["one", "two"] });
     const pollBig = () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: big, sourceId, split });
     await pollBig();
@@ -116,6 +208,267 @@ describe("pollOnce", dbTest, () => {
     const all = await fake.comments(ext);
     assert.equal(all.filter((b) => b.startsWith("The factory proposes splitting")).length, 1);
     assert.ok(all.some((b) => b.startsWith("The factory can't start") && !b.includes("gave no answer")), "no corrected readiness comment");
+  });
+
+  /** A parent that an oversized verdict and a valid two-child split file as children 101 and 102, on a board in memory. */
+  async function splitting() {
+    const big = async (item: FactoryItem, dor: Policy) => {
+      judged.push(item.externalId);
+      // A proposed child, judged before it's filed (PBI 264), carries a split marker and passes.
+      const child = item.body.includes("factory-split-");
+      return [...dor.criteria.map((c) => JSON.stringify({ index: c.index, status: child ? "passed" : "failed", reason: "because" })), JSON.stringify({ flags: [], oversized: !child })].join("\n");
+    };
+    const children = [{ title: "A", body: "Parent t", criteria: [1], needs: [] }, { title: "B", body: "Parent t", criteria: [2], needs: [1] }];
+    const agent = async () => ({ ok: true, text: JSON.stringify({ children }) }) as never;
+    const subs: string[] = [];
+    const filed: { externalId: string; title: string; url: string; body: string }[] = [];
+    let n = 100;
+    // Once set, the filed children are older than the repo's newest issues, so a search of the repo no longer finds them.
+    let old = false;
+    const board = {
+      subIssues: async () => subs.map((id) => {
+        const f = filed.find((x) => x.externalId === id);
+        return { externalId: id, title: f?.title ?? id, url: `u/${id}`, body: f?.body ?? "", openedByApp: !!f };
+      }),
+      findIssues: async (_repo: string, text: string) => old ? [] :
+        filed.filter((f) => f.body.includes(text)).map(({ externalId, title, url }) => ({ externalId, title, url })),
+      createIssue: async (_repo: string, title: string, body: string) => {
+        const issue = { externalId: String(++n), title, url: `u/${n}` };
+        filed.push({ ...issue, body });
+        return issue;
+      },
+      addSubIssue: async (_p: string, c: string) => void subs.push(c),
+      boardStatus: async () => "Backlog",
+      addToBoard: async () => {},
+      blockedBy: async () => [],
+      addBlockedBy: async () => {},
+      removeLabel: async (id: string) => void (await fake.seed({ externalId: id, labels: [], repo: REPO, acceptanceCriteria: ["one", "two"] })),
+    };
+    const split = { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, seen: new Map(), file: { board, optInLabel: "factory", backlogStatus: "Backlog", criteriaHeading: "AC" } };
+    const ext = await seed({ acceptanceCriteria: ["one", "two"] });
+    const pollSplit = () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: big, sourceId, split });
+    const moves = async () => (await db.pool.query(
+      "select payload->>'from' as from, payload->>'event' as event, payload->>'to' as to from event where item_id = $1 and kind = 'transition' order by at, id",
+      [(await row(ext)).id],
+    )).rows;
+    return { ext, subs, pollSplit, moves, age: () => void (old = true) };
+  }
+
+  test("a parent whose split is filed moves NotReady to Split, and stays there with its label back and a new policy (PBI 225)", async () => {
+    const { ext, subs, pollSplit, moves } = await splitting();
+    await pollSplit();
+    assert.equal(subs.length, 2);
+    assert.equal((await row(ext)).state, "Split");
+    await pollSplit();
+    await fake.seed({ externalId: ext, labels: ["factory"], repo: REPO, acceptanceCriteria: ["one", "two"] });
+    commit("c2", { ...files, ".factory/dor.md": "- [ ] Has a title\n- [ ] Has an owner\n" });
+    judged = [];
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+    assert.deepEqual(judged, []);
+    assert.deepEqual(await moves(), [{ from: "Eligible", event: "readiness_failed", to: "NotReady" }, { from: "NotReady", event: "split_filed", to: "Split" }]);
+  });
+
+  /** Has the factory hold split child `ext` in `state`, with a run whose PR `pr`, when given, merged. */
+  async function child(ext: string, state: string, pr?: number) {
+    const id = (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state) values ($1, $2, 't', $3)
+       on conflict (source_id, external_id) do update set state = excluded.state returning id`,
+      [sourceId, ext, state],
+    )).rows[0].id;
+    await db.pool.query("delete from run where item_id = $1", [id]);
+    await db.pool.query(
+      "insert into run (item_id, run_number, branch, pr_number, pr_url, merge_sha) values ($1, 1, $2, $3, $4, $5)",
+      [id, `factory/pbi-${ext}-r1`, pr ?? null, pr ? `https://github.com/${REPO}/pull/${pr}` : null, pr ? `m${pr}` : null],
+    );
+  }
+
+  test("a Split parent stays Split while a filed child isn't Done, then moves to Done, comments once and closes (PBI 226)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await child("101", "Done", 61);
+    await child("102", "Failed");
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+    assert.equal((await fake.adapter.getItem(ext))!.closed, false);
+    assert.deepEqual((await fake.comments(ext)).filter((b) => b.startsWith(SPLIT_DONE_HEADING)), []);
+
+    await child("102", "Done", 62);
+    await pollSplit();
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Done");
+    assert.equal((await fake.adapter.getItem(ext))!.closed, true);
+    const done = (await fake.comments(ext)).filter((b) => b.startsWith(SPLIT_DONE_HEADING));
+    assert.equal(done.length, 1);
+    assert.match(done[0], /\[A\]\(u\/101\), closed by \[PR #61\]\(https:\/\/github\.com\/octo\/repo\/pull\/61\)/);
+    assert.match(done[0], /\[B\]\(u\/102\), closed by \[PR #62\]/);
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
+  });
+
+  /** Closes split child `ext` at a final stage, as the state machine stores it (PBI 451). */
+  async function closedChild(ext: string, final: "Done" | "Not Done", pr?: number) {
+    await child(ext, final === "Done" ? "Done" : "Abandoned", pr);
+    await db.pool.query("update item set final_stage = $3 where source_id = $1 and external_id = $2", [sourceId, ext, final]);
+  }
+
+  test("a Split parent whose children closed as Done and Not Done closes as Partially Done, with no Retro (PBI 451)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await closedChild("101", "Done", 61);
+    await closedChild("102", "Not Done");
+    await pollSplit();
+    const parent = await row(ext);
+    assert.equal(parent.state, "Done");
+    assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Partially Done");
+    assert.equal((await db.pool.query("select 1 from retro where item_id = $1", [parent.id])).rowCount, 0);
+    assert.equal((await fake.adapter.getItem(ext))!.closed, true);
+    const said = (await fake.comments(ext)).filter((b) => b.startsWith(SPLIT_CLOSED_HEADING));
+    assert.equal(said.length, 1);
+    assert.match(said[0], /\[B\]\(u\/102\), closed as Not Done/);
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
+  });
+
+  test("a Split parent whose children all closed as Not Done moves to Abandoned as Not Done and stays open on the board (PBI 451)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await closedChild("101", "Not Done");
+    await closedChild("102", "Not Done");
+    await pollSplit();
+    const parent = await row(ext);
+    assert.equal(parent.state, "Abandoned");
+    assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Not Done");
+    assert.equal((await fake.adapter.getItem(ext))!.closed, false);
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_not_done", to: "Abandoned" }]);
+  });
+
+  test("a Split parent with a filed child the factory doesn't hold stays Split, and a sub-issue added by hand doesn't count (PBI 226)", async () => {
+    const { ext, subs, pollSplit } = await splitting();
+    await pollSplit();
+    await child("101", "Done", 61);
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+    subs.push("999");
+    await child("102", "Done", 62);
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Done");
+  });
+
+  test("a Split parent whose move to Split recorded no children finds them by their split markers, and moves to Done once they're Done (PBI 226)", async () => {
+    const { ext, subs, pollSplit, moves, age } = await splitting();
+    await pollSplit();
+    age();
+    await db.pool.query("delete from split_child where parent_id = $1", [(await row(ext)).id]);
+    await db.pool.query("update event set payload = payload - 'children' where item_id = $1 and payload->>'event' = 'split_filed'", [(await row(ext)).id]);
+    // A sub-issue added by hand carries no split marker, so it isn't a filed child and doesn't hold the parent back.
+    subs.push("999");
+    await child("101", "Done", 61);
+    await child("102", "Failed");
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+    await child("102", "Done", 62);
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Done");
+    const done = (await fake.comments(ext)).filter((b) => b.startsWith(SPLIT_DONE_HEADING));
+    assert.equal(done.length, 1);
+    assert.match(done[0], /\[A\]\(u\/101\), closed by \[PR #61\]/);
+    assert.match(done[0], /\[B\]\(u\/102\), closed by \[PR #62\]/);
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
+  });
+
+  test("a Split parent whose move to Split recorded no children stays Split while a filed child isn't among its sub-issues (PBI 226)", async () => {
+    const { ext, subs, pollSplit } = await splitting();
+    await pollSplit();
+    // A parent split before PBI 226 has no "Split into" kept either (PBI 227).
+    await db.pool.query("delete from split_child where parent_id = $1", [(await row(ext)).id]);
+    await db.pool.query("update event set payload = payload - 'children' where item_id = $1 and payload->>'event' = 'split_filed'", [(await row(ext)).id]);
+    subs.splice(subs.indexOf("102"), 1);
+    await child("101", "Done", 61);
+    await child("102", "Done", 62);
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+  });
+
+  /** Puts a parent split today back as one split before PBI 225 left it: no split_filed move, withdrawn from NotReady. */
+  async function abandonedBefore225(ext: string) {
+    const id = (await row(ext)).id;
+    const filed = "select id from event where item_id = $1 and payload->>'event' = 'split_filed'";
+    await db.pool.query(`delete from outbox where event_id in (${filed})`, [id]);
+    await db.pool.query(`delete from event where id in (${filed})`, [id]);
+    await db.pool.query("delete from split_child where parent_id = $1", [id]);
+    await db.pool.query("update item set state = 'NotReady' where id = $1", [id]);
+    await db.pool.query(
+      `insert into event (item_id, kind, actor, actor_id, payload) values ($1, 'transition', 'system', 'poller', '{"from":"NotReady","to":"Abandoned","event":"withdrawn"}')`, [id]);
+    await db.pool.query("update item set state = 'Abandoned' where id = $1", [id]);
+  }
+
+  test("an Abandoned parent whose split was filed moves to Split once, and on to Done once its children are (PBI 228)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await abandonedBefore225(ext);
+    // Its label back, it still moves to Split rather than returning to the gate.
+    await fake.seed({ externalId: ext, labels: ["factory"], repo: REPO, acceptanceCriteria: ["one", "two"] });
+    judged = [];
+    await pollSplit();
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+    assert.deepEqual(judged, []);
+    assert.deepEqual((await moves()).slice(-2), [{ from: "NotReady", event: "withdrawn", to: "Abandoned" }, { from: "Abandoned", event: "split_filed", to: "Split" }]);
+    // Its move to Split keeps the children for its "Split into" (PBI 227).
+    const kept = await db.pool.query("select position, external_id from split_child where parent_id = $1 order by position", [(await row(ext)).id]);
+    assert.deepEqual(kept.rows, [{ position: 1, external_id: "101" }, { position: 2, external_id: "102" }]);
+    await child("101", "Done", 61);
+    await child("102", "Done", 62);
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Done");
+    assert.equal((await fake.adapter.getItem(ext))!.closed, true);
+  });
+
+  test("an Abandoned parent whose kept split's children aren't all among its sub-issues stays Abandoned (PBI 228)", async () => {
+    const { ext, subs, pollSplit } = await splitting();
+    await pollSplit();
+    await abandonedBefore225(ext);
+    subs.splice(subs.indexOf("102"), 1);
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Abandoned");
+  });
+
+  test("an item abandoned on a timeout stays Abandoned, though a split is kept for it (PBI 228)", async () => {
+    const { ext, pollSplit } = await splitting();
+    await pollSplit();
+    await abandonedBefore225(ext);
+    await db.pool.query(
+      `insert into event (item_id, kind, actor, actor_id, payload, at) values ($1, 'transition', 'system', 'poller', '{"from":"SignOff","to":"Abandoned","event":"timed_out"}', now() + interval '1 second')`,
+      [(await row(ext)).id]);
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Abandoned");
+  });
+
+  test("a parent that moves to Split keeps the children its split filed, in order, for its \"Split into\" (PBI 227)", async () => {
+    const { ext, pollSplit } = await splitting();
+    await pollSplit();
+    const id = (await row(ext)).id;
+    assert.equal((await row(ext)).state, "Split");
+    const kept = (await db.pool.query("select position, external_id, title, url from split_child where parent_id = $1 order by position", [id])).rows;
+    assert.deepEqual(kept, [{ position: 1, external_id: "101", title: "A", url: "u/101" }, { position: 2, external_id: "102", title: "B", url: "u/102" }]);
+  });
+
+  test("a Split parent with no \"Split into\" kept, split before PBI 227, gets its filed children kept by the next poll (PBI 227)", async () => {
+    const { ext, subs, pollSplit } = await splitting();
+    await pollSplit();
+    const id = (await row(ext)).id;
+    const kept = async () => (await db.pool.query("select position, external_id, title, url from split_child where parent_id = $1 order by position", [id])).rows;
+    const want = [{ position: 1, external_id: "101", title: "A", url: "u/101" }, { position: 2, external_id: "102", title: "B", url: "u/102" }];
+    // From the children its move to Split recorded.
+    await db.pool.query("delete from split_child where parent_id = $1", [id]);
+    await pollSplit();
+    assert.deepEqual(await kept(), want);
+    // From the split markers, when its move recorded none, leaving out a sub-issue added by hand.
+    await db.pool.query("delete from split_child where parent_id = $1", [id]);
+    await db.pool.query("update event set payload = payload - 'children' where item_id = $1 and payload->>'event' = 'split_filed'", [id]);
+    subs.push("999");
+    await pollSplit();
+    assert.deepEqual(await kept(), want);
+    assert.equal((await row(ext)).state, "Split");
   });
 
   test("intake stores each item's repo as owner/name, from its issue, or none for a board item in no repo", async () => {
@@ -149,6 +502,40 @@ describe("pollOnce", dbTest, () => {
     assert.equal(await repo(gone.id), null);
   });
 
+  test("a Queued item whose approved rules section was deleted is gated again, once (PBI 395)", async () => {
+    const { ext, id } = await held("Queued");
+    const change = { place: { kind: "spec", section: "§6" }, before: "A.", after: "B." };
+    await db.pool.query("update item set rule_changes = $2 where id = $1", [id, JSON.stringify([change])]);
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('human', 'owner', $1, $2, $3)",
+      [id, RULE_CHANGE_APPROVED, JSON.stringify({ rulesHash: ruleChangesHash([change as never]), changes: [change] })]);
+    await db.pool.query("update backlog_source set cursor = '999' where id = $1", [sourceId]);
+    await poll();
+    assert.equal((await row(ext)).state, "Queued");
+    await poll();
+    const events = (await db.pool.query("select payload->>'event' as e from event where item_id = $1 and kind = 'transition' order by at", [id])).rows.map((x) => x.e);
+    assert.deepEqual(events, ["rules_edited", "ready"], "the re-gate stored no rule changes, so the next poll leaves the item Queued");
+    assert.deepEqual((await db.pool.query("select rule_changes from item where id = $1", [id])).rows[0].rule_changes, []);
+  });
+
+  test("an InReview item whose approved rules section was edited isn't merged: its PR closes, its run and question end, and it's gated again (PBI 395)", async () => {
+    const { ext, id, pr } = await held("InReview", { pr: true });
+    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'q')", [id]);
+    const approved = { place: { kind: "spec", section: "§6" }, before: "A.", after: "B." };
+    await db.pool.query("update item set rule_changes = $2 where id = $1", [id, JSON.stringify([approved])]);
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('human', 'owner', $1, $2, $3)",
+      [id, RULE_CHANGE_APPROVED, JSON.stringify({ rulesHash: ruleChangesHash([approved as never]), changes: [approved] })]);
+    await fake.seed({ externalId: ext, labels: ["factory"], repo: REPO, body: "## Changes the factory's rules\n\n### Spec §6\n**Before**\n> A.\n\n**After**\n> C.\n" });
+    await db.pool.query("update backlog_source set cursor = '999' where id = $1", [sourceId]);
+    await poll();
+    const events = (await db.pool.query("select payload->>'event' as e from event where item_id = $1 and kind = 'transition' order by at", [id])).rows.map((x) => x.e);
+    assert.equal(events[0], "rules_edited");
+    assert.notEqual((await row(ext)).state, "Accepted");
+    assert.equal(host.prs.find((p) => p.number === pr)?.open, false);
+    assert.equal(host.prs.find((p) => p.number === pr)?.merged ?? false, false);
+    assert.deepEqual((await db.pool.query("select outcome from run where item_id = $1", [id])).rows, [{ outcome: "rules_edited" }]);
+    assert.equal((await db.pool.query("select count(*)::int as n from question where item_id = $1 and closed_at is null", [id])).rows[0].n, 0);
+  });
+
   test("an item that fails the gate is NotReady with a reasons comment", async () => {
     verdict = "failed";
     const ext = await seed();
@@ -169,6 +556,22 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(events, ["readiness_failed", "item_edited", "ready"]);
   });
 
+  test("a NotReady item whose issue reads a standing proposal's body stays NotReady for the owner's retry to accept (PBI 439)", async () => {
+    verdict = "failed";
+    const ext = await seed({ body: "old" });
+    await poll();
+    const { id } = await row(ext);
+    await db.pool.query("insert into item_rewrite (item_id, text_hash, body, current) values ($1, 'h-old', 'new', 'old')", [id]);
+    // The factory's edit landed; the acceptance's transaction didn't commit.
+    await fake.seed({ externalId: ext, labels: ["factory"], repo: REPO, body: "new" });
+    verdict = "passed";
+    judged = [];
+    await poll();
+    assert.equal((await row(ext)).state, "NotReady");
+    assert.deepEqual(judged, []);
+    assert.equal((await db.pool.query("select count(*)::int as n from item_rewrite where item_id = $1 and withdrawn_at is null and accepted_at is null", [id])).rows[0].n, 1);
+  });
+
   test("the factory's own board write doesn't re-gate a NotReady item", async () => {
     verdict = "failed";
     const ext = await seed();
@@ -181,7 +584,7 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await fake.comments(ext)).length, 1);
   });
 
-  test("an Eligible or NotReady item that left the backlog is never gated into Queued", async () => {
+  test("an Eligible or NotReady item that left the backlog is withdrawn to Abandoned, never gated (PBI 168)", async () => {
     verdict = "failed";
     const notReady = await seed();
     await poll();
@@ -195,20 +598,60 @@ describe("pollOnce", dbTest, () => {
     commit("c2", { ...files, ".factory/dor.md": "- [ ] Has a title\n\nEdited.\n" });
     judged = [];
     await poll();
-    assert.equal((await row(eligible)).state, "Eligible");
-    assert.equal((await row(notReady)).state, "NotReady");
+    assert.deepEqual([(await row(notReady)).state, (await row(eligible)).state], ["Abandoned", "Abandoned"]);
     assert.deepEqual(judged, []);
+    const moves = (await db.pool.query(
+      "select e.actor, e.payload->>'from' as from, e.payload->>'event' as event from event e where e.item_id = any($1) and e.payload->>'to' = 'Abandoned' order by e.payload->>'from'",
+      [[(await row(notReady)).id, (await row(eligible)).id]],
+    )).rows;
+    assert.deepEqual(moves, [{ actor: "system", from: "Eligible", event: "withdrawn" }, { actor: "system", from: "NotReady", event: "withdrawn" }]);
   });
 
-  test("an item NotReady only on an open dependency is re-gated once the dependency closes", async () => {
+  test("an item withdrawn from NotReady that gets its label back returns to Eligible and meets the gate (PBI 168)", async () => {
+    verdict = "failed";
     const ext = await seed();
-    fake.setDependencies(ext, ["#7"]);
     await poll();
-    assert.equal((await row(ext)).state, "NotReady");
-    assert.match((await fake.comments(ext))[0], /depends on #7/);
-    fake.setDependencies(ext, []);
+    await fake.seed({ externalId: ext, labels: [], repo: REPO });
+    await poll();
+    assert.equal((await row(ext)).state, "Abandoned");
+    await fake.seed({ externalId: ext, labels: ["factory"], repo: REPO });
+    verdict = "passed";
+    judged = [];
     await poll();
     assert.equal((await row(ext)).state, "Queued");
+    assert.deepEqual(judged, [ext]);
+    const moves = (await db.pool.query("select payload->>'from' as from, payload->>'to' as to from event where item_id = $1 and kind = 'transition' order by at", [(await row(ext)).id])).rows;
+    assert.deepEqual(moves.slice(-2), [{ from: "Abandoned", to: "Eligible" }, { from: "Eligible", to: "Queued" }]);
+  });
+
+  test("an item withdrawn from Queued or later stays Abandoned when its label comes back", async () => {
+    const { ext } = await held("Queued");
+    await fake.seed({ externalId: ext, labels: [], repo: REPO });
+    await poll();
+    assert.equal((await row(ext)).state, "Abandoned");
+    await fake.seed({ externalId: ext, labels: ["factory"], repo: REPO });
+    await poll();
+    assert.equal((await row(ext)).state, "Abandoned");
+  });
+
+  test("an item with an open dependency is queued blocked by it in the same poll, so no claim takes it early (PBI 237)", async () => {
+    const ext = await seed();
+    fake.setDependencies(ext, ["7"]);
+    await poll();
+    const r = await row(ext);
+    assert.equal(r.state, "Queued");
+    assert.deepEqual(r.blocked_by, ["7"]);
+  });
+
+  test("a NotReady item isn't re-gated when only its dependencies change, since they no longer touch the verdict", async () => {
+    verdict = "failed";
+    const ext = await seed();
+    await poll();
+    fake.setDependencies(ext, ["7"]);
+    judged = [];
+    await poll();
+    assert.equal((await row(ext)).state, "NotReady");
+    assert.deepEqual(judged, []);
   });
 
   test("a listed item that fails to go in keeps the cursor, so the next poll lists it again", async () => {
@@ -388,6 +831,180 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await db.pool.query("select merge_sha from run where id = $1", [run])).rows[0].merge_sha, null);
   });
 
+  test("a FeatureChangeRequest item whose PR merged moves to Accepted, and one whose PR closed is withdrawn (PBI 364)", async () => {
+    const merged = await held("FeatureChangeRequest", { pr: true });
+    Object.assign(host.prs.find((p) => p.number === merged.pr)!, { open: false, merged: true, mergeSha: "m4" });
+    const closed = await held("FeatureChangeRequest", { pr: true });
+    Object.assign(host.prs.find((p) => p.number === closed.pr)!, { open: false });
+    await poll();
+    assert.equal((await row(merged.ext)).state, "Accepted");
+    assert.equal((await db.pool.query("select merge_sha from run where id = $1", [merged.run])).rows[0].merge_sha, "m4");
+    assert.equal((await row(closed.ext)).state, "Abandoned");
+  });
+
+  test("a FeatureChangeRequest item that left the backlog is withdrawn, and one whose criteria changed is queued again (PBI 364)", async () => {
+    const gone = await held("FeatureChangeRequest");
+    await fake.seed({ externalId: gone.ext, labels: [], repo: REPO });
+    const edited = await held("FeatureChangeRequest", { criteriaHash: "an older hash" });
+    await poll();
+    assert.equal((await row(gone.ext)).state, "Abandoned");
+    assert.equal((await row(edited.ext)).state, "Queued");
+    assert.equal((await db.pool.query("select ended_at from run where id = $1", [edited.run])).rows[0].ended_at !== null, true);
+  });
+
+  test("a NeedsInput item whose PR merged moves to Accepted with its merge commit, and its question closes (PBI 194)", async () => {
+    const { ext, id, pr, run } = await held("NeedsInput", { pr: true });
+    await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', 'q', now())", [id]);
+    Object.assign(host.prs.find((p) => p.number === pr)!, { open: false, merged: true, mergeSha: "m3" });
+    await fake.adapter.close(ext);
+    await poll();
+    assert.equal((await row(ext)).state, "Accepted");
+    assert.equal((await db.pool.query("select merge_sha from run where id = $1", [run])).rows[0].merge_sha, "m3");
+    assert.equal((await db.pool.query("select 1 from question where item_id = $1 and closed_at is null", [id])).rowCount, 0);
+  });
+
+  test("a NeedsInput item whose PR closed without a merge is withdrawn (PBI 194)", async () => {
+    const { ext, pr, run } = await held("NeedsInput", { pr: true });
+    Object.assign(host.prs.find((p) => p.number === pr)!, { open: false });
+    await poll();
+    assert.equal((await row(ext)).state, "Abandoned");
+    assert.equal((await db.pool.query("select merge_sha from run where id = $1", [run])).rows[0].merge_sha, null);
+  });
+
+  test("a NeedsInput item with an open PR that conflicts, or has a newer review, stays NeedsInput, its question open (PBI 194)", async () => {
+    const { ext, id, pr } = await held("NeedsInput", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
+    await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', 'q', now())", [id]);
+    Object.assign(host.prs.find((p) => p.number === pr)!, { mergeable: false });
+    await poll();
+    assert.equal((await row(ext)).state, "NeedsInput");
+    assert.equal((await db.pool.query("select 1 from question where item_id = $1 and closed_at is null", [id])).rowCount, 1);
+  });
+
+  /** A NeedsInput item stopped at address on `body`, asked at `askedAt`, with its PR open. */
+  async function waiting(body: string, askedAt = "2026-11-10T09:00:00Z") {
+    const h = await held("NeedsInput", { pr: true, reviewsSeenAt: "2026-11-01T00:00:00Z" });
+    await db.pool.query("update run set next_stage = 'address' where id = $1", [h.run]);
+    const q = (await db.pool.query<{ id: string }>(
+      "insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', $2, $3) returning id", [h.id, body, askedAt],
+    )).rows[0].id;
+    return { ...h, q, p: host.prs.find((p) => p.number === h.pr)! };
+  }
+  const question = async (q: string) =>
+    (await db.pool.query<{ answer: string | null; answered_by: string | null; answered_at: Date | null }>("select answer, answered_by, answered_at from question where id = $1", [q])).rows[0];
+  const requeues = async (id: string) =>
+    (await db.pool.query<{ actor: string; payload: Record<string, unknown> }>("select actor, payload from event where item_id = $1 and kind = $2", [id, REQUEUED_FOR_ADDRESS])).rows;
+
+  test("a conflict answers an item's \"no trusted review text\" question for the factory, once, naming the PR and its base (PBI 305)", async () => {
+    const { id, q, pr, p } = await waiting(NO_REVIEW_TEXT);
+    p.mergeable = false;
+    await poll();
+    await poll();
+    const a = await question(q);
+    assert.equal(a.answered_by, null);
+    assert.ok(a.answered_at);
+    assert.match(a.answer!, new RegExp(`PR #${pr} conflicts with its base main`));
+    const events = await requeues(id);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].actor, "system");
+    assert.deepEqual(events[0].payload, { questionId: q, prNumber: pr, reason: "conflict", base: "main" });
+    assert.equal((await db.pool.query("select next_stage from run where item_id = $1", [id])).rows[0].next_stage, "address");
+    assert.equal((await row((await db.pool.query("select external_id from item where id = $1", [id])).rows[0].external_id)).state, "NeedsInput");
+  });
+
+  test("a trusted review newer than the question answers it with the review's time, and an older one doesn't (PBI 305)", async () => {
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'octo', 'octo', 'viewer')`);
+    const { id, q, pr, p } = await waiting(NO_REVIEW_TEXT);
+    p.reviews.push({ state: "changes_requested", submittedAt: "2026-11-10T08:00:00Z", author: "octo", body: "x" });
+    await poll();
+    assert.equal((await question(q)).answer, null);
+    p.reviews.push({ state: "changes_requested", submittedAt: "2026-11-10T10:30:00Z", author: "octo", body: "x" });
+    await poll();
+    const a = await question(q);
+    assert.equal(a.answered_by, null);
+    assert.match(a.answer!, new RegExp(`trusted review asked for changes on PR #${pr} at 2026-11-10T10:30:00.000Z`));
+    const events = await requeues(id);
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0].payload, { questionId: q, prNumber: pr, reason: "review", at: "2026-11-10T10:30:00.000Z" });
+  });
+
+  test("a held item, an item on another question, or a PR GitHub hasn't worked out, keeps the question open (PBI 305)", async () => {
+    const heldOne = await waiting(NO_REVIEW_TEXT);
+    await db.pool.query("update item set held = true where id = $1", [heldOne.id]);
+    heldOne.p.mergeable = false;
+    const other = await waiting("Address failed: CI failed on the PR");
+    other.p.mergeable = false;
+    const unknown = await waiting(NO_REVIEW_TEXT);
+    unknown.p.mergeable = null;
+    await poll();
+    for (const w of [heldOne, other, unknown]) {
+      assert.equal((await question(w.q)).answer, null);
+      assert.equal((await requeues(w.id)).length, 0);
+    }
+    await db.pool.query("update item set held = false where id = $1", [heldOne.id]);
+    await poll();
+    assert.ok((await question(heldOne.q)).answer);
+  });
+
+  test("two polls at once answer the question and log the re-queue once (PBI 305)", async () => {
+    const { id, q, p } = await waiting(NO_REVIEW_TEXT);
+    p.mergeable = false;
+    await Promise.all([poll(), poll()]);
+    assert.ok((await question(q)).answer);
+    assert.equal((await requeues(id)).length, 1);
+  });
+
+  const greens = async (id: string) =>
+    (await db.pool.query<{ actor: string; payload: Record<string, unknown> }>("select actor, payload from event where item_id = $1 and kind = $2", [id, REQUEUED_FOR_GREEN])).rows;
+  const nextStage = async (id: string) => (await db.pool.query("select next_stage from run where item_id = $1", [id])).rows[0].next_stage;
+
+  test("an older \"Address failed\" question naming only CI failures is answered once, for Green, by the factory (PBI 317)", async () => {
+    const { id, q, pr } = await waiting("Address failed:\n- CI failed on m3rge01\n- CI failed on m3rge02, the PR addresser's fix");
+    await poll();
+    await poll();
+    const a = await question(q);
+    assert.equal(a.answer, CI_BACK_TO_GREEN);
+    assert.equal(a.answered_by, null);
+    assert.ok(a.answered_at);
+    const events = await greens(id);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].actor, "system");
+    assert.deepEqual(events[0].payload, { questionId: q, prNumber: pr });
+    assert.equal(await nextStage(id), "green");
+  });
+
+  test("one naming something besides CI failures, a held item, or a person's answer keeps it as it was (PBI 317)", async () => {
+    const mixed = await waiting("Address failed:\n- CI failed on m3rge01\n- the locked scenario file \"a.feature\" changed");
+    const heldOne = await waiting("Address failed:\n- CI failed on m3rge01");
+    await db.pool.query("update item set held = true where id = $1", [heldOne.id]);
+    const answered = await waiting("Address failed:\n- CI failed on m3rge01");
+    await db.pool.query("update question set answer = 'Leave it', decision = 'answer', answered_at = now() where id = $1", [answered.q]);
+    await poll();
+    for (const w of [mixed, heldOne]) assert.equal((await question(w.q)).answer, null);
+    assert.equal((await question(answered.q)).answer, "Leave it");
+    for (const w of [mixed, heldOne, answered]) {
+      assert.equal((await greens(w.id)).length, 0);
+      assert.equal(await nextStage(w.id), "address");
+    }
+    await db.pool.query("update item set held = false where id = $1", [heldOne.id]);
+    await poll();
+    assert.equal((await question(heldOne.q)).answer, CI_BACK_TO_GREEN);
+  });
+
+  test("a CI-only \"Address failed\" question asked since #292 shipped waits for a person, its run still at address (PBI 317)", async () => {
+    const { id, q } = await waiting("Address failed:\n- CI failed on m3rge02, the PR addresser's fix", "2026-11-15T06:00:00Z");
+    await poll();
+    assert.equal((await question(q)).answer, null);
+    assert.equal((await greens(id)).length, 0);
+    assert.equal(await nextStage(id), "address");
+  });
+
+  test("two polls at once answer an older CI-failed question and log its re-queue once (PBI 317)", async () => {
+    const { id, q } = await waiting("Address failed:\n- CI failed on m3rge01");
+    await Promise.all([poll(), poll()]);
+    assert.equal((await question(q)).answer, CI_BACK_TO_GREEN);
+    assert.equal((await greens(id)).length, 1);
+  });
+
   test("an InProgress item with an open PR and a newer review stays InProgress", async () => {
     const { ext, pr } = await held("InProgress", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
     Object.assign(host.prs.find((p) => p.number === pr)!, { mergeable: false });
@@ -409,17 +1026,17 @@ describe("pollOnce", dbTest, () => {
   });
 
   test("a review submitted while address ran requeues the item once it's back in InReview", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     // The claim that started the address run set reviews_seen_at to its own time.
     const { ext, pr, run } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
-    host.prs.find((p) => p.number === pr)!.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T10:30:00Z", author: "octo" });
+    host.prs.find((p) => p.number === pr)!.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T10:30:00Z", author: "octo", body: "Fix it." });
     await poll();
     assert.equal((await row(ext)).state, "Queued");
     assert.equal((await db.pool.query("select next_stage from run where id = $1", [run])).rows[0].next_stage, "address");
   });
 
   test("a review that only comments sends the item to address while its thread is open, and not once it's resolved", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     const { ext, pr, run } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
     const p = host.prs.find((x) => x.number === pr)!;
     p.reviews.push({ state: "commented", submittedAt: "2026-11-06T10:30:00Z", author: "octo" });
@@ -433,6 +1050,26 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await db.pool.query("select next_stage from run where id = $1", [run])).rows[0].next_stage, "address");
   });
 
+  test("a trusted reply inside a thread the factory's own review opened leaves the item in InReview (PBI 130)", async () => {
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
+    // Stored without "[bot]", as issue #79 allows; GitHub names the App's comments with it.
+    await db.pool.query("update repo set trusted_bot = 'factory' where url = $1", [`https://github.com/${REPO}`]);
+    const { ext, pr } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
+    const p = host.prs.find((x) => x.number === pr)!;
+    const at = "2026-11-06T10:30:00Z";
+    host.reviewComments.set(`${p.repo}#${pr}`, [
+      { threadId: "ft1", path: "a.ts", line: 1, author: "factory[bot]", body: "Misses the VAT.", submittedAt: at },
+      { threadId: "ft1", path: "a.ts", line: 1, author: "octo", body: "I'd rather keep it.", submittedAt: at },
+    ]);
+    // octo submitted the reply as a review that requests changes with no summary.
+    p.reviews.push({ state: "changes_requested", submittedAt: at, author: "octo" });
+    await poll();
+    assert.equal((await row(ext)).state, "InReview");
+    host.reviewComments.get(`${p.repo}#${pr}`)!.push({ threadId: "pt1", path: "a.ts", line: 2, author: "octo", body: "Use the tax table.", submittedAt: at });
+    await poll();
+    assert.equal((await row(ext)).state, "Queued", "a person's own thread still sends it to address");
+  });
+
   test("a merge conflict sends an InReview item to address", async () => {
     const { ext, pr, run } = await held("InReview", { pr: true });
     host.prs.find((p) => p.number === pr)!.mergeable = false;
@@ -441,10 +1078,90 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await db.pool.query("select next_stage from run where id = $1", [run])).rows[0].next_stage, "address");
   });
 
+  test("the changes_requested event names its cause: the thread comment, the review, or a PR GitHub reports not mergeable (PBI 258)", async () => {
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
+    const causeOf = async (id: string) => (await db.pool.query<{ payload: { cause?: unknown } }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested' order by at desc, id desc limit 1", [id],
+    )).rows[0]?.payload.cause;
+
+    const a = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
+    const pa = host.prs.find((x) => x.number === a.pr)!;
+    pa.reviews.push({ state: "commented", submittedAt: "2026-11-06T10:30:00Z", author: "octo" });
+    host.reviewComments.set(`${pa.repo}#${a.pr}`, [{ threadId: "t1", path: "a.ts", line: 1, author: "octo", body: "Verified, fixed.", submittedAt: "2026-11-06T10:30:00Z" }]);
+    const b = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
+    host.prs.find((x) => x.number === b.pr)!.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T10:40:00Z", author: "octo", body: "Name it." });
+    const c = await held("InReview", { pr: true });
+    host.prs.find((x) => x.number === c.pr)!.mergeable = false;
+    await poll();
+    assert.deepEqual(await causeOf(a.id), { kind: "thread_comment", threadId: "t1", author: "octo", body: "Verified, fixed.", submittedAt: "2026-11-06T10:30:00Z" });
+    assert.deepEqual(await causeOf(b.id), { kind: "review", author: "octo", body: "Name it.", submittedAt: "2026-11-06T10:40:00Z" });
+    assert.deepEqual(await causeOf(c.id), { kind: "not_mergeable" });
+  });
+
+  test("CI failing on an InReview PR's head sends the item to address with the failure as its findings, and a failure on an older commit doesn't (PBI 235)", async () => {
+    const red = (sha: string) => {
+      host.checks.set(`${REPO}@${sha}`, "failure");
+      host.ciChecks.set(`${REPO}@${sha}`, [{ name: "ci", conclusion: "failure", url: `https://github.com/${REPO}/actions/runs/1`, failingTests: ["adds up"] }]);
+    };
+    const a = await held("InReview", { pr: true });
+    host.prs.find((x) => x.number === a.pr)!.headSha = "h1";
+    red("h1");
+    const b = await held("InReview", { pr: true });
+    host.prs.find((x) => x.number === b.pr)!.headSha = "h2";
+    red("h0");
+    host.checks.set(`${REPO}@h2`, "pending");
+    const c = await held("InProgress", { pr: true });
+    host.prs.find((x) => x.number === c.pr)!.headSha = "h1";
+    await poll();
+    assert.equal((await db.pool.query("select state from item where id = $1", [a.id])).rows[0].state, "Queued");
+    assert.equal((await db.pool.query("select next_stage from run where id = $1", [a.run])).rows[0].next_stage, "address");
+    const ev = (await db.pool.query<{ payload: { cause: unknown; findings: string[] } }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested'", [a.id],
+    )).rows.map((r) => r.payload);
+    assert.equal(ev.length, 1);
+    assert.deepEqual(ev[0].cause, { kind: "ci_failed", sha: "h1", checks: [{ name: "ci", url: `https://github.com/${REPO}/actions/runs/1`, failingTests: ["adds up"] }] });
+    assert.match(ev[0].findings[0], /^CI failed on h1: the check "ci" failed, .*runs\/1\. Failing tests: "adds up"\.$/);
+    assert.equal((await db.pool.query("select state from item where id = $1", [b.id])).rows[0].state, "InReview");
+    assert.equal((await db.pool.query("select state from item where id = $1", [c.id])).rows[0].state, "InProgress");
+  });
+
+  test("a re-run GitHub never starts sends the item to address once the deadline has passed, and logs it once (PBI 394)", async () => {
+    const clock = fakeClock(new Date());
+    const old = new Date(clock.now().getTime() - 600_000).toISOString();
+    const a = await held("InReview", { pr: true });
+    host.prs.find((x) => x.number === a.pr)!.headSha = "h394";
+    host.checks.set(`${REPO}@h394`, "failure");
+    host.ciChecks.set(`${REPO}@h394`, [{ name: "ci", conclusion: "failure", url: `https://github.com/${REPO}/actions/runs/7`, failingTests: ["adds up"], completedAt: old }]);
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
+    try {
+      const tick = () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, clock });
+      await tick();
+      assert.equal((await row(a.ext)).state, "InReview");
+      await clock.advance(RERUN_DEADLINE_MS - 60_000);
+      await tick();
+      assert.equal((await row(a.ext)).state, "InReview");
+      assert.deepEqual(lines.filter((l) => l.includes("never")), []);
+      await clock.advance(61_000);
+      await tick();
+      await tick();
+    } finally {
+      console.log = log;
+    }
+    assert.equal((await row(a.ext)).state, "Queued");
+    assert.equal((await db.pool.query("select next_stage from run where id = $1", [a.run])).rows[0].next_stage, "address");
+    assert.equal(host.reruns.filter((r) => r.key === `${REPO}@h394`).length, 1);
+    const said = lines.filter((l) => l.includes("never"));
+    assert.equal(said.length, 1);
+    assert.match(said[0], new RegExp(`^item ${a.ext}\\b`));
+    assert.match(said[0], /"ci" on h394/);
+  });
+
   test("a review older than the address run's claim leaves the item in InReview", async () => {
-    await db.pool.query(`insert into "user" (provider, subject, role, github_login) values ('dev', 'octo', 'owner', 'octo')`);
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     const { ext, pr } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
-    host.prs.find((p) => p.number === pr)!.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T09:00:00Z", author: "octo" });
+    host.prs.find((p) => p.number === pr)!.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T09:00:00Z", author: "octo", body: "Fix it." });
     await poll();
     assert.equal((await row(ext)).state, "InReview");
   });
@@ -479,7 +1196,7 @@ describe("pollOnce", dbTest, () => {
 
   test("a new readiness logic re-gates a NotReady item in an unknown repo too", async () => {
     const ext = await seed({ repo: "someone/else" });
-    const pollWith = (version: number) => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, logic: { judgePrompt: "p", version } });
+    const pollWith = (version: number) => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, logic: { judgePrompt: "p", version, splitPrompt: "s" } });
     await pollWith(1);
     await pollWith(2);
     await pollWith(2);
@@ -544,10 +1261,58 @@ describe("pollOnce", dbTest, () => {
     }
   });
 
+  test("given a defaults reader, the gate and the fingerprint read the defaults from it, not the policy directory (PBI 261)", async () => {
+    commit("c2", { ".factory/config.yml": files[".factory/config.yml"], ".factory/dod.md": files[".factory/dod.md"] });
+    const held: Record<string, string> = { dor: "- [ ] Names the user it serves\n", scenarios: "s\n", "pr-review": "- [ ] p\n", risk: "r\n" };
+    const defaults = async (name: string) => held[name];
+    const asked: string[] = [];
+    const recording = async (item: FactoryItem, dor: Policy) => {
+      asked.push(...dor.criteria.map((c) => c.text));
+      return judge(item, dor);
+    };
+    const pollWith = () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: recording, sourceId, defaults });
+    verdict = "failed";
+    const ext = await seed();
+    await pollWith();
+    assert.deepEqual(asked, ["Names the user it serves"]);
+    const before = await readinessFingerprint({ pool: db.pool, repoHost: host, repo: REPO, defaults });
+    assert.equal((await row(ext)).readiness_policy_sha, before);
+    await pollWith();
+    assert.deepEqual(judged, [ext], "the same defaults don't re-gate");
+    held.risk = "r changed\n";
+    assert.notEqual(await readinessFingerprint({ pool: db.pool, repoHost: host, repo: REPO, defaults }), before);
+    verdict = "passed";
+    await pollWith();
+    assert.equal((await row(ext)).state, "Queued");
+  });
+
+  test("a pinnable defaults reader is pinned once per poll, so a move mid-poll can't mix two commits (PBI 261)", async () => {
+    commit("c2", { ".factory/config.yml": files[".factory/config.yml"], ".factory/dod.md": files[".factory/dod.md"] });
+    const commits: Record<string, string>[] = [{ dor: "- [ ] Old\n", scenarios: "s\n", "pr-review": "- [ ] p\n", risk: "r\n" }];
+    let pins = 0;
+    // Each pin fixes the latest commit; a fresh read of the moving ref follows the latest, and moves it after the dor read.
+    const moving = async (name: string) => {
+      const text = commits[commits.length - 1][name];
+      if (name === "dor") commits.push({ dor: "- [ ] New\n", scenarios: "s\n", "pr-review": "- [ ] p\n", risk: "r new\n" });
+      return text;
+    };
+    const defaults = Object.assign(moving, {
+      pin: async () => {
+        pins++;
+        const at = commits[commits.length - 1];
+        return async (name: string) => at[name];
+      },
+    });
+    const sha = await readinessFingerprint({ pool: db.pool, repoHost: host, repo: REPO, defaults });
+    assert.equal(pins, 1, "one pin for the whole poll");
+    const pinnedFirst = { ...commits[0] };
+    assert.equal(sha, await readinessFingerprint({ pool: db.pool, repoHost: host, repo: REPO, defaults: async (n: string) => pinnedFirst[n] }));
+  });
+
   test("a new readiness logic re-gates a NotReady item once, as a policy change, and the same logic never again", async () => {
     verdict = "failed";
     const ext = await seed();
-    const logic = { judgePrompt: "Judge it.", version: 1 };
+    const logic = { judgePrompt: "Judge it.", version: 1, splitPrompt: "Split it." };
     const pollWith = (l: typeof logic) => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, logic: l });
     await pollWith(logic);
     await pollWith({ ...logic });
@@ -558,5 +1323,306 @@ describe("pollOnce", dbTest, () => {
     const moves = (await db.pool.query("select payload->>'event' as e from event where item_id = $1 and kind = 'transition'", [(await row(ext)).id])).rows;
     assert.equal(moves.filter((m) => m.e === "policy_changed").length, 1);
     assert.equal((await row(ext)).state, "NotReady");
+  });
+  describe("the factory's merge (PBI 181)", () => {
+    const dod = "## Definition of Done\n\n- [x] Tests pass\n";
+    const allow = (login: string) => db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', $1, 'owner', $1)`, [login]);
+    async function ready(state = "InReview") {
+      const h = await held(state, { pr: true });
+      const p = host.prs.find((x) => x.number === h.pr)!;
+      Object.assign(p, { headSha: "h1", mergeState: "clean", mergeAs: "m9", body: dod, reviews: [{ state: "approved", submittedAt: new Date(0).toISOString(), author: "octo" }] });
+      return { ...h, p };
+    }
+    const events = async (kind: string) => (await db.pool.query<{ payload: any }>("select payload from event where kind = $1 and actor = 'system'", [kind])).rows.map((r) => r.payload);
+
+    test("a clean, approved InReview PR is squash-merged at its head, the item moves to Accepted and the merge is logged", async () => {
+      await allow("Octo");
+      const { ext, pr, run } = await ready();
+      await poll();
+      assert.deepEqual(host.mergeCalls, [{ repo: REPO, prNumber: pr, method: "squash", headSha: "h1", merged: true }]);
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.equal((await db.pool.query("select merge_sha from run where id = $1", [run])).rows[0].merge_sha, "m9");
+      assert.deepEqual(await events("factory_merged"), [{ repo: REPO, prNumber: pr, mergeSha: "m9", approvers: ["octo"] }]);
+    });
+
+    test("an unticked DoD line, no approval, a state other than clean, a hold or an InProgress item leave the PR alone", async () => {
+      await allow("octo");
+      const a = await ready();
+      a.p.body = `${dod}- [ ] No secret *(for the person who merges to check)*\n`;
+      const b = await ready();
+      b.p.reviews = [];
+      const c = await ready();
+      c.p.mergeState = "blocked";
+      const d = await ready();
+      await db.pool.query("update item set held = true where id = $1", [d.id]);
+      const e = await ready("InProgress");
+      await poll();
+      assert.deepEqual(host.mergeCalls, []);
+      for (const h of [a, b, c, d]) assert.equal((await row(h.ext)).state, "InReview");
+      assert.equal((await row(e.ext)).state, "InProgress");
+    });
+
+    test("a merge GitHub refuses leaves the item in InReview, logs GitHub's message, and the next poll merges", async () => {
+      await allow("octo");
+      const { ext, pr, p } = await ready();
+      p.refusals = ["Base branch was modified."];
+      await poll();
+      assert.equal((await row(ext)).state, "InReview");
+      assert.deepEqual(await events("factory_merge_refused"), [{ repo: REPO, prNumber: pr, reason: "Base branch was modified." }]);
+      assert.deepEqual(await events("factory_merged"), []);
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.equal((await events("factory_merged")).length, 1);
+    });
+
+    test("a merge that went through while the call failed is still logged as the factory's when the next poll sees it", async () => {
+      await allow("octo");
+      const { ext, pr, run, p } = await ready();
+      const mergePr = host.mergePr.bind(host);
+      host.mergePr = async (...args) => {
+        await mergePr(...args);
+        throw new Error("502 Bad Gateway");
+      };
+      await poll();
+      assert.equal(p.merged, true);
+      assert.equal((await row(ext)).state, "InReview");
+      assert.deepEqual(await events("factory_merged"), []);
+      assert.deepEqual(await events("factory_merge_attempt"), [{ repo: REPO, prNumber: pr, headSha: "h1", approvers: ["octo"] }]);
+      host.mergePr = mergePr;
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.equal((await db.pool.query("select merge_sha from run where id = $1", [run])).rows[0].merge_sha, "m9");
+      assert.deepEqual(await events("factory_merged"), [{ repo: REPO, prNumber: pr, mergeSha: "m9", approvers: ["octo"] }]);
+    });
+
+    test("a NeedsInput merge that went through while the call failed gets the question's note and names the question when the next poll sees it (PBI 262)", async () => {
+      await allow("octo");
+      const { ext, id, pr, p } = await ready("NeedsInput");
+      const qid = (await db.pool.query<{ id: string }>(
+        "insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', 'Address failed', now()) returning id", [id],
+      )).rows[0].id;
+      const mergePr = host.mergePr.bind(host);
+      host.mergePr = async (...args) => {
+        await mergePr(...args);
+        throw new Error("502 Bad Gateway");
+      };
+      await poll();
+      assert.equal(p.merged, true);
+      assert.equal((await row(ext)).state, "NeedsInput");
+      assert.deepEqual(await events("factory_merge_attempt"), [
+        { repo: REPO, prNumber: pr, headSha: "h1", approvers: ["octo"], waitingIn: "NeedsInput", question: "Address failed", questionId: qid },
+      ]);
+      host.mergePr = mergePr;
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      const q = (await db.pool.query("select closed_at, answer, closed_note from question where id = $1", [qid])).rows[0];
+      assert.ok(q.closed_at);
+      assert.equal(q.answer, null);
+      assert.equal(q.closed_note, `The factory merged PR #${pr} as commit m9.`);
+      assert.deepEqual(await events("factory_merged"), [
+        { repo: REPO, prNumber: pr, mergeSha: "m9", approvers: ["octo"], waitingIn: "NeedsInput", question: "Address failed" },
+      ]);
+    });
+
+    test("a person's merge after a refused attempt isn't logged as the factory's", async () => {
+      await allow("octo");
+      const { ext, p } = await ready();
+      p.refusals = ["Base branch was modified."];
+      await poll();
+      Object.assign(p, { open: false, merged: true, mergeSha: "m1" });
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.deepEqual(await events("factory_merged"), []);
+    });
+
+    test("a hold that lands after the attempt is logged stops the merge and closes the attempt, so a person's merge isn't the factory's", async () => {
+      await allow("octo");
+      const { ext, id, pr, p } = await ready();
+      // The dashboard's Hold, landing as the attempt commits, before the merge's locked re-read.
+      await db.pool.query(`create function hold_on_attempt() returns trigger language plpgsql as $$
+        begin if new.kind = 'factory_merge_attempt' then update item set held = true where id = new.item_id; end if; return new; end $$`);
+      await db.pool.query("create trigger hold_on_attempt after insert on event for each row execute function hold_on_attempt()");
+      try {
+        await poll();
+      } finally {
+        await db.pool.query("drop trigger hold_on_attempt on event; drop function hold_on_attempt()");
+      }
+      assert.deepEqual(host.mergeCalls, []);
+      assert.equal((await row(ext)).state, "InReview");
+      assert.deepEqual(await events("factory_merge_refused"), [{ repo: REPO, prNumber: pr, reason: "the item was held or moved before the merge" }]);
+      Object.assign(p, { open: false, merged: true, mergeSha: "m1" });
+      await db.pool.query("update item set held = false where id = $1", [id]);
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.deepEqual(await events("factory_merged"), []);
+    });
+
+    test("a clean, approved PR whose item lost its label, closed or changed criteria is closed unmerged", async () => {
+      await allow("octo");
+      const a = await ready();
+      await fake.seed({ externalId: a.ext, labels: [], repo: REPO });
+      const b = await ready();
+      await fake.adapter.close(b.ext);
+      const c = await ready();
+      await db.pool.query("update item set criteria_hash = $2 where id = $1", [c.id, criteriaHash(["old criterion"])]);
+      await poll();
+      assert.deepEqual(host.mergeCalls, []);
+      for (const h of [a, b, c]) assert.equal(h.p.open, false);
+      for (const h of [a, b]) assert.equal((await row(h.ext)).state, "Abandoned");
+      assert.equal((await row(c.ext)).state, "Queued");
+      assert.deepEqual(await events("factory_merged"), []);
+    });
+
+    test("an approval from someone outside the allowlist doesn't merge, and only allowlisted approvers are logged", async () => {
+      await allow("kim");
+      const a = await ready();
+      a.p.reviews = [{ state: "approved", submittedAt: new Date(0).toISOString(), author: "stranger" }];
+      await poll();
+      assert.deepEqual(host.mergeCalls, []);
+      assert.equal((await row(a.ext)).state, "InReview");
+      a.p.reviews.push({ state: "approved", submittedAt: new Date(1).toISOString(), author: "kim" });
+      await poll();
+      assert.equal((await row(a.ext)).state, "Accepted");
+      assert.deepEqual((await events("factory_merged")).map((e) => e.approvers), [["kim"]]);
+    });
+
+    test("a clean, approved NeedsInput PR merges, its question closes with a note naming the merge, and the event names the question (PBI 262)", async () => {
+      await allow("octo");
+      const { ext, id, pr, run } = await ready("NeedsInput");
+      await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', 'Address failed', now())", [id]);
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.equal((await db.pool.query("select merge_sha from run where id = $1", [run])).rows[0].merge_sha, "m9");
+      const q = (await db.pool.query("select closed_at, answer, closed_note from question where item_id = $1", [id])).rows[0];
+      assert.ok(q.closed_at);
+      assert.equal(q.answer, null);
+      assert.equal(q.closed_note, `The factory merged PR #${pr} as commit m9.`);
+      assert.deepEqual(await events("factory_merged"), [
+        { repo: REPO, prNumber: pr, mergeSha: "m9", approvers: ["octo"], waitingIn: "NeedsInput", question: "Address failed" },
+      ]);
+      const moves = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition'", [id])).rows.map((r) => r.payload);
+      assert.deepEqual(moves, [{ from: "NeedsInput", to: "Accepted", event: "merged" }]);
+    });
+
+    test("a held NeedsInput item, or one whose PR isn't clean, isn't merged and keeps its question open with no note (PBI 262)", async () => {
+      await allow("octo");
+      const a = await ready("NeedsInput");
+      await db.pool.query("update item set held = true where id = $1", [a.id]);
+      const b = await ready("NeedsInput");
+      b.p.mergeState = "blocked";
+      for (const h of [a, b]) await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', 'q', now())", [h.id]);
+      await poll();
+      assert.deepEqual(host.mergeCalls, []);
+      for (const h of [a, b]) {
+        assert.equal((await row(h.ext)).state, "NeedsInput");
+        const q = (await db.pool.query("select closed_at, closed_note from question where item_id = $1", [h.id])).rows[0];
+        assert.deepEqual(q, { closed_at: null, closed_note: null });
+      }
+    });
+
+    test("a NeedsInput PR with unaddressed trusted changes, an open trusted thread or a conflict isn't merged, and the item stays on its question (PBI 262)", async () => {
+      await allow("octo");
+      await allow("kim");
+      const seen = "2026-11-06T10:00:00Z";
+      const a = await ready("NeedsInput");
+      const b = await ready("NeedsInput");
+      const c = await ready("NeedsInput");
+      for (const h of [a, b, c]) await db.pool.query("update run set reviews_seen_at = $2 where id = $1", [h.run, seen]);
+      a.p.reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T10:30:00Z", author: "kim", body: "Fix it." });
+      b.p.reviews.push({ state: "commented", submittedAt: "2026-11-06T10:30:00Z", author: "kim" });
+      host.reviewComments.set(`${b.p.repo}#${b.pr}`, [{ threadId: "t1", path: "a.ts", line: 1, author: "kim", body: "Cite the probe.", submittedAt: "2026-11-06T10:30:00Z" }]);
+      c.p.mergeable = false;
+      for (const h of [a, b, c]) await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', 'q', now())", [h.id]);
+      await poll();
+      assert.deepEqual(host.mergeCalls, []);
+      for (const h of [a, b, c]) {
+        assert.equal((await row(h.ext)).state, "NeedsInput");
+        const q = (await db.pool.query("select closed_at, closed_note from question where item_id = $1", [h.id])).rows[0];
+        assert.deepEqual(q, { closed_at: null, closed_note: null });
+      }
+    });
+  });
+
+  describe("re-queuing an item stopped by a red base once CI passes on it (PBI 260)", () => {
+    /** A NeedsInput item whose open question says the base failed at `sha`, or asks something else with `sha` null. */
+    async function waiting(sha: string | null, base?: string) {
+      const h = await held("NeedsInput");
+      const failure = sha === null ? null : { sha, tests: ["parses the config"], ...(base ? { base } : {}) };
+      const q = (await db.pool.query<{ id: string }>(
+        "insert into question (item_id, kind, body, base_failure) values ($1, 'needs_input', 'The base fails in the cell.', $2) returning id",
+        [h.id, failure === null ? null : JSON.stringify(failure)],
+      )).rows[0].id;
+      return { ...h, question: q };
+    }
+    const question = async (id: string) =>
+      (await db.pool.query("select answer, answered_by, decision from question where id = $1", [id])).rows[0];
+    const requeues = async (itemId: string) =>
+      (await db.pool.query("select actor, actor_id, payload from event where item_id = $1 and kind = 'requeued_after_base_passed'", [itemId])).rows;
+
+    test("CI passing on a newer base commit answers the question as the factory and logs one system event", async () => {
+      host.branches.set(`${REPO}@main`, ["b1", "b2", "b3"]);
+      host.checks.set(`${REPO}@b3`, "pending");
+      host.checks.set(`${REPO}@b2`, "success");
+      const w = await waiting("b1", "main");
+      await poll();
+      await poll();
+      const q = await question(w.question);
+      assert.equal(q.answered_by, null);
+      assert.match(q.answer, /CI passed on .*b2/);
+      const events = await requeues(w.id);
+      assert.equal(events.length, 1);
+      assert.equal(events[0].actor, "system");
+      assert.equal(events[0].payload.sha, "b2");
+      assert.equal(events[0].payload.base, "main");
+    });
+
+    test("CI on the failing commit, an older one, or still pending or failing on a newer one leaves the question open", async () => {
+      host.branches.set(`${REPO}@main`, ["b0", "b1", "b2", "b3"]);
+      host.checks.set(`${REPO}@b0`, "success");
+      host.checks.set(`${REPO}@b1`, "success");
+      host.checks.set(`${REPO}@b2`, "pending");
+      host.checks.set(`${REPO}@b3`, "failure");
+      const w = await waiting("b1");
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      assert.deepEqual(await requeues(w.id), []);
+    });
+
+    test("a pass behind a newer failing commit leaves the question open, since the base is red again", async () => {
+      host.branches.set(`${REPO}@main`, ["b1", "b2", "b3"]);
+      host.checks.set(`${REPO}@b2`, "success");
+      host.checks.set(`${REPO}@b3`, "failure");
+      const w = await waiting("b1", "main");
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      assert.deepEqual(await requeues(w.id), []);
+    });
+
+    test("a question with no base failure, or a held item, isn't answered, and a released one is", async () => {
+      host.branches.set(`${REPO}@main`, ["b1", "b2"]);
+      host.checks.set(`${REPO}@b2`, "success");
+      const other = await waiting(null);
+      const hold = await waiting("b1", "main");
+      await db.pool.query("update item set held = true where id = $1", [hold.id]);
+      await poll();
+      assert.equal((await question(other.question)).answer, null);
+      assert.equal((await question(hold.question)).answer, null);
+      await db.pool.query("update item set held = false where id = $1", [hold.id]);
+      await poll();
+      assert.equal((await question(other.question)).answer, null);
+      assert.notEqual((await question(hold.question)).answer, null);
+      assert.deepEqual(await requeues(other.id), []);
+    });
+
+    test("an item waits on its own base branch's CI, and a question without a branch waits on main", async () => {
+      host.branches.set(`${REPO}@main`, ["b1", "b2"]);
+      host.branches.set(`${REPO}@release`, ["r1"]);
+      host.checks.set(`${REPO}@b2`, "success");
+      const onRelease = await waiting("r1", "release");
+      const onMain = await waiting("b1");
+      await poll();
+      assert.equal((await question(onRelease.question)).answer, null);
+      assert.notEqual((await question(onMain.question)).answer, null);
+    });
   });
 });

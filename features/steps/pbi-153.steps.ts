@@ -10,7 +10,7 @@ import { next, type ItemEvent } from "../../src/core/states.ts";
 import { SPLIT_HEADING } from "../../src/gate/split.ts";
 import { parseCriteria } from "../../src/policy/policy.ts";
 import {
-  child, ctx, DOR, item, linkComments, poll, polled, replaceItem, SAYS_ENTERED, splitReply, titleOf, type Ctx,
+  child, ctx, DOR, item, linkComments, openDepsOf, poll, polled, replaceItem, SAYS_ENTERED, splitReply, titleOf, type Ctx,
 } from "./pbi-144.steps.ts";
 
 /** How the gate says why an oversized item's split wasn't proposed, as PBI 143's readiness comment words it. */
@@ -21,12 +21,16 @@ Before({ tags: "@pbi-153" }, function () {
   (this as { pbi153?: boolean }).pbi153 = true;
 });
 
-/** The scheduler: claims the first Queued item while fewer than the WIP limit are InProgress, one per tick. */
-function schedule(c: Ctx): void {
+/**
+ * The scheduler: claims the first Queued item nothing open blocks while fewer than the WIP limit are InProgress, one per
+ * tick. Since PBI 237 the gate no longer judges blockers, so a blocked child is Queued and waits here.
+ */
+async function schedule(c: Ctx): Promise<void> {
   for (;;) {
     const states = [...c.states.entries()];
     if (states.filter(([, s]) => s.state === "InProgress").length >= c.wip) return;
-    const queued = states.find(([, s]) => s.state === "Queued");
+    let queued: (typeof states)[number] | undefined;
+    for (const e of states) if (e[1].state === "Queued" && (await openDepsOf(c, e[0])).length === 0) { queued = e; break; }
     if (!queued) return;
     move(c, queued[0], "claimed");
     c.started.add(queued[0]);
@@ -111,11 +115,13 @@ Given("the owner has done nothing since", function () {
   // Nothing: no label, no status, no comment from the owner between the polls.
 });
 
-Given("the factory has polled the backlog twice", async function () {
-  const c = ctx(this);
+// The step texts below are PBI 237's too, and cucumber can't scope a definition to a tag, so pbi-237.steps.ts defines
+// each once and runs these for a scenario its harness isn't set up for.
+export async function polledTwice(world: object): Promise<void> {
+  const c = ctx(world);
   await poll(c);
   await poll(c);
-});
+}
 
 Given("the factory's WIP limit is {int}", function (n: number) {
   ctx(this).wip = n;
@@ -129,9 +135,9 @@ Given("the readiness judge instead finds child {string} oversized", function (ti
   ctx(this).oversizedChildren.add(title);
 });
 
-Given("the coding model proposes this split of child {string}:", function (title: string, table: DataTable) {
-  ctx(this).childReplies.set(title, splitReply(table));
-});
+export function proposesChildSplit(world: object, title: string, table: DataTable): void {
+  ctx(world).childReplies.set(title, splitReply(table));
+}
 
 Given("the coding model proposes a split of child {string} that leaves criterion {int} uncovered", function (title: string, n: number) {
   // Every criterion but n goes to a child, and a split needs two children, so the second takes the first's again.
@@ -164,13 +170,13 @@ Given("child {string} is still open", async function (title: string) {
 When("the factory polls the backlog again and schedules its work", async function () {
   const c = ctx(this);
   await poll(c);
-  schedule(c);
+  await schedule(c);
 });
 
 Given("the factory has polled the backlog again and scheduled its work", async function () {
   const c = ctx(this);
   await poll(c);
-  schedule(c);
+  await schedule(c);
 });
 
 When("the run for child {string} writes its scenarios", function (title: string) {
@@ -208,11 +214,6 @@ Then("the factory starts a run for child {string}", function (title: string) {
   assert.ok(c.started.has(id), `the factory started no run for child "${title}"; runs: ${[...c.started].map((i) => titleOf(c, i)).join(", ") || "none"}`);
 });
 
-Then("the factory has started no run for child {string}", function (title: string) {
-  const c = ctx(this);
-  const id = child(c, title).externalId;
-  assert.ok(!c.started.has(id) && !c.runs.has(id), `the factory took up child "${title}"`);
-});
 
 Then("the readiness gate has checked child {string} against the repo's definition of ready", function (title: string) {
   const c = ctx(this);
@@ -273,11 +274,11 @@ Then("that comment does not ask the owner to add the label {string} to a child",
   assert.doesNotMatch(body, asks, `the comment asks the owner to add "${label}":\n${body}`);
 });
 
-Then("child {string} has these sub-issues, in order:", async function (title: string, table: DataTable) {
-  const c = ctx(this);
+export async function childSubIssuesInOrder(world: object, title: string, table: DataTable): Promise<void> {
+  const c = ctx(world);
   const subs = await subIssuesOf(c, child(c, title).externalId);
   assert.deepEqual(subs.map((id) => titleOf(c, id)), table.hashes().map((r) => r.title));
-});
+}
 
 Then("child {string} has no sub-issues", async function (title: string) {
   const c = ctx(this);
@@ -285,13 +286,22 @@ Then("child {string} has no sub-issues", async function (title: string) {
   assert.deepEqual(subs.map((id) => titleOf(c, id)), []);
 });
 
-Then("child {string} no longer carries the label {string}", async function (title: string, label: string) {
+// PBI 144's steps defined this until PBI 237 gave its children the opt-in label; only this feature still reads it.
+Then("none of the parent's sub-issues carries the label {string}", async function (label: string) {
   const c = ctx(this);
-  assert.ok(!(await labelsOf(c, child(c, title).externalId)).includes(label), `child "${title}" still carries "${label}"`);
+  polled(c);
+  for (const id of c.subIssues.get(c.parentId!) ?? []) {
+    assert.ok(!(await item(c, id)).labels.includes(label), `child "${titleOf(c, id)}" carries "${label}"`);
+  }
 });
 
-Then("child {string} has one comment linking to its children", async function (title: string) {
-  const c = ctx(this);
+export async function childLacksLabel(world: object, title: string, label: string): Promise<void> {
+  const c = ctx(world);
+  assert.ok(!(await labelsOf(c, child(c, title).externalId)).includes(label), `child "${title}" still carries "${label}"`);
+}
+
+export async function childLinkComment(world: object, title: string): Promise<void> {
+  const c = ctx(world);
   const found = await linkComments(c, child(c, title).externalId);
   assert.equal(found.length, 1, `comments on child "${title}" linking to a child: ${found.length}`);
-});
+}

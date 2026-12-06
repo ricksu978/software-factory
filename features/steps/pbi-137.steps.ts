@@ -16,6 +16,7 @@ import { issueRepos } from "../../src/store/issues.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { baseFiles, ctx as pollCtx, polled, setup, type Ctx as PollCtx } from "./pbi-12.steps.ts";
 import { issueHref, ctx as pageCtx, type Item } from "./pbi-131.steps.ts";
+import { inRepo, standIn } from "./pbi-470.steps.ts";
 
 const pool = () => need().pool;
 
@@ -92,6 +93,9 @@ Given("the board lists a new item {string} titled {string} that is not in any re
 });
 
 Given("the board's issue {string} is in the repo {string}", long, async function (ext: string, repo: string) {
+  // PBI 470's board is a stand-in for GitHub, where the issue's repo is set before the factory holds it.
+  const standing = standIn(this);
+  if (standing) return inRepo(standing, ext, repo);
   const held = pageCtx(this).items.find((i) => i.ext === ext);
   assert.ok(held, `the factory holds no item "${ext}"`);
   await list(this, ext, held.title, repo);

@@ -16,8 +16,7 @@ import type { FactoryWebhookEvent } from "./adapters/types.ts";
 import type { AgentArgs, AgentResult } from "./agent/run.ts";
 import { classify } from "./bdd/messages.ts";
 import { loadSop, stageAfter } from "./config/sop.ts";
-import { applyComment, decideAndAnnounce } from "./control/decisions.ts";
-import { mirrorBoard } from "./control/board.ts";
+import { decide } from "./control/decisions.ts";
 import { cellApi } from "./control/cell-api.ts";
 import { httpCellApi } from "./cell/api-client.ts";
 import { loadInputs, runCell } from "./cell/engine.ts";
@@ -27,6 +26,8 @@ import type { Launcher } from "./scheduler/launcher.ts";
 import { tick } from "./scheduler/scheduler.ts";
 import { handleWebhook } from "./watcher/webhook.ts";
 import { pollOnce } from "./watcher/poller.ts";
+import { withTx } from "./store/db.ts";
+import { workOutbox } from "./worker/outbox.ts";
 
 const exec = promisify(execFile);
 const SECRET = "cell-secret";
@@ -67,13 +68,16 @@ export async function startFactory(pool: pg.Pool) {
 
   // The target repo: a config whose bdd commands copy the scripted agent's report, a DoD with one run: line, and
   // no other policy file, so the factory's defaults run.
+  // bdd.run is wrapped in `sh -c` (PBI 185), so the `--dry-run` Red adds lands in $0, and its dry run copies the run's
+  // report with every step SKIPPED, as cucumber-js reports a dry run, which Red checks.
+  const dryOrRun = (name: string) => `sh -c 'mkdir -p reports && if [ "$0" = --dry-run ]; then sed -E "s/\\"status\\":\\"[A-Z]+\\"/\\"status\\":\\"SKIPPED\\"/g" "${fwd(join(fixtures, name))}" > reports/bdd.ndjson; else cp "${fwd(join(fixtures, name))}" reports/bdd.ndjson; fi'`;
   const cp = (name: string) => `mkdir -p reports && cp "${fwd(join(fixtures, name))}" reports/bdd.ndjson`;
   git(root, "init", "-q", "--bare", "-b", "main", origin);
   git(root, "init", "-q", "-b", "main", seed);
   git(seed, "config", "user.email", "person@example.com");
   git(seed, "config", "user.name", "person");
   mkdirSync(join(seed, ".factory"));
-  const config = `bdd:\n  parse: ${JSON.stringify(cp("parse.ndjson"))}\n  run: ${JSON.stringify(cp("run.ndjson"))}\n  report: reports/bdd.ndjson\ncommands:\n  test: "true"\n  lint: "true"\n`;
+  const config = `bdd:\n  parse: ${JSON.stringify(cp("parse.ndjson"))}\n  run: ${JSON.stringify(dryOrRun("run.ndjson"))}\n  report: reports/bdd.ndjson\ncommands:\n  test: "true"\n  lint: "true"\n`;
   const dod = "- [ ] Tests pass. `run: true`\n";
   writeFileSync(join(seed, ".factory", "config.yml"), config);
   writeFileSync(join(seed, ".factory", "dod.md"), dod);
@@ -102,6 +106,18 @@ export async function startFactory(pool: pg.Pool) {
       return false;
     }
   };
+  // A file the fake doesn't hold is read from the origin, as GitHub would, so the cell API's snapshot of the locked
+  // feature files at the scenarios sha (PBI 224) finds them.
+  const held = host.readFile.bind(host);
+  host.readFile = async (repo, ref, path) => {
+    const text = await held(repo, ref, path);
+    if (text !== null) return text;
+    try {
+      return (await exec("git", ["show", `${ref}:${path}`], { cwd: origin })).stdout;
+    } catch {
+      return null;
+    }
+  };
   host.checksOnSha = async (_repo, sha) => (ci.redOnMerge && mergeShas.has(sha) ? "failure" : "success");
 
   await pool.query("insert into repo (host_adapter, url, trusted_bot) values ('github', $1, 'factory[bot]')", [`https://github.com/${REPO}`]);
@@ -114,7 +130,7 @@ export async function startFactory(pool: pg.Pool) {
     [JSON.stringify(fieldMap)],
   )).rows[0].id;
   const ownerId = (await pool.query<{ id: string }>(
-    `insert into "user" (provider, subject, github_login, role, product_owner) values ('dev', 'owner', $1, 'owner', true) returning id`,
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://id.example.com/realms/factory', 'owner', $1, 'owner', true) returning id`,
     [OWNER_LOGIN],
   )).rows[0].id;
   const backlogFor = () => board.adapter;
@@ -142,7 +158,8 @@ export async function startFactory(pool: pg.Pool) {
   });
   const server = await startServer([api], { port: 0 });
   const controlUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const off = mirrorBoard({ pool, backlogFor, repoHost: host });
+  // The worker's outbox pass, which each step below runs once its own changes have committed, as the worker would next.
+  const worker = () => workOutbox({ pool, backlogFor, repoHost: host });
 
   // Every scenario any item wrote, and the items whose code is in, so each bdd run reports them the way a real
   // runner would: an item's own scenarios red until its Green, and everyone else's green.
@@ -156,6 +173,7 @@ export async function startFactory(pool: pg.Pool) {
     if (a.mode === "judge" && a.prompt.includes('{"tier":')) text = JSON.stringify({ tier: "Low", reason: "the scripted classifier" });
     else if (a.mode === "judge" && a.prompt.includes('{"needsPerson":')) text = JSON.stringify({ needsPerson: false, reason: "the scripted classifier" });
     else if (a.agent === "factory-self-reviewer") text = judged.map((m) => JSON.stringify({ index: Number(m[1]), status: "passed", reason: "ok" })).join("\n") + "\nAPPROVED";
+    else if (a.agent === "factory-pr-reviewer") text = "APPROVED";
     else if (judged.length) text = judged.map((m) => JSON.stringify({ index: Number(m[1]), status: "passed", reason: "ok" })).join("\n");
     else if (cell.stage === "understand") text = Array.from({ length: criteria }, (_, i) => `@ac-${i + 1}: understood`).join("\n");
     else if (cell.stage === "specify") {
@@ -171,7 +189,7 @@ export async function startFactory(pool: pg.Pool) {
       writeRun();
       writeFileSync(join(a.cwd, `item-${ext}.txt`), "built\n");
     } else if (cell.stage === "address") writeFileSync(join(a.cwd, `item-${ext}.txt`), "built, review addressed\n");
-    else if (cell.stage === "open-pr") text = `Builds item ${ext}.`;
+    else if (cell.stage === "open-pr") text = `## Problem\n\nBuilds item ${ext}.`; // PBI 216: the PR body starts with it
     return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };
   };
 
@@ -216,25 +234,17 @@ export async function startFactory(pool: pg.Pool) {
     [sourceId, ext],
   )).rows[0];
 
-  /** Delivers one signed GitHub webhook, and waits for anything it set off, such as an /approve comment. */
+  /** Delivers one signed GitHub webhook, and lets the worker run anything it set off, such as an /approve comment. */
   const deliver = async (event: FactoryWebhookEvent, githubEvent: string) => {
     const rawBody = Buffer.from(JSON.stringify({ event }));
-    const after: Promise<unknown>[] = [];
-    const r = await handleWebhook({
-      pool, secret: WEBHOOK_SECRET, parse: () => event,
-      onComment: (e) => {
-        const p = applyComment({ pool, adapter: board.adapter, sourceId }, e);
-        after.push(p);
-        return p;
-      },
-    }, {
+    const r = await handleWebhook({ pool, secret: WEBHOOK_SECRET, parse: () => event }, {
       headers: {
         "x-hub-signature-256": `sha256=${createHmac("sha256", WEBHOOK_SECRET).update(rawBody).digest("hex")}`,
         "x-github-delivery": randomUUID(), "x-github-event": githubEvent,
       },
       rawBody,
     });
-    await Promise.all(after);
+    await worker();
     return r.status;
   };
 
@@ -243,18 +253,25 @@ export async function startFactory(pool: pg.Pool) {
     /** A labelled item on the board, in the repo, with these criteria. Returns its external id. */
     addItem: (title: string, criteria: string[]) => board.seed({ title, acceptanceCriteria: criteria, repo: REPO }),
     /** One poll, with a judge that passes every dor.md criterion by index. */
-    poll: () => pollOnce({
-      pool, adapter: board.adapter, repoHost: host, sourceId,
-      judge: async (_item, dor) => [...dor.criteria.map((c) => JSON.stringify({ index: c.index, status: "passed", reason: "ok" })), '{"flags":[]}'].join("\n"),
-    }),
+    async poll() {
+      await pollOnce({
+        pool, adapter: board.adapter, repoHost: host, sourceId,
+        judge: async (_item, dor) => [...dor.criteria.map((c) => JSON.stringify({ index: c.index, status: "passed", reason: "ok" })), '{"flags":[]}'].join("\n"),
+      });
+      await worker();
+    },
     /** One scheduler tick, then waits for the cell it started, if any, to finish. */
     async tick() {
       await tick({ pool, launcher, now: new Date(), killFlag: false, repoHost: host, backlogFor, secret: SECRET, controlUrl, sopVersion: sop.version });
       await Promise.all(running.splice(0));
       if (errors.length) throw errors[0];
+      await worker();
     },
     async approveInRunDetail(ext: string) {
-      return decideAndAnnounce({ pool, adapter: board.adapter }, { itemId: (await itemId(ext))!, userId: ownerId, kind: "approve", text: "", via: "dashboard" }, ext);
+      const id = (await itemId(ext))!;
+      const outcome = await withTx(pool, (c) => decide(c, { itemId: id, userId: ownerId, kind: "approve", text: "", via: "dashboard" }));
+      await worker();
+      return outcome;
     },
     commentOnItem: (ext: string, body: string) => deliver({ kind: "comment", externalId: ext, repo: REPO, login: OWNER_LOGIN, body, commentId: randomUUID() }, "issue_comment"),
     /** A trusted reviewer requests changes with a summary, as GitHub would show it and deliver it. */
@@ -263,7 +280,7 @@ export async function startFactory(pool: pg.Pool) {
       const pr = host.prs.find((p) => p.number === run.pr_number)!;
       const submittedAt = new Date().toISOString();
       pr.reviews.push({ state: "changes_requested", submittedAt, author: OWNER_LOGIN, body: "Rename the export column." });
-      return deliver({ kind: "review", prNumber: pr.number, repo: REPO, state: "changes_requested", submittedAt, author: OWNER_LOGIN }, "pull_request_review");
+      return deliver({ kind: "review", prNumber: pr.number, repo: REPO, state: "changes_requested", submittedAt, author: OWNER_LOGIN, body: "Rename the export column." }, "pull_request_review");
     },
     /** A person merges the item's PR into main on the origin, and GitHub delivers pr_merged. */
     async merge(ext: string) {
@@ -306,7 +323,6 @@ export async function startFactory(pool: pg.Pool) {
       return new Map([...classify(blobs.get(key)!).values()].map((v) => [v.name, v.verdict]));
     },
     async stop() {
-      off();
       await new Promise((r) => server.close(r));
       await new Promise((r) => blobServer.close(r));
       rmSync(root, { recursive: true, force: true });

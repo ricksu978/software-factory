@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ctx as pollCtx, polled, stateOf } from "./pbi-12.steps.ts";
 
 const repo = process.cwd();
 const featureFile = join(repo, "features/pbi-7-state-machine.feature");
 
 // The states and events plan Task 3 names. The edges come from the feature file's Examples table, never from the code under test.
 const states = ["Eligible", "NotReady", "Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "Accepted", "Done", "Failed", "Abandoned"];
-const events = ["readiness_failed", "item_edited", "ready", "claimed", "scenarios_written", "blocked", "pr_opened", "changes_requested", "merged", "approvals_met", "dod_verified", "dod_failed", "retries_exhausted", "timed_out", "lease_expired", "usage_limited", "policy_changed", "requeued", "reopened_signoff", "reopened_question", "criteria_changed", "withdrawn"];
+const events = ["readiness_failed", "item_edited", "ready", "claimed", "scenarios_written", "blocked", "pr_opened", "changes_requested", "merged", "approvals_met", "dod_verified", "dod_failed", "retries_exhausted", "timed_out", "lease_expired", "usage_limited", "policy_changed", "requeued", "reopened_signoff", "reopened_question", "criteria_changed", "withdrawn", "returned"];
 
 type Machine = { next: (from: string, event: string) => string | null; overrideTo: (from: string, to: string) => string };
 type Ctx = { machine?: Machine | null; from?: string; result?: string | null; failures?: string[]; tried?: number };
@@ -43,7 +44,15 @@ When("the event {string} happens", async function (event: string) {
   c.result = m ? m.next(c.from ?? "", event) : undefined;
 });
 
-Then("the item is in state {string}", function (to: string) {
+// PBI 261 reuses this wording for the item its poller harness holds, whose state the database records.
+Then("the item is in state {string}", async function (to: string) {
+  if ((this as { pbi261?: unknown }).pbi261) {
+    const p = pollCtx(this);
+    polled(p);
+    assert.equal(p.extIds.length, 1, `the scenario holds ${p.extIds.length} items`);
+    assert.equal(await stateOf(p, p.extIds[0]), to);
+    return;
+  }
   const c = ctx(this);
   assert.ok(c.machine, "src/core/states.ts doesn't exist");
   assert.equal(c.result, to);

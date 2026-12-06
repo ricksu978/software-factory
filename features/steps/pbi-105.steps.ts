@@ -1,26 +1,24 @@
-// Step definitions for features/pbi-105-activity-log.feature. The dashboard runs as the real node:http server on a
-// free port, in Azure mode, on PBI 4's shared test database, and people sign in with the headers Container Apps adds.
+// Step definitions for features/pbi-105-activity-log.feature. The activity log and Floor are read from the orchestrator
+// API, built in-process on PBI 4's shared test database with features/support/split-services.ts, as the person a step
+// names. What a page shows is the SPA's own page, rendered from what the API answered.
 // Events are written through src/store where a scenario names a real move, and with plain SQL where it fixes a time.
-// The console scenarios register logTransitions, as the control plane's start does, and read what reaches console.*.
+// The console scenarios read what reaches console.*, where transitionItem writes each committed transition's line.
 //
 // The page's contract these steps read: each listed event is one <tr> of <td> cells, newest first, and a row's time
 // shows as HH:MM in UTC (in its text or in a <time datetime> attribute).
+// A request without a sign-in gets the API's own answer to no token, the same for the activity log as for Floor.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { format } from "node:util";
-import { fakeBacklog } from "../../src/adapters/fake.ts";
-import { logTransitions } from "../../src/control/console-log.ts";
+import { apiApp } from "../../src/api/main.ts";
 import type { ItemEvent, ItemState } from "../../src/core/states.ts";
-import { createAuth } from "../../src/http/auth.ts";
-import { dashboardRoutes } from "../../src/http/routes.ts";
-import { startServer } from "../../src/http/server.ts";
 import { withTx } from "../../src/store/db.ts";
 import { appendEvent, type Actor } from "../../src/store/events.ts";
 import { overrideItem, transitionItem } from "../../src/store/items.ts";
+import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { recordResponse } from "./pbi-19.steps.ts";
+import { isPbi173, openActivityLog } from "./pbi-173.steps.ts";
 
 const STATES: ItemState[] = ["Eligible", "NotReady", "Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "Accepted", "Done", "Failed", "Abandoned"];
 const DAY = "2026-11-07";
@@ -28,9 +26,7 @@ const system: Actor = { actor: "system", actorId: "pbi-105" };
 const human: Actor = { actor: "human", actorId: "pbi-105-operator" };
 
 type Ctx = {
-  server?: Server;
-  close?: () => Promise<void>;
-  origin?: string;
+  api$?: ReturnType<typeof apiApp>;
   sourceId?: string;
   items: Map<string, string>;
   status?: number;
@@ -38,8 +34,9 @@ type Ctx = {
   lines: string[];
   lineAt?: number;
   restoreConsole?: () => void;
-  stopLogging?: () => void;
   ext?: string;
+  /** PBI 286's GET /v1/activity reply, which the log's Thens read in place of the page when it's set. */
+  api?: { status: number | null; json: unknown; text: string };
 };
 
 function ctx(world: object): Ctx {
@@ -49,7 +46,6 @@ function ctx(world: object): Ctx {
 }
 
 const pool = () => need().pool;
-const headers = (login: string) => ({ "x-ms-client-principal-idp": "aad", "x-ms-client-principal-id": login, "x-ms-client-principal-name": login });
 const decode = (html: string) => html.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const text = (html: string) => decode(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ");
 
@@ -60,13 +56,9 @@ Before({ tags: "@pbi-105 and @db", ...long }, async function () {
 
 After({ tags: "@pbi-105", ...long }, async function () {
   const c = ctx(this);
-  c.stopLogging?.();
   c.restoreConsole?.();
-  await c.close?.();
-  if (c.server) {
-    c.server.closeAllConnections();
-    await new Promise<void>((resolve) => c.server!.close(() => resolve()));
-  }
+  await c.api$?.close();
+  c.api$ = undefined;
 });
 
 async function source(c: Ctx): Promise<string> {
@@ -74,16 +66,19 @@ async function source(c: Ctx): Promise<string> {
   return c.sourceId;
 }
 
-/** The dashboard's handlers on a free port, started once per scenario. */
-async function dashboard(c: Ctx): Promise<void> {
-  if (c.server) return;
-  const sourceId = await source(c);
-  let handler: ReturnType<typeof dashboardRoutes> | undefined;
-  c.server = await startServer([(req, res) => handler!(req, res)], { port: 0 });
-  c.origin = `http://127.0.0.1:${(c.server.address() as AddressInfo).port}`;
-  handler = dashboardRoutes({ pool: pool(), auth: createAuth({ mode: "azure" }), origin: c.origin, adapter: fakeBacklog().adapter, sourceId });
-  c.close = handler.close;
+/** The orchestrator API, built once per scenario. */
+function api(c: Ctx): ReturnType<typeof apiApp> {
+  c.api$ ??= apiApp({
+    pool: pool(), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-105", readBlob: async () => null, env: {}, verify: testBearer,
+  });
+  return c.api$;
 }
+
+/** The page each address the old steps opened is, and the API route it reads. */
+const PAGES: Record<string, { page: Page; route: string }> = {
+  "/activity": { page: "activity", route: "/v1/activity" },
+  "/": { page: "floor", route: "/v1/floor" },
+};
 
 /** The item with external id `ext`, made on first use. */
 async function item(c: Ctx, ext: string, opts: { title?: string; state?: ItemState } = {}): Promise<string> {
@@ -103,19 +98,20 @@ async function eventAt(itemId: string, kind: string, payload: object, hhmm: stri
 }
 
 async function user(login: string, role: string): Promise<void> {
+  // Under an UNSIGNED issuer, as the steps that share these users add them. callApi puts them under the test issuer.
   await pool().query(
-    `insert into "user" (provider, subject, github_login, role) values ('microsoft', $1, $1, $2)
-     on conflict (provider, subject) do update set role = excluded.role`,
+    `insert into "user" (issuer, subject, github_login, role) values ('https://unsigned.test/microsoft', $1, $1, $2)
+     on conflict (issuer, subject) do update set role = excluded.role`,
     [login, role],
   );
 }
 
 async function get(world: object, path: string, login: string | null): Promise<void> {
   const c = ctx(world);
-  await dashboard(c);
-  const r = await fetch(`${c.origin}${path}`, { headers: login ? headers(login) : {}, redirect: "manual" });
+  const { page, route } = PAGES[path];
+  const r = await callApi(api(c).app, pool(), login, "GET", route);
   c.status = r.status;
-  c.page = await r.text();
+  c.page = r.status === 200 ? await renderPage(page, r.json, { zone: "UTC" }) : r.text;
   recordResponse(world, c.status, c.page);
 }
 
@@ -124,8 +120,27 @@ async function openLog(world: object, login: string): Promise<void> {
   await get(world, "/activity", login);
 }
 
+/**
+ * PBI 286's activity log is the API's JSON, `{ events: [...] }`, newest first. These steps read each event as one row
+ * whose text is its values, so a row's ISO `at` shows its HH:MM in UTC as the page's row does.
+ */
+export function readActivityFromApi(world: object, reply: { status: number | null; json?: unknown; text: string }): void {
+  ctx(world).api = { status: reply.status, json: reply.json, text: reply.text };
+}
+
+function apiRows(api: NonNullable<Ctx["api"]>): string[] {
+  assert.equal(api.status, 200, `GET /v1/activity answered ${api.status}: ${api.text.slice(0, 300)}`);
+  const events = (api.json as { events?: unknown } | undefined)?.events;
+  assert.ok(Array.isArray(events), `the activity log's answer has no events array: ${api.text.slice(0, 300)}`);
+  return events.map((e) => Object.values(e as Record<string, unknown>).filter((v) => v !== null && v !== undefined)
+    .map((v) => escapeText(String(v))).join(" | "));
+}
+
+const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 /** The page's event rows: every <tr> that holds a <td>, in page order. */
 function rows(c: Ctx): string[] {
+  if (c.api) return apiRows(c.api);
   assert.ok(c.page !== undefined, "no page came back");
   assert.equal(c.status, 200, `the activity log answered ${c.status}: ${c.page.slice(0, 300)}`);
   return [...c.page.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]).filter((r) => /<td\b/i.test(r));
@@ -185,6 +200,7 @@ Given("the owner approved item {string}'s sign-off at {word}, recorded as a {str
 });
 
 When("a viewer opens the activity log", long, async function () {
+  if (isPbi173(this)) return openActivityLog(this);
   await openLog(this, "viewer");
 });
 
@@ -256,7 +272,7 @@ Given("the factory has recorded no events", async function () {
 Then("the page is the activity log", function () {
   const c = ctx(this);
   assert.equal(c.status, 200, `/activity answered ${c.status}`);
-  assert.match(c.page ?? "", /<title>[^<]*activity[^<]*<\/title>/i, "the page's title doesn't name the activity log");
+  assert.match(c.page ?? "", /<h1\b[^>]*>\s*Activity\s*<\/h1>/i, "the page's heading doesn't name the activity log");
 });
 
 Then("the log lists no events", function () {
@@ -292,9 +308,10 @@ When("a request without a sign-in opens the activity log", long, async function 
 
 Then("the response is the same sign-in page a signed-out request for Floor gets", async function () {
   const c = ctx(this);
-  const floor = await fetch(`${c.origin}/`, { redirect: "manual" });
+  const floor = await callApi(api(c).app, pool(), null, "GET", "/v1/floor");
+  assert.notEqual(c.status, 200, "the activity log answered a request without a sign-in");
   assert.equal(c.status, floor.status);
-  assert.equal(c.page, await floor.text());
+  assert.equal(c.page, floor.text);
 });
 
 When("{string} signs in and opens the activity log again", long, async function (login: string) {
@@ -337,7 +354,7 @@ Then("the item's row shows {string} and {string}", function (a: string, b: strin
 
 Given("the owner approved item {string}'s sign-off with the text {string}", long, async function (ext: string, t: string) {
   const id = await item(ctx(this), ext, { state: "SignOff" });
-  // The payload decideAndAnnounce records for a sign-off.
+  // The payload decide records for a sign-off.
   await record({ ...human, itemId: id, kind: "decision", payload: { kind: "approve", via: "dashboard", text: t } });
 });
 
@@ -374,7 +391,7 @@ Then("Floor has a link to {string}", function (href: string) {
 
 // ---- the console ----
 
-/** Starts logging transitions, as the control plane does, and keeps every line console.* writes. */
+/** Keeps every line console.* writes, the transitions' lines among them. */
 function watchConsole(c: Ctx): void {
   if (c.restoreConsole) return;
   const methods = ["log", "info", "warn", "error"] as const;
@@ -385,11 +402,13 @@ function watchConsole(c: Ctx): void {
     };
   }
   c.restoreConsole = () => methods.forEach((m, i) => (console[m] = saved[i]));
-  c.stopLogging = logTransitions({ pool: pool() });
 }
 
 // A bare, capitalised state, so PBI 17's `item "B" is queued` and `item "B" is "Queued"` stay theirs alone.
 Given(/^item "([^"]*)" is ([A-Z][A-Za-z]*)$/, long, async function (ext: string, state: string) {
+  // PBI 265's scenarios set up their items on PBI 89's control plane, through `itemIs`.
+  const own = (this as { itemIs?: (name: string, state: string) => Promise<void> }).itemIs;
+  if (own) return own(ext, state);
   const c = ctx(this);
   await item(c, ext, { state: state as ItemState });
   c.ext = ext;

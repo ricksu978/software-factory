@@ -1,0 +1,382 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, afterEach, before, describe, test } from "node:test";
+import { format } from "node:util";
+import pg from "pg";
+import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { createPool, withTx } from "../store/db.ts";
+import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
+import { dbTest, startTestDb } from "../store/test-db.ts";
+import { fakeClock } from "../clock.ts";
+import { LOCK_RETRY_MS, startWorker, type Worker, type WorkerDeps } from "./main.ts";
+
+const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
+const write = (dir: string, path: string, text: string) => {
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  writeFileSync(join(dir, path), text);
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await ok())) {
+    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
+    await sleep(20);
+  }
+}
+
+describe("the worker lock", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  const pools: ReturnType<typeof createPool>[] = [];
+  const workers: Worker[] = [];
+  const start = async (d: WorkerDeps) => {
+    const w = await startWorker(d);
+    workers.push(w);
+    return w;
+  };
+  before(async () => {
+    db = await startTestDb();
+  });
+  // A test that fails part way leaves no worker holding the lock for the next one.
+  afterEach(async () => {
+    for (const w of workers.splice(0)) await w.stop();
+  });
+  after(async () => {
+    for (const p of pools) await p.end();
+    await db?.stop();
+  });
+
+  /** A worker on a pool of its own, named `app` in pg_stat_activity, with no board and a launcher that starts nothing. */
+  function deps(app: string, egress: string[] = []): { d: WorkerDeps; lines: string[] } {
+    const pool = createPool(`${db.url}${db.url.includes("?") ? "&" : "?"}application_name=${app}`);
+    pools.push(pool);
+    const lines: string[] = [];
+    const line = (...args: unknown[]) => void lines.push(format(...args));
+    return {
+      lines,
+      d: {
+        pool, sources: [], repoHost: fakeRepoHost(), launcher: { start: async () => "cell", stop: async () => {} },
+        egress: async () => void egress.push(app), image: "i", controlUrl: "http://c", blob: "b",
+        judge: async () => "", killFlag: false, secret: "s", sopVersion: "default@1",
+        tickMs: 20, pollMs: 20, lockRetryMs: 50, log: { log: line, warn: line, error: line },
+      },
+    };
+  }
+  const ticks = (w: Worker) => w.runs.get("scheduler tick") ?? 0;
+  const lockPids = async (app: string) => (await db.pool.query<{ pid: number }>(
+    `select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid
+     where l.locktype = 'advisory' and l.granted and a.application_name = $1`, [app])).rows.map((r) => r.pid);
+
+  test("a second worker stands by, touching nothing, until the first stops, and then takes over", async () => {
+    const egress: string[] = [];
+    const one = deps("one", egress);
+    const two = deps("two", egress);
+    const first = await start(one.d);
+    await until("the first worker ticks", () => ticks(first) > 0);
+    const second = await start(two.d);
+    await sleep(300);
+    assert.equal(ticks(second), 0);
+    assert.deepEqual(egress, ["one"]);
+    assert.ok(two.lines.some((l) => /another worker holds the worker lock/i.test(l) && /standing by/i.test(l)), two.lines.join("\n"));
+    assert.equal((await lockPids("one")).length, 1);
+
+    await first.stop();
+    await first.done;
+    await until("the second worker ticks", () => ticks(second) > 0);
+    assert.deepEqual(egress, ["one", "two"]);
+    assert.ok(two.lines.some((l) => /took the worker lock/.test(l)));
+    assert.equal((await lockPids("two")).length, 1);
+    await second.stop();
+    await second.done;
+    assert.equal((await lockPids("two")).length, 0);
+  });
+
+  test("a worker whose lock connection Postgres ends stops ticking and its done rejects", async () => {
+    const one = deps("lost");
+    const w = await start(one.d);
+    await until("the worker ticks", () => ticks(w) > 0);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("lost")]);
+    await assert.rejects(w.done, /lost the worker lock/);
+    const n = ticks(w);
+    await sleep(200);
+    assert.equal(ticks(w), n);
+    await w.stop();
+  });
+
+  // PBI 396.
+  test("a standby on a fake clock tries for the lock again only once its clock moves the retry interval on", async () => {
+    const one = deps("fake-one");
+    const two = deps("fake-two");
+    const first = await start(one.d);
+    await until("the first worker ticks", () => ticks(first) > 0);
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const { lockRetryMs: _, ...rest } = two.d;
+    const second = await start({ ...rest, clock });
+    assert.ok(two.lines.some((l) => /tries again every 15 seconds/.test(l)), two.lines.join("\n"));
+    await first.stop();
+    await clock.advance(LOCK_RETRY_MS - 1);
+    assert.equal(ticks(second), 0);
+    assert.ok(!two.lines.some((l) => /took the worker lock/.test(l)));
+    await clock.advance(1);
+    assert.ok(two.lines.some((l) => /took the worker lock/.test(l)), two.lines.join("\n"));
+    await until("the second worker ticks", () => ticks(second) > 0);
+    assert.equal((await lockPids("fake-two")).length, 1);
+  });
+
+  test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
+    await db.pool.query("delete from worker_heartbeat");
+    const one = deps("fake-ticks");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 3_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    await clock.advance(45_000);
+    assert.equal(ticks(w), 16);
+    const h = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows;
+    assert.equal(h[0].ticked_at.toISOString(), "2026-01-01T09:00:45.000Z");
+  });
+
+  test("a worker on a fake clock that never moves still exits once its lock connection closes", async () => {
+    const one = deps("fake-lost");
+    const w = await start({ ...one.d, clock: fakeClock() });
+    await until("the worker ticks", () => ticks(w) > 0);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("fake-lost")]);
+    await assert.rejects(w.done, /lost the worker lock/);
+  });
+
+  // PBI 435: the news of a closed lock connection can come late, so a tick first asks Postgres whether the lock is held.
+  test("a holder that hasn't heard its lock session ended runs no more ticks and exits at its next one", async () => {
+    const one = deps("deaf");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const proto = pg.Client.prototype as unknown as { emit: (this: pg.Client, e: string | symbol, ...a: unknown[]) => boolean };
+    const emit = proto.emit;
+    let deaf: number | undefined;
+    proto.emit = function (e, ...a) {
+      const pid = (this as unknown as { processID?: number }).processID;
+      if (pid !== undefined && pid === deaf && (e === "error" || e === "end")) return true;
+      return emit.call(this, e, ...a);
+    };
+    try {
+      const w = await start({ ...one.d, clock, tickMs: 1_000 });
+      await until("the worker ticks", () => ticks(w) > 0);
+      [deaf] = await lockPids("deaf");
+      await db.pool.query("select pg_terminate_backend($1)", [deaf]);
+      await until("Postgres frees the lock", async () => (await lockPids("deaf")).length === 0);
+      await clock.advance(1_000);
+      await assert.rejects(w.done, /lost the worker lock/);
+      const beats = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows.map((r) => r.ticked_at.toISOString());
+      assert.ok(!beats.includes("2026-01-01T09:00:01.000Z"), "the worker ran the tick after its lock session ended");
+      assert.ok(one.lines.some((l) => /Postgres no longer lists its lock session as holding the worker lock/.test(l)), one.lines.join("\n"));
+    } finally {
+      proto.emit = emit;
+    }
+  });
+
+  test("a lock connection whose check times out still ends the worker while the pool hangs", async () => {
+    const one = deps("hang");
+    const pool = one.d.pool;
+    let hang = false;
+    const orig = pool.query.bind(pool) as (...a: unknown[]) => unknown;
+    (pool as unknown as { query: unknown }).query = (...a: unknown[]) => {
+      const text = typeof a[0] === "string" ? a[0] : (a[0] as { text?: string })?.text ?? "";
+      return hang && text.includes("pg_locks") ? new Promise(() => {}) : orig(...a);
+    };
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 600_000, pollMs: 600_000, outboxMs: 600_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    const [lockPid] = await lockPids("hang");
+    const proto = pg.Client.prototype as unknown as { query: (...a: unknown[]) => unknown };
+    const q = proto.query;
+    proto.query = function (this: { processID?: number }, ...a: unknown[]) {
+      if (this.processID === lockPid && a[0] === "select 1") return Promise.reject(new Error("Query read timeout"));
+      return q.apply(this, a);
+    };
+    try {
+      hang = true;
+      void clock.advance(5_000);
+      await assert.rejects(w.done, /lost the worker lock: its lock connection closed \(Query read timeout\)/);
+    } finally {
+      proto.query = q;
+      hang = false;
+    }
+  });
+
+  test("each take and launch is logged with the time on the worker's clock", async () => {
+    const one = deps("timed");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock });
+    await until("the worker ticks", () => ticks(w) > 0);
+    assert.ok(one.lines.includes("The worker took the worker lock at 2026-01-01T09:00:00.000Z, so it starts work."), one.lines.join("\n"));
+  });
+
+  // PBI 396: a standby on a fake clock tries once at its retry time, so the lock must already be free by then.
+  test("a stopped worker has given the lock back by the time its stop returns", async () => {
+    const one = deps("unlock");
+    for (let i = 0; i < 5; i++) {
+      const w = await startWorker(one.d);
+      await until("the worker ticks", () => ticks(w) > 0);
+      await w.stop();
+      const r = await db.pool.query<{ n: number }>(
+        "select count(*)::int as n from pg_locks where locktype = 'advisory' and granted");
+      assert.equal(r.rows[0].n, 0, `stop ${i + 1} returned while the lock was still held`);
+    }
+  });
+
+  test("a worker whose egress proxy fails throws and gives the lock back", async () => {
+    const one = deps("noegress");
+    await assert.rejects(startWorker({ ...one.d, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
+    assert.equal((await lockPids("noegress")).length, 0);
+  });
+});
+
+describe("the worker heartbeat", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("each tick records its time, a failed tick too, and a heartbeat that can't be written is logged", async () => {
+    await db.pool.query("delete from worker_heartbeat");
+    const lines: string[] = [];
+    const line = (...args: unknown[]) => void lines.push(format(...args));
+    const times: Date[] = [];
+    let failHeartbeat = true;
+    const pool = createPool(db.url);
+    const realQuery = pool.query.bind(pool) as (...a: unknown[]) => Promise<unknown>;
+    (pool as unknown as { query: unknown }).query = (...a: unknown[]) =>
+      failHeartbeat && typeof a[0] === "string" && a[0].includes("worker_heartbeat") ? Promise.reject(new Error("refused")) : realQuery(...a);
+    const w = await startWorker({
+      pool, sources: [], repoHost: fakeRepoHost(), launcher: { start: async () => "cell", stop: async () => {} },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b",
+      judge: async () => "", killFlag: false, secret: "s", sopVersion: "default@1",
+      tickMs: 20, pollMs: 20, lockRetryMs: 50, log: { log: line, warn: line, error: line },
+      now: () => {
+        const d = new Date();
+        times.push(d);
+        return d;
+      },
+    });
+    try {
+      const ticks = () => w.runs.get("scheduler tick") ?? 0;
+      await until("the worker ticks", () => ticks() > 0);
+      assert.ok(lines.some((l) => /heartbeat couldn't be written/.test(l)), lines.join("\n"));
+      failHeartbeat = false;
+      const n = ticks();
+      await until("the worker ticks again", () => ticks() > n + 1);
+      const h = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows;
+      assert.equal(h.length, 1);
+      assert.ok(times.some((t) => t.getTime() === h[0].ticked_at.getTime()));
+    } finally {
+      await w.stop();
+      await pool.end();
+    }
+  });
+});
+
+// PBI 261.
+describe("the worker's default policies", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  let root: string;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  test("the gate checks the default dor.md on the fetched main, not the checkout's disk", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user" cascade');
+    await db.pool.query("delete from cell_image");
+    root = mkdtempSync(join(tmpdir(), "worker-defaults-"));
+    const seed = join(root, "seed");
+    const checkout = join(root, "checkout");
+    git(root, "init", "-q", "--bare", "-b", "main", "origin.git");
+    git(root, "init", "-q", "-b", "main", seed);
+    for (const n of ["dor", "scenarios", "pr-review", "risk"]) write(seed, `policy/${n}.md`, n === "dor" ? "- [ ] Size is 5 or less\n" : `${n}\n`);
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "a");
+    git(seed, "remote", "add", "origin", join(root, "origin.git"));
+    git(seed, "push", "-q", "origin", "main");
+    git(root, "clone", "-q", join(root, "origin.git"), checkout);
+    write(checkout, "policy/dor.md", "- [ ] Has a designer's sign-off\n");
+
+    const repo = "acme/web";
+    const host = fakeRepoHost();
+    host.files.set(`${repo}@w1:.factory/dod.md`, "- [ ] Tests pass\n");
+    host.files.set(`${repo}@w1:.factory/config.yml`, "bdd:\n  parse: p\n  run: r\n  report: x.ndjson\ncommands:\n  test: t\n  lint: l\n");
+    host.heads.set(repo, "w1");
+    await db.pool.query("insert into repo (host_adapter, url) values ('fake', $1)", [`https://github.com/${repo}`]);
+    const board = fakeBacklog();
+    const id = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    await board.seed({ labels: ["factory"], repo });
+    const asked: string[] = [];
+    const judge = async (_item: unknown, dor: { criteria: { index: number; text: string }[] }) => {
+      asked.push(...dor.criteria.map((c) => c.text));
+      return [...dor.criteria.map((c) => JSON.stringify({ index: c.index, status: "passed", reason: "ok" })), JSON.stringify({ flags: [] })].join("\n");
+    };
+    const builder = { build: async () => {}, revision: async () => null };
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [{ id, adapter: board.adapter }], repoHost: host, launcher: { start: async () => "cell", stop: async () => {} },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: judge as never, killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 20, pollMs: 20, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+      cellImage: { checkout, builder },
+    });
+    try {
+      await until("the judge is asked", () => asked.length > 0);
+      assert.deepEqual([...new Set(asked)], ["Size is 5 or less"]);
+    } finally {
+      await w.stop();
+    }
+  });
+
+  // PBI 439: an acceptance wakes the worker, which polls the item's board at once, well before its tick or poll comes
+  // round, and marks the rewrite rechecked even when that poll fails.
+  for (const fails of [false, true]) {
+    test(`an accepted rewrite is rechecked at once by the worker, and marked rechecked${fails ? " though its poll fails" : ""}`, async () => {
+      await db.pool.query('truncate item, backlog_source, repo, "user" cascade');
+      const board = fakeBacklog();
+      const id = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+      let lists = 0;
+      const adapter = new Proxy(board.adapter, {
+        get: (t, k, r) => k === "listEligible"
+          ? async (...a: unknown[]) => {
+            lists++;
+            if (fails) throw new Error("the board is rate limited");
+            return (t.listEligible as (...a: unknown[]) => unknown)(...a);
+          }
+          : Reflect.get(t, k, r),
+      });
+      const lines: string[] = [];
+      const line = (...args: unknown[]) => void lines.push(format(...args));
+      const w = await startWorker({
+        pool: db.pool, sources: [{ id, adapter }], repoHost: fakeRepoHost(), launcher: { start: async () => "cell", stop: async () => {} },
+        egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+        sopVersion: "default@1", tickMs: 600_000, pollMs: 600_000, lockRetryMs: 50, log: { log: line, warn: line, error: line },
+      });
+      try {
+      await until("the first poll runs", () => (w.runs.get(`polling source ${id}`) ?? 0) > 0 && (w.runs.get("rechecking accepted rewrites") ?? 0) > 0);
+      const before = lists;
+      const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'NotReady') returning id", [id])).rows[0].id;
+      const owner = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'o', 'olive', 'owner') returning id`)).rows[0].id;
+      await keepRewrite(db.pool, { itemId, textHash: "h1", body: "new", current: "old" });
+      const [p] = await proposedRewrites(db.pool, itemId);
+      await withTx(db.pool, (c) => acceptRewrite(c, { itemId, rewriteId: p.id, userId: owner, at: new Date(), issueBody: "old" }));
+      const rechecked = async () => (await db.pool.query("select 1 from item_rewrite where id = $1 and rechecked_at is not null", [p.id])).rowCount === 1;
+      await until("the accepted rewrite is rechecked", rechecked, 5_000);
+      assert.equal(lists, before + 1, "the acceptance runs one poll of its board");
+      if (fails) assert.ok(lines.some((l) => /rechecking the rewrites accepted on source/.test(l) && /rate limited/.test(l)), lines.join("\n"));
+      } finally {
+        await w.stop();
+      }
+    });
+  }
+});

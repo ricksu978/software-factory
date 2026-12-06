@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { loadPolicy, parseCriteria, parseJudgement, PolicyError, readinessSha, type Policy, type ReadinessLogic, type ReadinessTexts } from "./policy.ts";
+import { loadPolicy, parseAnswers, parseCriteria, parseJudgement, PolicyError, readinessSha, type Policy, type ReadinessLogic, type ReadinessTexts } from "./policy.ts";
 
 const repoFiles = (files: Record<string, string>) => async (path: string) => files[path] ?? null;
 // The loader's own directory, so a cell that points FACTORY_POLICY_DIR at its image's copy compares like with like.
@@ -23,6 +23,32 @@ describe("loadPolicy", () => {
     assert.deepEqual(p?.criteria.map((c) => c.text), ["Has a Size of 5 or less"]);
   });
 
+  // PBI 261: the worker reads each default from the commit of `main` it last fetched.
+  test("a default comes from the defaults reader when one is given, not from the policy directory", async () => {
+    const asked: string[] = [];
+    const defaults = async (name: string) => {
+      asked.push(name);
+      return "- [ ] Names the user it serves\n";
+    };
+    const p = await loadPolicy(repoFiles({}), "dor", defaults);
+    assert.equal(p?.source, "default");
+    assert.deepEqual(p?.criteria.map((c) => c.text), ["Names the user it serves"]);
+    assert.deepEqual(asked, ["dor"]);
+  });
+
+  test("a repo's own file wins over the defaults reader, which isn't asked", async () => {
+    const p = await loadPolicy(repoFiles({ ".factory/risk.md": "Own risk.\n" }), "risk", async () => assert.fail("asked for a default"));
+    assert.equal(p?.source, "repo");
+  });
+
+  test("a missing dod.md never asks the defaults reader", async () => {
+    assert.equal(await loadPolicy(repoFiles({}), "dod", async () => assert.fail("asked for a default")), null);
+  });
+
+  test("a run: line in a default from the reader still throws PolicyError", async () => {
+    await assert.rejects(loadPolicy(repoFiles({}), "risk", async () => "x `run: npm test`\n"), PolicyError);
+  });
+
   test("a repo with no dod.md gets null, since dod.md has no default", async () => {
     assert.equal(await loadPolicy(repoFiles({}), "dod"), null);
   });
@@ -39,6 +65,12 @@ describe("loadPolicy", () => {
     const files = { ".factory/pr-review.md": "Prose first.\n- [ ] Lint is clean `run: npm run lint`\n" };
     await assert.rejects(loadPolicy(repoFiles(files), "pr-review"), (e: unknown) =>
       e instanceof PolicyError && e.message === "pr-review.md: run: lines are allowed only in dod.md");
+  });
+
+  test("a ci: line outside dod.md throws PolicyError naming the file", async () => {
+    const files = { ".factory/dor.md": "- [ ] Tests pass `ci: ci`\n" };
+    await assert.rejects(loadPolicy(repoFiles(files), "dor"), (e: unknown) =>
+      e instanceof PolicyError && e.message === "dor.md: ci: lines are allowed only in dod.md");
   });
 
   test("a read that throws propagates and never falls back to the default", async () => {
@@ -76,6 +108,17 @@ describe("parseCriteria", () => {
       { index: 1, text: "E2E suite passes `run: npm run e2e`", run: "npm run e2e" },
     ]);
   });
+
+  test("a ci: in backticks names the CI check that stands in for the line's command (PBI 229)", () => {
+    assert.deepEqual(parseCriteria("- [ ] Tests pass. `run: npm test` `ci: ci`\n"), [
+      { index: 1, text: "Tests pass. `run: npm test` `ci: ci`", run: "npm test", ci: "ci" },
+    ]);
+  });
+
+  test("a check name keeps its spaces, and an empty ci: names none", () => {
+    assert.equal(parseCriteria("- [ ] Builds. `run: make` `ci:  build / linux `\n")[0].ci, "build / linux");
+    assert.equal(parseCriteria("- [ ] Builds. `run: make` `ci: `\n")[0].ci, undefined);
+  });
 });
 
 describe("parseJudgement", () => {
@@ -100,6 +143,13 @@ describe("parseJudgement", () => {
     const answer = reply({ index: 1, status: "person", reason: "after merge" });
     assert.equal(parseJudgement(answer, policy("dod", ["Deployed to staging"]))[0].status, "person");
     assert.equal(parseJudgement(answer, policy("dor", ["Has a title"]))[0].status, "failed");
+  });
+
+  test("parseAnswers keeps every answer the reply gave for a line, in order, beside the verdict", () => {
+    const v = parseAnswers(reply({ index: 1, status: "passed", reason: "ok" }, { index: 1, status: "failed", reason: "no title" }), policy("dod", ["Has a title", "Has a size"]));
+    assert.deepEqual(v[0].answers, [{ status: "passed", reason: "ok" }, { status: "failed", reason: "no title" }]);
+    assert.equal(v[0].status, "failed");
+    assert.deepEqual(v[1].answers, []);
   });
 });
 
@@ -129,7 +179,7 @@ describe("readinessSha", () => {
     for (const key of ["dod", "config"] as const) assert.notEqual(readinessSha({ ...texts, [key]: null }), readinessSha({ ...texts, [key]: "absent" }), key);
   });
 
-  const logic: ReadinessLogic = { judgePrompt: "Judge the item.", version: 1 };
+  const logic: ReadinessLogic = { judgePrompt: "Judge the item.", version: 1, splitPrompt: "Split the item." };
 
   test("it covers the factory's readiness logic: the judge's prompt and the readiness version (PBI 149)", () => {
     const base = readinessSha(texts, logic);
@@ -139,7 +189,14 @@ describe("readinessSha", () => {
     assert.notEqual(readinessSha(texts, { ...logic, version: 2 }), base);
   });
 
+  test("it covers the split prompt too (PBI 159)", () => {
+    const base = readinessSha(texts, logic);
+    assert.notEqual(readinessSha(texts, { ...logic, splitPrompt: "Split the item briefly." }), base);
+    assert.equal(readinessSha(texts, { ...logic, splitPrompt: "Split the item." }), base);
+    assert.notEqual(readinessSha(texts, { ...logic, version: 1, splitPrompt: "1" }), readinessSha(texts, { ...logic, version: 11, splitPrompt: "" }));
+  });
+
   test("text moved between the judge's prompt and the version changes the hash", () => {
-    assert.notEqual(readinessSha(texts, { judgePrompt: "p1", version: 1 }), readinessSha(texts, { judgePrompt: "p", version: 11 }));
+    assert.notEqual(readinessSha(texts, { judgePrompt: "p1", version: 1, splitPrompt: "s" }), readinessSha(texts, { judgePrompt: "p", version: 11, splitPrompt: "s" }));
   });
 });
