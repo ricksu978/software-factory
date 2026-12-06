@@ -152,6 +152,14 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(d.writes.length, 3);
   });
 
+  test("each retro PBI carries the opt-in label of the item's own backlog source, when it sets one", async () => {
+    await db.pool.query(`update backlog_source set field_map = '{"optInLabel": "ready-for-factory"}' where id = $1`, [sourceId]);
+    await recorded([imp, { ...imp, about: "process" }]);
+    const t = fake();
+    await fileDueRetros(deps(t));
+    assert.deepEqual(t.issues.map((i) => i.labels), [["ready-for-factory", "retro"], ["ready-for-factory", "retro"]]);
+  });
+
   test("comments on an open covering retro PBI, and links a new one to a closed one", async () => {
     await recorded([imp]);
     const t = fake();

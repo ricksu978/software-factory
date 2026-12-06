@@ -58,7 +58,10 @@ export type RetroFilingDeps = {
   now: () => Date;
   /** The factory's own repo, where a process problem is filed, as "owner/name". */
   factoryRepo: string;
-  /** The factory's opt-in label, which each retro PBI carries beside RETRO_LABEL. */
+  /**
+   * The opt-in label each retro PBI carries beside RETRO_LABEL when the backlog source of the item the Retro is on sets
+   * none. A source that sets one (its field map's optInLabel, as the poller reads it) gives its own.
+   */
   optInLabel: string;
   tracker: RetroTracker;
   /** The agent that writes a retro PBI against the Definition of Ready of `repo`, the repo it is filed in. */
@@ -212,10 +215,13 @@ function jsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-type Due = { id: string; item_id: string; body: Retro; filing_tries: number; title: string; repo: string | null; external_id: string };
+type Due = {
+  id: string; item_id: string; body: Retro; filing_tries: number; title: string; repo: string | null; external_id: string; opt_in_label: string | null;
+};
 
-const DUE_SELECT = `select r.id, r.item_id, r.body, r.filing_tries, i.title, i.repo, i.external_id
-  from retro r join item i on i.id = r.item_id where r.recorded_at is not null and r.filed_at is null`;
+// The opt-in label is the one the item's own backlog source picks work up by, so a retro PBI enters the factory there.
+const DUE_SELECT = `select r.id, r.item_id, r.body, r.filing_tries, i.title, i.repo, i.external_id, s.field_map->>'optInLabel' as opt_in_label
+  from retro r join item i on i.id = r.item_id left join backlog_source s on s.id = i.source_id where r.recorded_at is not null and r.filed_at is null`;
 
 /** Files or comments for every recorded Retro whose filing isn't finished and is due at `now()`. */
 export async function fileDueRetros(d: RetroFilingDeps): Promise<void> {
@@ -263,7 +269,7 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
   for (const [i, imp] of improvements.entries()) {
     if (handled.has(i)) continue;
     try {
-      const done = await fileImprovement(d, r.id, i, imp, source);
+      const done = await fileImprovement(d, r.id, i, imp, source, r.opt_in_label || d.optInLabel);
       if (!done) continue;
       await d.pool.query(
         `insert into retro_filing (retro_id, improvement, repo, action, issue_number, done_at) values ($1, $2, $3, $4, $5, $6)
@@ -288,7 +294,7 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
 type Done = { repo: string; action: "filed" | "commented"; number: number };
 
 /** Files or comments for one improvement. Null when it has nowhere to go: a code problem of an item with no repo. */
-async function fileImprovement(d: RetroFilingDeps, retroId: string, index: number, imp: RetroImprovement, source: RetroSource): Promise<Done | null> {
+async function fileImprovement(d: RetroFilingDeps, retroId: string, index: number, imp: RetroImprovement, source: RetroSource, optInLabel: string): Promise<Done | null> {
   const repo = repoFor(imp.about, d.factoryRepo, source.repo);
   if (!repo) {
     console.warn(`The Retro on ${JSON.stringify(source.title)} found a code problem, but the item has no repo to file it in: ${imp.text}`);
@@ -320,7 +326,7 @@ async function fileImprovement(d: RetroFilingDeps, retroId: string, index: numbe
   if (!written) throw new Error(result.ok ? "the writer's reply isn't a PBI" : `the writer failed: ${result.text}`);
   if (!(await d.tracker.label(repo, RETRO_LABEL))) await d.tracker.createLabel(repo, { ...RETRO_LABEL_DEF });
   const number = await d.tracker.fileIssue(repo, {
-    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker }), labels: [...new Set([d.optInLabel, RETRO_LABEL])],
+    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker }), labels: [...new Set([optInLabel, RETRO_LABEL])],
   });
   return { repo, action: "filed", number };
 }

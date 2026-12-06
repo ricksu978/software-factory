@@ -32,7 +32,6 @@ import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
 import { agentCovering, fileDueRetros, type RetroFilingDeps } from "../control/retro-filing.ts";
 import { githubRetroTracker } from "../adapters/github/retro-tracker.ts";
-import { OPT_IN_LABEL } from "../adapters/contract.ts";
 import { factoryRepoName } from "./main-defaults.ts";
 
 type Egress = (cfg: { image: string; controlUrl: string; blob: string }) => Promise<void>;
@@ -408,7 +407,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   if (!factoryRepo) console.warn("The factory's own repo isn't known, so Retros aren't filed as retro PBIs. Set FACTORY_REPO to owner/name.");
   const retroFiling: WorkerDeps["retroFiling"] = factoryRepo && installationId !== null
     ? {
-      factoryRepo, optInLabel: OPT_IN_LABEL, model: sop.models.coding, writer: (a) => runAgent(a),
+      // Each retro PBI carries the opt-in label of the Retro's item's source; this is the poller's default, for a source
+      // that sets none.
+      factoryRepo, optInLabel: "factory", model: sop.models.coding, writer: (a) => runAgent(a),
       tracker: githubRetroTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
       covering: agentCovering(runAgent, sop.models.coding, pool),
     }
