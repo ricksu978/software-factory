@@ -170,7 +170,7 @@ async function anyQueued(pool: pg.Pool): Promise<boolean> {
  * hands it out or drops it. `onClose` is called once if the connection errors or ends before close() is called, or if
  * holds() finds Postgres no longer lists its session as holding the lock.
  */
-async function lockConnection(pool: pg.Pool, onClose: (why: string) => void) {
+async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string) => void) {
   const client = new pg.Client({ ...(pool.options as pg.ClientConfig), keepAlive: true, query_timeout: LOCK_CHECK_MS * 2 });
   let closing = false;
   let closed = false;
@@ -193,17 +193,17 @@ async function lockConnection(pool: pg.Pool, onClose: (why: string) => void) {
      * news of a closed lock connection can reach the worker late (PBI 435), after Postgres has freed the lock and a
      * standby may have taken it, so the holder asks before each tick. A session no longer listed counts as closed. A
      * pool that can't answer leaves the answer to the lock connection's own events and checks. That includes a pool that
-     * hangs, on its query or on a checkout: the answer is given up after LOCK_CHECK_MS of real time, so a hung pool
-     * neither holds up the lock check nor stops it from running again.
+     * hangs, on its query or on a checkout: the answer is given up after LOCK_CHECK_MS on the worker's clock, so a hung
+     * pool neither holds up the lock check nor stops it from running again. The give-up runs on the worker's clock like
+     * every other timer here, so a worker on a fake clock sets no timer on the real clock (PBI 396).
      */
     async holds(): Promise<boolean> {
       if (closing || closed) return false;
       const pid = (client as unknown as { processID?: number | null }).processID;
       if (!pid) return true;
-      let timer: NodeJS.Timeout | undefined;
+      let timer: unknown;
       const gaveUp = new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), LOCK_CHECK_MS);
-        timer.unref();
+        timer = clock.setTimeout(() => resolve(null), LOCK_CHECK_MS);
       });
       let held: boolean | null;
       try {
@@ -214,7 +214,7 @@ async function lockConnection(pool: pg.Pool, onClose: (why: string) => void) {
       } catch {
         return true;
       } finally {
-        clearTimeout(timer);
+        clock.clearTimeout(timer);
       }
       if (held === null) return true;
       if (!held) lost("Postgres no longer lists its lock session as holding the worker lock");
@@ -286,7 +286,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   const lost = (why: string) => fail(state === "holding"
     ? new Error(`the worker lost the worker lock: its lock connection closed (${why}), so it stops ticking and exits`)
     : new Error(`the worker's lock connection closed while it stood by (${why}), so it exits`));
-  lock = await lockConnection(d.pool, lost);
+  lock = await lockConnection(d.pool, clock, lost);
   const held = lock;
   // PBI 435: each step of a takeover is logged with the time on the worker's clock.
   const watch = takeoverWatch({ clock, log, queued: () => anyQueued(d.pool) });
