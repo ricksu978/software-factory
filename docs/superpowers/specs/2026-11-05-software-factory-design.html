@@ -2222,6 +2222,8 @@ stateDiagram-v2
 
       so a reply in one submitted as Request changes sends nothing either.
 
+      It stops counting once the same reviewer submits an approval after it, as GitHub reads a reviewer's newest review as their verdict.
+
       Whether a person's thread sends the item back depends only on whether it is unresolved when the poller reads it,
 
       never on what its comments say,

@@ -41,7 +41,7 @@ function mine(world: object): Mine {
 
 type Comment = { threadId: string; path: string | null; line: number | null; author: string; body: string; resolved?: boolean; submittedAt?: string };
 
-function prComments(world: object): Comment[] {
+export function prComments(world: object): Comment[] {
   const c = pbi12(world);
   assert.ok(c.host && c.pr, "the item has no PR");
   const key = `${REPO12}#${c.pr}`;
@@ -193,7 +193,7 @@ async function events(world: object, event: string): Promise<{ payload: { cause?
   return r.rows;
 }
 
-async function cause(world: object, event: string): Promise<Cause> {
+export async function cause(world: object, event: string): Promise<Cause> {
   const all = await events(world, event);
   assert.ok(all.length > 0, `the item has no "${event}" event`);
   const found = all.at(-1)!.payload.cause;

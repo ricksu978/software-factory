@@ -142,6 +142,19 @@ describe("fakeRepoHost", () => {
       { kind: "review", author: "owner", body: "Name it.", submittedAt: "2026-11-06T11:00:00Z" }, "the newest");
   });
 
+  test("prState sets aside a change request its reviewer approved over, and counts one made after (PBI 490)", async () => {
+    const host = fakeRepoHost();
+    const { number } = await host.openOrUpdatePr({ repo, branch: "b", base: "main", title: "t", body: "" });
+    host.prs[0].reviews.push(
+      { state: "changes_requested", submittedAt: "2026-11-06T10:00:00Z", author: "Owner", body: "Name it." },
+      { state: "approved", submittedAt: "2026-11-06T10:10:00Z", author: "owner" },
+    );
+    assert.equal((await host.prState(repo, number, ["owner"])).lastChangesRequested, null);
+    host.prs[0].reviews.push({ state: "changes_requested", submittedAt: "2026-11-06T10:20:00Z", author: "owner", body: "Test it." });
+    assert.deepEqual((await host.prState(repo, number, ["owner"])).lastChangesRequested,
+      { kind: "review", author: "owner", body: "Test it.", submittedAt: "2026-11-06T10:20:00Z" });
+  });
+
   test("postReview records each review in order, always as COMMENT", async () => {
     const host = fakeRepoHost();
     assert.deepEqual(host.postedReviews, []);
