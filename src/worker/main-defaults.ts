@@ -66,3 +66,21 @@ export function factoryRepoAt(d: Pick<MainDefaultsDeps, "checkout" | "remote">):
     },
   };
 }
+
+/** The "owner/name" of a GitHub remote URL, over HTTPS or SSH, or null when the URL isn't one (PBI 452). */
+export function githubRepoOf(url: string): string | null {
+  const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/**
+ * The factory's own repo as "owner/name", read from the checkout's remote (PBI 452), where a Retro files the process
+ * problems it finds. Null when the remote isn't there or isn't on GitHub.
+ */
+export async function factoryRepoName(d: Pick<MainDefaultsDeps, "checkout" | "remote">): Promise<string | null> {
+  try {
+    return githubRepoOf((await run("git", ["remote", "get-url", d.remote ?? "origin"], { cwd: d.checkout, encoding: "utf8" })).stdout);
+  } catch {
+    return null;
+  }
+}

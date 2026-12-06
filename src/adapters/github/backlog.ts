@@ -283,6 +283,12 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       const res: any = await (await board()).graphql(ADD_TO_PROJECT, { project: p.id, content: (await rest(externalId)).node_id });
       await setItemStatus(res.addProjectV2ItemById.item.id, status);
     },
+    async addRepoIssue(repo, number, status) {
+      const [owner, name] = repo.split("/");
+      const { node_id } = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner, repo: name, issue_number: number })).data as RestIssue;
+      const res: any = await (await board()).graphql(ADD_TO_PROJECT, { project: (await resolve()).id, content: node_id });
+      await setItemStatus(res.addProjectV2ItemById.item.id, status);
+    },
     async blockedBy(externalId) {
       const list = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { ...(await ref(externalId)), per_page: 100 })).data as RestIssue[];
       return list.map((i) => String(i.number));

@@ -1435,15 +1435,21 @@ stateDiagram-v2
 
     the stage it was in,
 
-    and the record that shows it.
+    the record that shows it,
+
+    and whether it is about the factory's process or the PBI's own code (PBI 452).
 
     A reply missing a section,
 
     or with an improvement missing its kind,
 
-    stage or record,
+    stage,
+
+    record or what it is about,
 
     or with a kind other than those two,
+
+    or an about other than process or code,
 
     or citing a record the call wasn't given,
 
@@ -1536,6 +1542,96 @@ stateDiagram-v2
     The board mirror sets a closed PBI's board status to the one the field map names for its final stage,
 
     and to its state's when it names none.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Retro PBIs.</b>
+
+    Each mistake or inefficiency a recorded Retro lists becomes work (PBI 452).
+
+    After each Retro sweep the worker runs a filing sweep over the recorded Retros not yet filed.
+
+    A process problem goes to the factory's own repo,
+
+    which the worker reads from <code>FACTORY_REPO</code> or else from its checkout's <code>origin</code> remote,
+
+    and a code problem goes to the PBI's repo.
+
+    There the factory reads every issue carrying the <code>retro</code> label,
+
+    open and closed,
+
+    and one agent call on the coding model says which of them cover the problem.
+
+    When an open one does,
+
+    the factory comments on it with the new occurrence and a link back to the PBI the Retro was on,
+
+    and files nothing.
+
+    Otherwise it files one retro PBI,
+
+    carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
+
+    and puts it on that board in its backlog status, as it does a split's child issue,
+
+    so the poller takes it in there as it does any item.
+
+    A repo no board maps gets the issue with the poller's default opt-in label, <code>factory</code>, on no board,
+
+    and the log says so, since the factory won't pick it up.
+
+    Another agent call on the coding model writes its title,
+
+    body and acceptance criteria against that repo's Definition of Ready,
+
+    its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
+
+    The factory adds the problem's text,
+
+    kind,
+
+    stage and record,
+
+    a link back to the PBI it came from,
+
+    and a link to each closed <code>retro</code> issue that covered the problem,
+
+    which stays closed.
+
+    A repo without a <code>retro</code> label gets one just before the factory first files there,
+
+    and a repo that only gets a comment gets none.
+
+    An issue in that repo without the <code>retro</code> label never counts as covering a problem.
+
+    Each improvement handled is recorded,
+
+    so a Retro handled twice files and comments once.
+
+    One that a repo refuses,
+
+    or whose writer reply can't be read,
+
+    is tried again with the Retro's backoff,
+
+    while the Retro's other improvements go ahead.
+
+    After eight sweeps that failed,
+
+    as when the repo has issues turned off,
+
+    the Retro's filing is given up and the log says so.
+
+    Each retro PBI holds a hidden marker naming its Retro and improvement,
+
+    so one filed but not recorded is found on the next try instead of filed again.
+
+    A Retro recorded before PBI 452 doesn't say what each improvement is about,
+
+    so it isn't filed.
+
+    Filing never changes the PBI's final stage.
 
     <span class="tag call">My call</span></li>
 
@@ -2576,7 +2672,21 @@ stateDiagram-v2
 
       Increment record written,
 
-      release note line added.</td>
+      release note line added.
+
+      Once a PBI closes, as Done, Not Done or Partially Done,
+
+      a Retro runs on it without holding it back:
+
+      an agent reads the factory's records of the PBI,
+
+      records what went well and what can be improved,
+
+      and files a PBI for each mistake or inefficiency it finds,
+
+      with the factory's opt-in label and a <code>retro</code> label.
+
+      A problem an open <code>retro</code> PBI already covers gets a comment there instead of a new PBI.</td>
       
       <td>Retry.
 
@@ -8604,7 +8714,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       recorded_at,
 
-      given_up_at.
+      given_up_at,
+
+      filed_at,
+
+      filing_due_at,
+
+      filing_tries,
+
+      filing_given_up_at.
 
       The Retro queued for an item in the transaction that closed it (PBI 451).
 
@@ -8615,6 +8733,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and <code>body</code> holds its "What went well" and "What can be improved" once a reply could be read.
 
       <code>given_up_at</code> is set when it is given up after 8 calls that failed or couldn't be read (migration 027).
+
+      <code>filed_at</code> is set once each of its improvements has been filed as a retro PBI or a comment,
+
+      <code>filing_due_at</code> is when the filing sweep next tries it,
+
+      <code>filing_tries</code> counts the filing sweeps that left some improvement unhandled,
+
+      and <code>filing_given_up_at</code> is set when its filing is given up after 8 such sweeps,
+
+      and the filing sweep never takes it again (PBI 452, migration 028).
 
       An item has at most one Retro waiting,
 
@@ -8649,6 +8777,32 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       as <code>readiness_check</code> is for the gate (PBI 451).
 
       A call that never started records no tokens and a cost of nothing.</td></tr>
+
+      <tr><td>retro_filing</td>
+
+      <td>retro_id,
+
+      improvement,
+
+      repo,
+
+      action,
+
+      issue_number,
+
+      done_at.
+
+      One row per improvement of a Retro the filing sweep has handled,
+
+      by its place in the Retro's list:
+
+      the repo,
+
+      whether it filed a retro PBI or commented on an open one,
+
+      and that issue's number (PBI 452).
+
+      An improvement with a row is never filed or commented on again.</td></tr>
 
       <tr><td>item_split</td>
 

@@ -31,6 +31,11 @@ export interface SplitBoard {
   boardStatus(externalId: string): Promise<string | null>;
   /** Adds the issue to the parent's board with `status`. */
   addToBoard(externalId: string, status: string): Promise<void>;
+  /**
+   * Adds issue `number` of `repo` to the board with `status`, for an issue the board needn't know yet, as a retro PBI
+   * (PBI 452). Adding one already there only sets its status. Unset, the board can't take issues it didn't file.
+   */
+  addRepoIssue?(repo: string, number: number, status: string): Promise<void>;
   /** The issues that block this one. */
   blockedBy(externalId: string): Promise<string[]>;
   /** Marks `externalId` blocked by `blockerId`. */
