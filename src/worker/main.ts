@@ -30,6 +30,7 @@ import { factoryRepoAt, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
+import { takeoverWatch } from "./takeover.ts";
 
 type Egress = (cfg: { image: string; controlUrl: string; blob: string }) => Promise<void>;
 
@@ -140,9 +141,23 @@ export const LOCK_RETRY_MS = 15_000;
 /** How often the holder checks its lock connection with a query, so a connection that died silently is caught too. */
 export const LOCK_CHECK_MS = 5_000;
 
+/** The worker lock in pg_locks: a bigint advisory key has its high half in classid, its low half in objid and objsubid 1. */
+const LOCK_ROW = `locktype = 'advisory' and classid = 0 and objid = ${WORKER_LOCK_KEY} and objsubid = 1 and granted`;
+
+/** The session that holds the worker lock, or null when none does. */
+async function lockHolder(pool: pg.Pool): Promise<number | null> {
+  return (await pool.query<{ pid: number }>(`select pid from pg_locks where ${LOCK_ROW}`)).rows[0]?.pid ?? null;
+}
+
+/** Whether an item is queued, which a takeover should launch a cell for. */
+async function anyQueued(pool: pg.Pool): Promise<boolean> {
+  return (await pool.query("select 1 from item where state = 'Queued' limit 1")).rowCount! > 0;
+}
+
 /**
  * Opens the worker's lock connection, a client of its own with its pool's settings, outside the pool, so the pool never
- * hands it out or drops it. `onClose` is called once if the connection errors or ends before close() is called.
+ * hands it out or drops it. `onClose` is called once if the connection errors or ends before close() is called, or if
+ * holds() finds Postgres no longer lists its session as holding the lock.
  */
 async function lockConnection(pool: pg.Pool, onClose: (why: string) => void) {
   const client = new pg.Client({ ...(pool.options as pg.ClientConfig), keepAlive: true, query_timeout: LOCK_CHECK_MS * 2 });
@@ -162,7 +177,27 @@ async function lockConnection(pool: pg.Pool, onClose: (why: string) => void) {
       const r = await client.query<{ locked: boolean }>("select pg_try_advisory_lock($1) as locked", [WORKER_LOCK_KEY]);
       return r.rows[0].locked;
     },
+    /**
+     * Whether Postgres still lists this connection's session as holding the worker lock, asked through the pool. The
+     * news of a closed lock connection can reach the worker late (PBI 435), after Postgres has freed the lock and a
+     * standby may have taken it, so the holder asks before each tick. A session no longer listed counts as closed. A
+     * pool that can't answer leaves the answer to the lock connection's own events and checks.
+     */
+    async holds(): Promise<boolean> {
+      if (closing || closed) return false;
+      const pid = (client as unknown as { processID?: number | null }).processID;
+      if (!pid) return true;
+      let held: boolean;
+      try {
+        held = (await pool.query(`select 1 from pg_locks where ${LOCK_ROW} and pid = $1`, [pid])).rowCount! > 0;
+      } catch {
+        return true;
+      }
+      if (!held) lost("Postgres no longer lists its lock session as holding the worker lock");
+      return held;
+    },
     async check(): Promise<void> {
+      if (!(await this.holds())) return;
       await client.query("select 1");
     },
     /**
@@ -208,6 +243,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     await pending;
     clock.clearTimeout(retry);
     clock.clearTimeout(check);
+    watch.stop();
     await stopJobs?.();
     stopJobs = undefined;
     await lock?.close();
@@ -223,6 +259,25 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     : new Error(`the worker's lock connection closed while it stood by (${why}), so it exits`));
   lock = await lockConnection(d.pool, lost);
   const held = lock;
+  // PBI 435: each step of a takeover is logged with the time on the worker's clock.
+  const watch = takeoverWatch({ clock, log, queued: () => anyQueued(d.pool) });
+  /** Tells the watch which session holds the lock the standby couldn't take. A pool that can't answer tells it nothing. */
+  const seeHolder = async () => {
+    const pid = await lockHolder(d.pool).catch(() => undefined);
+    if (pid !== undefined && state === "standby") watch.held(pid);
+  };
+  const launcher: Launcher = {
+    async start(env) {
+      const name = await d.launcher.start(env);
+      watch.launched(env.ITEM_ID);
+      return name;
+    },
+    stop: (executionName) => d.launcher.stop(executionName),
+  };
+  const fenced: WorkerDeps = { ...d, launcher };
+  // Before each tick the holder asks Postgres whether its session still holds the lock, so a holder that hears of its
+  // lost lock late claims no item a standby may already be taking over (PBI 435).
+  const holding = () => held.holds();
 
   /** Sets up the egress proxy, then starts the jobs. Called once the worker holds the lock. */
   const work = async () => {
@@ -235,7 +290,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
       throw new Error(`the egress proxy couldn't be set up, so the worker starts no cell: ${e instanceof Error ? e.message : e}`, { cause: e });
     }
     if (state !== "holding") return;
-    stopJobs = jobs(d, clock, runs, log);
+    stopJobs = jobs(fenced, clock, runs, log, holding);
     checkLater();
   };
   // Each check is set once the one before it has answered, so a fake clock waits for its query.
@@ -255,9 +310,13 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
           return lost(e instanceof Error ? e.message : String(e));
         }
         if (state !== "standby") return;
-        if (!got) return tryAgain();
+        if (!got) {
+          await seeHolder();
+          return tryAgain();
+        }
         state = "holding";
-        log.log("The worker took the worker lock, so it starts work.");
+        watch.retriedFree();
+        watch.took();
         await work().catch((e: Error) => fail(e));
       })();
     }, d.lockRetryMs ?? LOCK_RETRY_MS);
@@ -266,10 +325,11 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   try {
     if (await held.tryLock()) {
       state = "holding";
-      log.log("The worker took the worker lock, so it starts work.");
+      watch.took();
       await work();
     } else {
       log.log(`Another worker holds the worker lock, so this worker is standing by. It tries again every ${(d.lockRetryMs ?? LOCK_RETRY_MS) / 1000} seconds.`);
+      await seeHolder();
       tryAgain();
     }
   } catch (e) {
@@ -290,7 +350,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
 }
 
 /** Starts the outbox loop, the tick and one poll loop per board. Returns the call that stops them all. */
-function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "error">): () => Promise<void> {
+function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "error">, holding: () => Promise<boolean>): () => Promise<void> {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -298,6 +358,7 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
   const recheckHours: RecheckHoursMemo = new Map();
   const slow = { clock };
   const loops = [every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
+    if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
     try {
       await tick({
