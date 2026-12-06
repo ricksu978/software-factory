@@ -40,8 +40,8 @@ const SUITE = { timeout: 60 * 60_000 };
 RENAMED["19: Floor shows the next five items the factory would take"] = "Floor shows the next ten items the factory would take";
 
 // The SHA-256 of each feature file of the step files this item moves, as it is on main without this item, at bf0bd78
-// (#434 rewrote the Floor scenarios of PBI 131, 168, 227 and 237; #476, 0762f64, then rewrote PBI 227's narrative),
-// with LF line ends. PBI 19's and PBI 89's change, so they aren't here.
+// (#434 rewrote the Floor scenarios of PBI 131, 168, 227 and 237; #476, 0762f64, then rewrote PBI 227's narrative;
+// PBI 153 then dropped PBI 237's ac-3 scenarios on a factory-filed child's unlabelled children), with LF line ends. PBI 19's and PBI 89's change, so they aren't here.
 Object.assign(ON_MAIN, {
   105: { file: "features/pbi-105-activity-log.feature", sha256: "64c13fc2652db59cd7aea64da35e07c667155ea0a7c7abc147b4db9f95d7510f" },
   // PBI 282 (step 9) dropped provider, and with it PBI 117's scenarios about users known by a provider.
@@ -58,7 +58,7 @@ Object.assign(ON_MAIN, {
   209: { file: "features/pbi-209-running-stage-transcript.feature", sha256: "c14402279b5c9bb7904197a00d56e62dfc113f86f7896027e2c2c482b0395203" },
   219: { file: "features/pbi-219-worker-runs-outbox.feature", sha256: "c16af44cc7e72d27bec43adef5d4d80ed3d8f9884b78eb0c6aaa79a0b998448b" },
   227: { file: "features/pbi-227-split-parent-shown.feature", sha256: "5fb6efdcbb58d54e69972a4f8c4933f6554ebea12c6011dae272eb098a7656ca" },
-  237: { file: "features/pbi-237-split-children-opted-in.feature", sha256: "c39805f0c3d573bb9c10487cc01d6583af0ae712071d0c09959d87c7f7252ad2" },
+  237: { file: "features/pbi-237-split-children-opted-in.feature", sha256: "de2d8c1d78ee924327606116862bd74fd8fd4997d96194ffca692ac1c4427d3e" },
   156: { file: "features/pbi-156-worker-main.feature", sha256: "2b8b9a6c57b2f8be4968ecbe7d2af948802b1f1c2ee1f28d2191deacefba9c51" },
   222: { file: "features/pbi-222-cell-api-service.feature", sha256: "fc98df0666043f2d78aa5b76fc03a51ad90424701111bbfed2a2a69301b3e28e" },
   300: { file: "features/pbi-300-prepare-restart-stops-nothing.feature", sha256: "cb952fa93fb8477564ee0834b26ba22a211a8dd67c9d2bd1544f9bea0a264004" },
