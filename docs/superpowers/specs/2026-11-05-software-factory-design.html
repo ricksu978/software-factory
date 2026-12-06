@@ -3140,6 +3140,36 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>A holder that hears of its lost lock late.</b>
+
+    The closed lock connection can reach the worker after Postgres has freed the lock (PBI 435).
+
+    So before each tick and each lock check the holder asks Postgres, through its pool,
+
+    whether its lock session still holds the worker lock,
+
+    and exits at once when it doesn't.
+
+    It claims no item a standby may already be taking over.
+
+    A standby logs each step of a takeover with the time on its own clock:
+
+    the retry that found the lock free,
+
+    the take,
+
+    and the launch of each cell.
+
+    It counts 30 seconds from the last time it saw the old holder still holding the lock.
+
+    If no cell has launched by then while an item is queued,
+
+    it logs the last step it reached,
+
+    so a failed run shows where the standby stopped.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Running the suite in parallel.</b>
 
     <code>npm run bdd</code> runs the scenarios in cucumber-js's own parallel workers (PBI 390),

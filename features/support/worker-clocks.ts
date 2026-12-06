@@ -26,6 +26,11 @@ export function workerClock(world: object): FakeClock {
   return c;
 }
 
+/** Moves `clock`, made elsewhere, on with the scenario's own, as PBI 435's second worker on a clock that reads a set time. */
+export function addClock(world: object, clock: FakeClock): void {
+  clocks.set(world, [...(clocks.get(world) ?? []), clock]);
+}
+
 /** Whether the scenario has started any worker on a fake clock. */
 export const onFakeClocks = (world: object) => (clocks.get(world)?.length ?? 0) > 0;
 
