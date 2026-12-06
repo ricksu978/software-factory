@@ -4462,7 +4462,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which `onMessage` hears first,
     so the transcript page shows the brief each call was given.
   - Since PBI 437 a cell call given `AgentArgs.backgroundRun` gets a `PreToolUse` hook on `Bash`.
-    A tool call with `run_in_background: true` whose command is a test run
+    A tool call with `run_in_background: true` whose command is a test run,
+    and that doesn't send the run to the background itself,
     is denied,
     and its command goes to `backgroundRun`,
     with a reason that tells the agent the cell runs it and hands it the run's result once it has ended.
@@ -4470,15 +4471,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     not by a word anywhere in the command:
     it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
     skips leading variable assignments and words such as `nohup`, `env` or `time`,
+    and `timeout` together with its options and duration, as in `timeout 900 npm run bdd`,
+    reads past a package manager's options that take a value,
+    such as `--prefix`, `-C`, `--filter` or `--workspace` in `npm --prefix web test`,
+    before taking its subcommand,
     and matches a segment whose program is a test runner (`jest`, `vitest`, `pytest`, `cucumber-js` and the like),
     `npm test`, an `npm run`, `make` or `npx` target named for a suite such as `test` or `bdd`,
     `node --test`, or `go`, `cargo` or `dotnet test`.
     A command holding a loop, such as `until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`,
     or one that only names a test file, such as `tail -f /tmp/test.log`,
     stays with the agent.
-    A foreground tool call that sends a test run to the background itself,
+    A tool call that sends a test run to the background itself,
     with a lone `&` or with `nohup` or `setsid` (`shellBackgroundedTestRun`),
-    is denied with a reason that tells the agent to start it again with `run_in_background`,
+    is denied whether or not it was made with `run_in_background: true`,
+    since a run left behind by a shell that has exited would escape the limit and outlive its call,
+    with a reason that tells the agent to start it again with `run_in_background`,
     so it reaches `backgroundRun` like the others.
     The engine's `ask` runs each such command through its `shell` within `command_timeout_minutes`.
     Once a run has ended,
