@@ -413,6 +413,9 @@ After({ tags: "@pbi-157 or @pbi-435" }, async function () {
 });
 
 // "first-keeps-working": the first worker's lock client swallows its own error and end, and answers queries once dead.
+// The worker also asks Postgres through its pool whether its lock session still holds the lock (PBI 435), so the first
+// worker's pool clients answer that question for a dead lock session as Postgres would were the session still alive:
+// it holds the lock. Without that, the worker hears of its lost lock from the pool and stops, and the fault is gone.
 type Patched = { query: pg.Client["query"]; emit: pg.Client["emit"] };
 let patched: Patched | undefined;
 
@@ -424,17 +427,28 @@ Before({ tags: "@pbi-157" }, function () {
   const original = patched;
   const lockClients = new WeakSet<object>();
   const dead = new WeakSet<object>();
+  const deadPids = new Set<number>();
   const firstApp = () => p157(world).workers.find((w) => w.name === "first")?.app;
   proto.query = function (this: pg.Client, ...args: unknown[]) {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
     if (app && app === firstApp() && text.includes("pg_try_advisory_lock")) lockClients.add(this);
     if (dead.has(this)) return Promise.resolve({ rows: [{ locked: false }], rowCount: 1 });
+    const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
+    const pid = Number(values?.[0]);
+    if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && deadPids.has(pid)) {
+      const held = { rows: [{ "?column?": 1 }], rowCount: 1 };
+      const cb = args.find((a) => typeof a === "function") as ((e: Error | null, r: unknown) => void) | undefined;
+      if (cb) return void setImmediate(() => cb(null, held));
+      return Promise.resolve(held);
+    }
     return (original.query as (...a: unknown[]) => unknown).apply(this, args);
   } as pg.Client["query"];
   proto.emit = function (this: pg.Client, event: string | symbol, ...args: unknown[]) {
     if (lockClients.has(this) && (event === "error" || event === "end")) {
       dead.add(this);
+      const pid = (this as unknown as { processID?: number | null }).processID;
+      if (pid) deadPids.add(pid);
       return true;
     }
     return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
