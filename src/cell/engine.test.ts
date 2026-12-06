@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -2745,6 +2745,15 @@ test("ciLogs keeps the whole finding under CI_LOGS_CHARS however many checks fai
 });
 
 describe("a test run a stage's agent starts in the background (PBI 437)", () => {
+  test("a run that sent its output to a file and appended its own exit line is pointed at that file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "r437-"));
+    const cmd = `sh -c 'printf "..F.."; exit 1' > bdd-430.log 2>&1; echo "exit $?" >> bdd-430.log`;
+    const text = backgroundRunResult(cmd, await sh(cmd, dir, 60_000), 15);
+    assert.match(text, /exited 0\. That is the whole command's exit status, which can be its last step's/);
+    assert.match(text, /output went wherever the command sent it.*read that file/s);
+    assert.doesNotMatch(text, /say no more/);
+  });
+
   /** A shell that runs every command at once, answering a background run with `run`, and records each run's limit. */
   const shellFor = (run: { code: number; all: string; stopped?: boolean }, limits: number[]) =>
     async (command: string, cwd: string, limitMs: number) => {

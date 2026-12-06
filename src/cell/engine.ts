@@ -278,15 +278,16 @@ const RUN_TAIL_LINES = 40;
 /**
  * PBI 437: what the stage hears once a test run its agent started in the background has ended: its exit status and its
  * last lines of output, the last one whether or not a line end follows it, or the gate's message when the cell stopped
- * the run at its time limit.
+ * the run at its time limit. A run that sent its output to a file is told to read that file, since the cell saw none.
  */
 export function backgroundRunResult(command: string, r: ShResult, minutes: number): string {
   const what = "the test run you started in the background";
   if (r.stopped) return `${stoppedFinding(what, command, minutes, r.out)}\n\nThe run is over, so carry on with your stage from here.`;
   const tail = r.all.replace(/\s+$/, "").split("\n").slice(-RUN_TAIL_LINES).join("\n").slice(-2000);
-  return [`The cell ran ${what}, \`${command}\`, and it has ended: it exited ${r.code}.`,
-    tail ? `The last lines of its output:\n\n${fenced(tail)}` : "It printed nothing.",
-    "The run is over and its log will say no more, so carry on with your stage from here."].join("\n\n");
+  return [`The cell ran ${what}, \`${command}\`, and it has ended: it exited ${r.code}. That is the whole command's exit status, which can be its last step's rather than the suite's.`,
+    tail ? `The last lines of its output:\n\n${fenced(tail)}`
+      : "It printed nothing to the cell, so its output went wherever the command sent it. If the command wrote it to a file, read that file for the output and for any exit line the command wrote there.",
+    "The run is over, so carry on with your stage from here."].join("\n\n");
 }
 
 const stoppedAt = (what: string, command: string, minutes: number) =>

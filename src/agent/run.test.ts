@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, foldMessages, haikuJudge, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 
@@ -354,7 +354,29 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     assert.deepEqual(await hook({ command: "npm test" }), {});
     assert.deepEqual(await hook({ command: "npm test", run_in_background: false }), {});
     assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
+    assert.deepEqual(await hook({ command: `until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, run_in_background: true }), {});
+    assert.deepEqual(await hook({ command: "tail -f /tmp/test.log", run_in_background: true }), {});
+    assert.deepEqual(await hook({ command: "npm run dev &" }), {});
     assert.deepEqual(runs, []);
+  });
+
+  test("a test run sent to the background with & or nohup is refused, and the agent told to use run_in_background", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    for (const input of [{ command: "npm run bdd > /tmp/bdd.log 2>&1 &" }, { command: "nohup npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: false },
+      { command: `(npm run bdd > /tmp/bdd.log 2>&1; echo "exit:$?" >> /tmp/bdd.log) &` }]) {
+      const out = await hook(input) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecision, "deny", input.command);
+      assert.match(out.hookSpecificOutput.permissionDecisionReason, /run_in_background: true/);
+    }
+    assert.deepEqual(runs, []);
+  });
+
+  test("a command is a test run by the program it runs, not by a word in it", () => {
+    for (const c of ["npm test", "npm run bdd 2>&1 | tee /tmp/bdd.log", "cd web && npx cucumber-js", "CI=1 npm run test:unit", "pytest -q", "python -m pytest", "node --test src", "make test", "npx playwright test"])
+      assert.ok(isTestRun(c), c);
+    for (const c of [`until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, "tail -f /tmp/test.log", "cat /tmp/bdd.log", "npm run dev", "grep -n spec src/a.ts", "sleep 30; cat test.log"])
+      assert.ok(!isTestRun(c), c);
   });
 
   test("a call given no hand, and a judge, get no hook", () => {

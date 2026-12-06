@@ -44,8 +44,64 @@ export type AgentArgs = {
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 
-/** A command that runs a test suite: a test runner, or an npm script or make target named for one (PBI 437). */
-const TEST_RUN = /\b(test|tests|bdd|spec|cucumber(-js)?|jest|vitest|mocha|pytest|playwright)\b/;
+/** A script, make target or tool subcommand named for a test suite (PBI 437). */
+const TEST_NAME = /(^|[^a-z0-9])(test|tests|bdd|spec|specs|e2e|cucumber)([^a-z0-9]|$)/i;
+/** A program that runs a test suite whatever its arguments. */
+const RUNNERS = new Set(["jest", "vitest", "mocha", "pytest", "py.test", "cucumber", "cucumber-js", "rspec", "tox", "ava", "tap", "karma"]);
+/** Words before a segment's program that don't change what it runs. */
+const PREFIXES = new Set(["nohup", "setsid", "time", "env", "exec", "command", "nice", "stdbuf"]);
+/** Shell words that start a loop or a test of a condition: a command holding one is the agent's own wait, not a run. */
+const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi", "elif", "else"]);
+
+/** A command with its quoted strings emptied and its fd redirections such as `2>&1` and `&>` taken out. */
+const bare = (command: string) => command
+  .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''")
+  .replace(/\d*>&\d*-?|&>>?|>&/g, " > ");
+
+/** The words of each simple command in a shell command, split on `;`, `&&`, `||`, `|`, `&` and line ends. */
+function segments(command: string): string[][] {
+  return bare(command).split(/&&|\|\||[;|&\n()]/).map((seg) => seg.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
+}
+
+/** Whether one simple command's words run a test suite: by its program, not by a word anywhere in it. */
+function runsTests(words: string[]): boolean {
+  let i = 0;
+  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!) || PREFIXES.has(words[i]!) || (words[i]!.startsWith("-") && i > 0))) i++;
+  const prog = (words[i] ?? "").split("/").pop()!;
+  const rest = words.slice(i + 1).filter((w) => !w.startsWith("-"));
+  const flags = words.slice(i + 1);
+  if (RUNNERS.has(prog)) return true;
+  if (prog === "npx" || prog === "pnpx" || prog === "bunx") return rest.length > 0 && runsTests(rest);
+  if (prog === "playwright") return rest[0] === "test";
+  if (prog === "npm" || prog === "pnpm" || prog === "yarn" || prog === "bun") {
+    const [sub, script] = rest;
+    if (sub === "test" || sub === "t") return true;
+    if (sub === "run" || sub === "run-script") return script !== undefined && TEST_NAME.test(script);
+    return prog !== "npm" && sub !== undefined && TEST_NAME.test(sub);
+  }
+  if (prog === "make") return rest.some((t) => TEST_NAME.test(t));
+  if (prog === "node" || prog === "tsx" || prog === "deno") return flags.includes("--test") || rest[0] === "test";
+  if (prog === "go" || prog === "cargo" || prog === "dotnet") return rest[0] === "test";
+  if (/^python[0-9.]*$/.test(prog)) { const m = flags.indexOf("-m"); return m >= 0 && ["pytest", "unittest"].includes(flags[m + 1] ?? ""); }
+  return false;
+}
+
+/**
+ * PBI 437: whether a command is a test run, by the program each of its simple commands runs, such as `npm test`,
+ * `npm run bdd`, `npx cucumber-js` or `pytest`. A command holding a loop, such as the agent's own `until grep ...` wait
+ * on a log, is the agent's, as is one that only names a test file, such as `tail -f /tmp/test.log`.
+ */
+export function isTestRun(command: string): boolean {
+  const segs = segments(command);
+  if (segs.some((w) => LOOPS.has(w[0]!))) return false;
+  return segs.some(runsTests);
+}
+
+/** Whether a command sends itself to the background, with a lone `&` or with `nohup` or `setsid`. */
+function backgrounds(command: string): boolean {
+  const b = bare(command);
+  return /(^|[^&])&(?!&)/.test(b) || /(^|[\s;&|(])(nohup|setsid)\s/.test(b);
+}
 
 /**
  * PBI 437: the Bash command a tool call starts in the background, when it is a test run, or null. An agent that starts a
@@ -54,17 +110,34 @@ const TEST_RUN = /\b(test|tests|bdd|spec|cucumber(-js)?|jest|vitest|mocha|pytest
 export function backgroundTestRun(input: unknown): string | null {
   const i = input as { command?: unknown; run_in_background?: unknown } | null;
   if (!i || i.run_in_background !== true || typeof i.command !== "string") return null;
-  return TEST_RUN.test(i.command) ? i.command : null;
+  return isTestRun(i.command) ? i.command : null;
+}
+
+/**
+ * PBI 437: the command of a foreground Bash call that sends a test run to the background itself, with `&` or `nohup`,
+ * or null. Such a run would stay in the agent's shell, out of the cell's hands, so the agent is told to start it again
+ * with `run_in_background`.
+ */
+export function shellBackgroundedTestRun(input: unknown): string | null {
+  const i = input as { command?: unknown; run_in_background?: unknown } | null;
+  if (!i || i.run_in_background === true || typeof i.command !== "string") return null;
+  return backgrounds(i.command) && isTestRun(i.command) ? i.command : null;
 }
 
 /** What the agent hears in place of its background test run's output: the cell runs it, and says how it ended. */
 export const BACKGROUND_RUN_TAKEN = (command: string) =>
   `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.`;
 
+/** What the agent hears when it sends a test run to the background in its own shell: start it with `run_in_background`. */
+export const SHELL_BACKGROUND_REFUSED = (command: string) =>
+  `\`${command}\` didn't run: it sends a test run to the background with \`&\` or \`nohup\`, where nothing bounds a wait on it. To run it in the background, call Bash again with \`run_in_background: true\` and the command without the \`&\` or \`nohup\`: the cell then runs it within the repo's \`command_timeout_minutes\` and tells you its exit status and the last lines of its output once it has ended. Or run it in the foreground.`;
+
 /** PBI 437: a PreToolUse hook that hands each background test run the call starts to `backgroundRun`, in its place. */
 function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => void): Options["hooks"] {
   return { PreToolUse: [{ matcher: "Bash", hooks: [async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
+    const refused = shellBackgroundedTestRun(input.tool_input);
+    if (refused !== null) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: SHELL_BACKGROUND_REFUSED(refused) } };
     const command = backgroundTestRun(input.tool_input);
     if (command === null) return {};
     // The agent's Bash keeps its working directory between calls, so the run starts where the agent is.
