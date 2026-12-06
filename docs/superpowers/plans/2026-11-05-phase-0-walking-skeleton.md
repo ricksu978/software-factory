@@ -8466,7 +8466,7 @@ from spec §6 rows 1 to 7:
 
 **Retro PBIs (PBI 452).**
 `src/control/retro-filing.ts` turns each improvement of a recorded Retro into a retro PBI, or a comment on an open one.
-- Migration 028 adds `retro.filed_at`, `retro.filing_due_at` and `retro.filing_tries`, and the `retro_filing` table.
+- Migration 028 adds `retro.filed_at`, `retro.filing_due_at`, `retro.filing_tries` and `retro.filing_given_up_at`, and the `retro_filing` table.
   It marks every Retro already recorded as filed, since those don't say what each improvement is about.
 - The worker runs `fileDueRetros` after each `runDueRetros` when given `retroFiling`.
   `main` gives it when the factory's repo is known, from `FACTORY_REPO` or the checkout's `origin` remote (`factoryRepoName`), and the App has an installation.
@@ -8485,6 +8485,8 @@ from spec §6 rows 1 to 7:
   The `retro` label is created with `RETRO_LABEL_DEF` just before filing when the repo lacks it.
 - Each improvement handled writes a `retro_filing` row.
   One that fails leaves the Retro's `filed_at` null and its `filing_due_at` at `retryDelayMs` of its tries, and the others go ahead.
+  After `MAX_TRIES` (8) sweeps that left some improvement unhandled, as when a repo has issues turned off, the filing is given up:
+  `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts` and `features/pbi-452-retro-files-or-comments.feature`.
 

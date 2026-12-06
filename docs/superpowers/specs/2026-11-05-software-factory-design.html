@@ -8720,7 +8720,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       filing_due_at,
 
-      filing_tries.
+      filing_tries,
+
+      filing_given_up_at.
 
       The Retro queued for an item in the transaction that closed it (PBI 451).
 
@@ -8736,7 +8738,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <code>filing_due_at</code> is when the filing sweep next tries it,
 
-      and <code>filing_tries</code> counts the filing sweeps that left some improvement unhandled (PBI 452, migration 028).
+      <code>filing_tries</code> counts the filing sweeps that left some improvement unhandled,
+
+      and <code>filing_given_up_at</code> is set when its filing is given up after 8 such sweeps,
+
+      and the filing sweep never takes it again (PBI 452, migration 028).
 
       An item has at most one Retro waiting,
 
