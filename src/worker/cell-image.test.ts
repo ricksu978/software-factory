@@ -20,6 +20,17 @@ describe("which changes need no restart", () => {
       assert.equal(needsNoRestart(p), false, p);
     }
   });
+  // PBI 445.
+  test("a file under .github/ and a top-level dotfile need none", () => {
+    for (const p of [".github/workflows/ci.yml", ".github/CODEOWNERS", ".gitignore", ".gitattributes", ".editorconfig", ".dockerignore"]) {
+      assert.equal(needsNoRestart(p), true, p);
+    }
+  });
+  test("a dotfile below the top level, or in another dot-directory, still needs one", () => {
+    for (const p of ["src/scheduler/.eslintrc", ".factory/config.yml", "github/x.yml"]) {
+      assert.equal(needsNoRestart(p), false, p);
+    }
+  });
 });
 
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };

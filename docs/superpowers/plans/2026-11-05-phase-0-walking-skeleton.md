@@ -5300,6 +5300,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When every changed path passes `needsNoRestart` it builds from `main`'s commit and clears any restart commit.
   Otherwise it builds nothing,
   keeps the image there was and records `main`'s commit as the restart commit.
+  `needsNoRestart` passes cell-side files other than `sop/default.yml` and `src/cell/sop-move.ts`,
+  and files no process runs:
+  `docs/`, `features/`, `reports/`, tests, top-level Markdown,
+  anything under `.github/` and top-level dotfiles such as `.gitignore` (PBI 445).
+  A dotfile below the top level,
+  such as `src/scheduler/.eslintrc`,
+  still needs a restart,
+  and the log line that asks for one names only the paths that hold the rebuild back.
   A poll diffs `main`'s newest commit against the start commit.
   When every changed path passes `needsNoRestart` it rebuilds,
   logging `cell_image_rebuilt` with `{ from, to }`,
@@ -8475,7 +8483,7 @@ from spec §6 rows 1 to 7:
   It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.
   `parseRetro` takes one JSON object with both sections.
-  Every improvement must have a kind of `mistake` or `inefficiency`, a stage and a record, and the record must be one the call was given.
+  Every improvement must have a kind of `mistake` or `inefficiency`, a stage, a record and an `about` of `process` or `code` (PBI 452), and the record must be one the call was given.
 - Each call writes a `retro_call` row with its outcome, model, effort, tokens, cost and time.
   A call that throws before it starts records no tokens and no cost.
   A reply that fails or can't be read is tried again after `retryDelayMs`: 15 minutes, doubling, up to a day.
@@ -8484,6 +8492,32 @@ from spec §6 rows 1 to 7:
   Migration 027 adds `retro.given_up_at`, a given-up Retro is never due again and no longer waits, and the worker logs it as an error.
   A Retro never touches the final stage.
 - Tests: `src/control/retro.test.ts`, `src/watcher/poller.test.ts`, `src/control/board.test.ts`, `src/gate/split-done.test.ts` and `features/pbi-451-retro-after-close.feature`.
+
+**Retro PBIs (PBI 452).**
+`src/control/retro-filing.ts` turns each improvement of a recorded Retro into a retro PBI, or a comment on an open one.
+- Migration 028 adds `retro.filed_at`, `retro.filing_due_at`, `retro.filing_tries` and `retro.filing_given_up_at`, and the `retro_filing` table.
+  It marks every Retro already recorded as filed, since those don't say what each improvement is about.
+- The worker runs `fileDueRetros` after each `runDueRetros` when given `retroFiling`.
+  `main` gives it when the factory's repo is known, from `FACTORY_REPO` or the checkout's `origin` remote (`factoryRepoName`), and the App has an installation.
+  Its tracker is `githubRetroTracker` (`src/adapters/github/retro-tracker.ts`), and its writer and `agentCovering` run on the coding model.
+- Each retro PBI goes on the backlog board that maps the repo it is filed in, and carries that board's opt-in label, so the poller takes it in there.
+  `RetroFilingDeps.boardFor` finds the board: the worker gives `sourceBoards`, the first source by URL whose `repo_map` names the repo and that files splits.
+  It adds the issue with `SplitBoard.addRepoIssue` in the source's backlog status, after filing it, and again when a retry finds it by its marker, since an add that failed leaves the improvement unhandled.
+  `RetroFilingDeps.optInLabel`, which `main` sets to `"factory"`, stands in for a repo no board maps, and that issue goes on no board, with a warning in the log.
+- The sweep claims each due Retro by moving `filing_due_at` past the filing, as the Retro sweep does.
+  `fileRetro` handles one item's Retros at once, and files nothing an earlier handling did.
+- `repoFor` sends a `process` improvement to the factory's repo and a `code` one to the item's.
+  The candidates are the repo's issues carrying `retro`, open and closed, less those this Retro filed for its other improvements.
+  An open one that `covering` names gets `retroComment`, and nothing is filed.
+  Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
+  `retroPbiBody` adds the criteria under "Acceptance criteria", then the problem, the link back (`issueUrl`), each closed covering issue and `filingMarker`.
+  The `retro` label is created with `RETRO_LABEL_DEF` just before filing when the repo lacks it.
+- Each improvement handled writes a `retro_filing` row.
+  One that fails leaves the Retro's `filed_at` null and its `filing_due_at` at `retryDelayMs` of its tries, and the others go ahead.
+  After `MAX_TRIES` (8) sweeps that left some improvement unhandled, as when a repo has issues turned off, the filing is given up:
+  `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
+  An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
+- Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts` and `features/pbi-452-retro-files-or-comments.feature`.
 
 ---
 

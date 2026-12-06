@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { factoryRepoAt, mainDefaults } from "./main-defaults.ts";
+import { factoryRepoAt, factoryRepoName, githubRepoOf, mainDefaults } from "./main-defaults.ts";
 
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
@@ -115,5 +115,31 @@ describe("reading the factory's own files on a branch from the fetched commit", 
     assert.equal(await repo.readFile("main", "policy/nope.md"), null);
     assert.equal(await repo.readFile("next", "policy/dor.md"), null);
     assert.equal(await repo.readFile("main", "../escape"), null);
+  });
+});
+
+// PBI 452: a process problem a Retro finds is filed in the factory's own repo, named from the checkout's remote.
+describe("naming the factory's own repo", () => {
+  test("reads owner/name from a GitHub remote URL over HTTPS or SSH", () => {
+    for (const url of ["https://github.com/acme/factory.git", "https://github.com/acme/factory", "git@github.com:acme/factory.git", "ssh://git@github.com/acme/factory"]) {
+      assert.equal(githubRepoOf(url), "acme/factory", url);
+    }
+  });
+
+  test("a remote that isn't on GitHub names no repo", () => {
+    assert.equal(githubRepoOf("/tmp/seed.git"), null);
+    assert.equal(githubRepoOf("https://gitlab.com/acme/factory.git"), null);
+  });
+
+  test("reads the checkout's remote", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-name-"));
+    try {
+      git(dir, "init", "-q");
+      git(dir, "remote", "add", "origin", "https://github.com/acme/factory.git");
+      assert.equal(await factoryRepoName({ checkout: dir }), "acme/factory");
+      assert.equal(await factoryRepoName({ checkout: dir, remote: "nope" }), null);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
