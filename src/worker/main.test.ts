@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import { format } from "node:util";
+import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
@@ -145,6 +146,71 @@ describe("the worker lock", dbTest, () => {
     await until("the worker ticks", () => ticks(w) > 0);
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("fake-lost")]);
     await assert.rejects(w.done, /lost the worker lock/);
+  });
+
+  // PBI 435: the news of a closed lock connection can come late, so a tick first asks Postgres whether the lock is held.
+  test("a holder that hasn't heard its lock session ended runs no more ticks and exits at its next one", async () => {
+    const one = deps("deaf");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const proto = pg.Client.prototype as unknown as { emit: (this: pg.Client, e: string | symbol, ...a: unknown[]) => boolean };
+    const emit = proto.emit;
+    let deaf: number | undefined;
+    proto.emit = function (e, ...a) {
+      const pid = (this as unknown as { processID?: number }).processID;
+      if (pid !== undefined && pid === deaf && (e === "error" || e === "end")) return true;
+      return emit.call(this, e, ...a);
+    };
+    try {
+      const w = await start({ ...one.d, clock, tickMs: 1_000 });
+      await until("the worker ticks", () => ticks(w) > 0);
+      [deaf] = await lockPids("deaf");
+      await db.pool.query("select pg_terminate_backend($1)", [deaf]);
+      await until("Postgres frees the lock", async () => (await lockPids("deaf")).length === 0);
+      await clock.advance(1_000);
+      await assert.rejects(w.done, /lost the worker lock/);
+      const beats = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows.map((r) => r.ticked_at.toISOString());
+      assert.ok(!beats.includes("2026-01-01T09:00:01.000Z"), "the worker ran the tick after its lock session ended");
+      assert.ok(one.lines.some((l) => /Postgres no longer lists its lock session as holding the worker lock/.test(l)), one.lines.join("\n"));
+    } finally {
+      proto.emit = emit;
+    }
+  });
+
+  test("a lock connection whose check times out still ends the worker while the pool hangs", async () => {
+    const one = deps("hang");
+    const pool = one.d.pool;
+    let hang = false;
+    const orig = pool.query.bind(pool) as (...a: unknown[]) => unknown;
+    (pool as unknown as { query: unknown }).query = (...a: unknown[]) => {
+      const text = typeof a[0] === "string" ? a[0] : (a[0] as { text?: string })?.text ?? "";
+      return hang && text.includes("pg_locks") ? new Promise(() => {}) : orig(...a);
+    };
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 600_000, pollMs: 600_000, outboxMs: 600_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    const [lockPid] = await lockPids("hang");
+    const proto = pg.Client.prototype as unknown as { query: (...a: unknown[]) => unknown };
+    const q = proto.query;
+    proto.query = function (this: { processID?: number }, ...a: unknown[]) {
+      if (this.processID === lockPid && a[0] === "select 1") return Promise.reject(new Error("Query read timeout"));
+      return q.apply(this, a);
+    };
+    try {
+      hang = true;
+      void clock.advance(5_000);
+      await assert.rejects(w.done, /lost the worker lock: its lock connection closed \(Query read timeout\)/);
+    } finally {
+      proto.query = q;
+      hang = false;
+    }
+  });
+
+  test("each take and launch is logged with the time on the worker's clock", async () => {
+    const one = deps("timed");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock });
+    await until("the worker ticks", () => ticks(w) > 0);
+    assert.ok(one.lines.includes("The worker took the worker lock at 2026-01-01T09:00:00.000Z, so it starts work."), one.lines.join("\n"));
   });
 
   // PBI 396: a standby on a fake clock tries once at its retry time, so the lock must already be free by then.

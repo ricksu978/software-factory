@@ -5238,6 +5238,27 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so PBI 376's faults still fail it once those seconds are up.
   `features/support/real-timers.ts` records the timers the factory's own code sets on the real clock,
   and PBI 396's scenarios check that a worker on a fake clock sets none.
+  PBI 435 lets the holder hear of a lost lock from Postgres as well as from its lock connection.
+  The lock connection's `holds()` asks `pg_locks`, through the pool,
+  whether the connection's own session still holds the worker lock.
+  The holder calls it before each scheduler tick and each lock check,
+  and a session no longer listed counts as a closed lock connection.
+  A pool that can't answer leaves it to the lock connection's own events and checks.
+  `src/worker/takeover.ts` holds the takeover log.
+  Each line shows the time on the worker's clock:
+  the retry that found the lock free,
+  the take,
+  and each cell's launch,
+  which the worker logs from a wrapper around its launcher.
+  A standby reads the lock's holder from `pg_locks` at each try that fails.
+  Once that holder has gone or changed, or a retry finds the lock free,
+  it sets a timer 30 seconds after the last time it saw the old holder.
+  If no cell has launched by then while an item is queued,
+  it logs that it hasn't launched a cell 30 seconds after the lock loss,
+  and the last step it reached.
+  `src/worker/takeover.test.ts` and `src/worker/main.test.ts` cover it.
+  PBI 435's steps hold back the first worker's lock-loss events by a set number of real seconds,
+  and in a run of `bdd:repeat` they read that number from `PBI435_LATE_NOTICE_S`.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.
