@@ -176,6 +176,35 @@ describe("the worker lock", dbTest, () => {
     }
   });
 
+  test("a lock connection whose check times out still ends the worker while the pool hangs", async () => {
+    const one = deps("hang");
+    const pool = one.d.pool;
+    let hang = false;
+    const orig = pool.query.bind(pool) as (...a: unknown[]) => unknown;
+    (pool as unknown as { query: unknown }).query = (...a: unknown[]) => {
+      const text = typeof a[0] === "string" ? a[0] : (a[0] as { text?: string })?.text ?? "";
+      return hang && text.includes("pg_locks") ? new Promise(() => {}) : orig(...a);
+    };
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 600_000, pollMs: 600_000, outboxMs: 600_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    const [lockPid] = await lockPids("hang");
+    const proto = pg.Client.prototype as unknown as { query: (...a: unknown[]) => unknown };
+    const q = proto.query;
+    proto.query = function (this: { processID?: number }, ...a: unknown[]) {
+      if (this.processID === lockPid && a[0] === "select 1") return Promise.reject(new Error("Query read timeout"));
+      return q.apply(this, a);
+    };
+    try {
+      hang = true;
+      void clock.advance(5_000);
+      await assert.rejects(w.done, /lost the worker lock: its lock connection closed \(Query read timeout\)/);
+    } finally {
+      proto.query = q;
+      hang = false;
+    }
+  });
+
   test("each take and launch is logged with the time on the worker's clock", async () => {
     const one = deps("timed");
     const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));

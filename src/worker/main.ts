@@ -185,24 +185,42 @@ async function lockConnection(pool: pg.Pool, onClose: (why: string) => void) {
      * Whether Postgres still lists this connection's session as holding the worker lock, asked through the pool. The
      * news of a closed lock connection can reach the worker late (PBI 435), after Postgres has freed the lock and a
      * standby may have taken it, so the holder asks before each tick. A session no longer listed counts as closed. A
-     * pool that can't answer leaves the answer to the lock connection's own events and checks.
+     * pool that can't answer leaves the answer to the lock connection's own events and checks. That includes a pool that
+     * hangs, on its query or on a checkout: the answer is given up after LOCK_CHECK_MS of real time, so a hung pool
+     * neither holds up the lock check nor stops it from running again.
      */
     async holds(): Promise<boolean> {
       if (closing || closed) return false;
       const pid = (client as unknown as { processID?: number | null }).processID;
       if (!pid) return true;
-      let held: boolean;
+      let timer: NodeJS.Timeout | undefined;
+      const gaveUp = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), LOCK_CHECK_MS);
+        timer.unref();
+      });
+      let held: boolean | null;
       try {
-        held = (await pool.query(`select 1 from pg_locks where ${LOCK_ROW} and pid = $1`, [pid])).rowCount! > 0;
+        const asked = pool.query(`select 1 from pg_locks where ${LOCK_ROW} and pid = $1`, [pid])
+          .then((r) => r.rowCount! > 0);
+        asked.catch(() => {});
+        held = await Promise.race([asked, gaveUp]);
       } catch {
         return true;
+      } finally {
+        clearTimeout(timer);
       }
+      if (held === null) return true;
       if (!held) lost("Postgres no longer lists its lock session as holding the worker lock");
       return held;
     },
+    /**
+     * Checks the lock connection with a timed query first, so a dead connection is caught even while the pool hangs,
+     * then asks whether Postgres still lists its session as holding the lock.
+     */
     async check(): Promise<void> {
-      if (!(await this.holds())) return;
+      if (closing || closed) return;
       await client.query("select 1");
+      await this.holds();
     },
     /**
      * Gives the lock back, then closes the connection. Postgres frees a closed session's locks only once its backend
