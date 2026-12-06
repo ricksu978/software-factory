@@ -609,6 +609,10 @@ A task that touches one of them follows this section and does not restate it.
     fixed." does.
     An approval asks for nothing,
     even with a summary (PBI 258).
+    A change request whose reviewer approved the PR after it asks for nothing either,
+    and one made after that reviewer's approval still counts.
+    An approval clears only its own reviewer's change requests,
+    and never a comment in a person's unresolved thread (PBI 490).
     Each `changes_requested` move names its cause in its transition payload's `cause`:
     `{ kind: "thread_comment", threadId, author, body, submittedAt }` for a comment in an unresolved thread,
     `{ kind: "review", author, body, submittedAt }` for a review's summary,
@@ -2969,6 +2973,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A newer `CHANGES_REQUESTED` review from a login outside the list leaves it unchanged (Run contract 10).
     So does one with an empty summary whose only comments sit in threads the `trustedBot` opened (PBI 130),
     or in threads resolved by the time it's read (PBI 258).
+    So does one its author approved the PR after,
+    as `notApprovedOver` decides from each reviewer's newest `APPROVED` review (PBI 490).
     `lastChangesRequested` names that review or thread comment,
     with its author,
     body and submitted time (PBI 258).

@@ -4,7 +4,7 @@ import { TimedOctokit } from "./timed.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -177,9 +177,12 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       // (PBI 130), and so would one whose only text sits in a thread resolved since (PBI 258).
       const unresolved = threads.filter((t) => !t.isResolved);
       const withText = new Set(unresolved.flatMap((t) => t.comments.nodes.map((c) => c.pullRequestReview?.databaseId)));
-      const requested = reviews.filter((v) => v.state === "CHANGES_REQUESTED" && v.submitted_at && trusted.has(String(v.user?.login).toLowerCase())
-        && ((v.body ?? "").trim() !== "" || withText.has(v.id)))
-        .map((v) => ({ kind: "review" as const, author: String(v.user?.login), body: v.body ?? "", submittedAt: v.submitted_at as string }));
+      // A change request its reviewer approved over since asks for nothing, and one made after an approval still does.
+      // Each reviewer's approval clears only their own requests (PBI 490).
+      const asked = (state: string) => reviews.filter((v) => v.state === state && v.submitted_at)
+        .map((v) => ({ id: v.id, author: String(v.user?.login), body: v.body ?? "", submittedAt: v.submitted_at as string }));
+      const requested = notApprovedOver(asked("CHANGES_REQUESTED").filter((v) => trusted.has(v.author.toLowerCase()) && (v.body.trim() !== "" || withText.has(v.id))), asked("APPROVED"))
+        .map(({ author, body, submittedAt }) => ({ kind: "review" as const, author, body, submittedAt }));
       const open = unresolved.flatMap((t) => t.comments.nodes.map((c) => ({ t, c })))
         .filter(({ c }) => c.pullRequestReview?.submittedAt && Date.parse(c.pullRequestReview.submittedAt) <= settled && trusted.has(authorLogin(c.author).toLowerCase()))
         .map(({ t, c }) => ({ kind: "thread_comment" as const, threadId: t.id, author: authorLogin(c.author), body: c.body, submittedAt: c.pullRequestReview!.submittedAt! }));
