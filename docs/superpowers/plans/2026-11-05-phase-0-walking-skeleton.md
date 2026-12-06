@@ -4456,11 +4456,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which `onMessage` hears first,
     so the transcript page shows the brief each call was given.
   - Since PBI 437 a cell call given `AgentArgs.backgroundRun` gets a `PreToolUse` hook on `Bash`.
-    A tool call with `run_in_background: true` whose command is a test run,
-    one that names a test runner or a script such as `test` or `bdd`,
+    A tool call with `run_in_background: true` whose command is a test run
     is denied,
     and its command goes to `backgroundRun`,
     with a reason that tells the agent the cell runs it and hands it the run's result once it has ended.
+    `isTestRun` knows a test run by the program it runs,
+    not by a word anywhere in the command:
+    it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
+    skips leading variable assignments and words such as `nohup`, `env` or `time`,
+    and matches a segment whose program is a test runner (`jest`, `vitest`, `pytest`, `cucumber-js` and the like),
+    `npm test`, an `npm run`, `make` or `npx` target named for a suite such as `test` or `bdd`,
+    `node --test`, or `go`, `cargo` or `dotnet test`.
+    A command holding a loop, such as `until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`,
+    or one that only names a test file, such as `tail -f /tmp/test.log`,
+    stays with the agent.
+    A foreground tool call that sends a test run to the background itself,
+    with a lone `&` or with `nohup` or `setsid` (`shellBackgroundedTestRun`),
+    is denied with a reason that tells the agent to start it again with `run_in_background`,
+    so it reaches `backgroundRun` like the others.
     The engine's `ask` runs each such command through its `shell` within `command_timeout_minutes`.
     Once a run has ended,
     a call still going 5 minutes later (`RUN_GRACE_MS`, on the engine's `sleep`),
@@ -4472,6 +4485,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     whose prompt is `backgroundRunResult`'s:
     the run's exit status and its last 40 lines,
     the last one whether or not a line end follows it,
+    saying the status is the whole command's, which can be its last step's rather than the suite's;
+    a run that printed nothing is told its output went wherever the command sent it,
+    and to read that file for the output and any exit line the command wrote there;
     or `stoppedFinding`'s message when the cell stopped the run at its limit.
     The hook passes the agent's `cwd` to `backgroundRun`,
     and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),
