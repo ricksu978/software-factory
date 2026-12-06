@@ -13,7 +13,8 @@
 //
 // Each improvement handled is recorded in retro_filing, by its place in the Retro, so a Retro handled twice files and
 // comments once. Filing that a repo refuses, or a writer reply that can't be read, leaves that improvement unhandled:
-// the others go ahead, and the Retro's filing is tried again later with the Retro's backoff (retryDelayMs). Each issue
+// the others go ahead, and the Retro's filing is tried again later with the Retro's backoff (retryDelayMs). After
+// MAX_TRIES failed sweeps, as when a repo has issues turned off, the filing is given up and the log says so. Each issue
 // the factory files holds a marker naming its Retro and improvement, so an issue filed on the repo but not recorded, as
 // when the worker stops between the two, is found on the next try instead of filed again. A comment made but not
 // recorded that way is made again.
@@ -24,7 +25,7 @@ import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.ts";
 import { currentEffort } from "../store/effort.ts";
-import { retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
+import { MAX_TRIES, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
 
 /** The label every retro PBI carries, and that marks an issue as one when the factory looks for one covering a problem. */
 export const RETRO_LABEL = "retro";
@@ -243,7 +244,8 @@ function jsonObject(text: string): Record<string, unknown> | null {
 type Due = { id: string; item_id: string; body: Retro; filing_tries: number; title: string; repo: string | null; external_id: string };
 
 const DUE_SELECT = `select r.id, r.item_id, r.body, r.filing_tries, i.title, i.repo, i.external_id
-  from retro r join item i on i.id = r.item_id where r.recorded_at is not null and r.filed_at is null`;
+  from retro r join item i on i.id = r.item_id where r.recorded_at is not null and r.filed_at is null
+    and r.filing_given_up_at is null`;
 
 /** Files or comments for every recorded Retro whose filing isn't finished and is due at `now()`. */
 export async function fileDueRetros(d: RetroFilingDeps): Promise<void> {
@@ -254,7 +256,7 @@ export async function fileDueRetros(d: RetroFilingDeps): Promise<void> {
     const now = d.now();
     // Claimed by moving its due time past the filing, so no other sweep files it meanwhile.
     const claimed = await d.pool.query(
-      "update retro set filing_due_at = $3 where id = $1 and filed_at is null and coalesce(filing_due_at, recorded_at) <= $2",
+      "update retro set filing_due_at = $3 where id = $1 and filed_at is null and filing_given_up_at is null and coalesce(filing_due_at, recorded_at) <= $2",
       [r.id, now, new Date(now.getTime() + CLAIM_MS)],
     );
     if (claimed.rowCount === 0) continue;
@@ -308,6 +310,11 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
     return;
   }
   const tries = r.filing_tries + 1;
+  if (tries >= MAX_TRIES) {
+    await d.pool.query("update retro set filing_tries = $2, filing_given_up_at = $3, filing_due_at = null where id = $1", [r.id, tries, endedAt]);
+    console.log(`The retro PBIs of the Retro on item ${r.item_id} are given up after ${tries} tries: ${failures.join("; ")}.`);
+    return;
+  }
   const dueAt = new Date(endedAt.getTime() + retryDelayMs(tries));
   await d.pool.query("update retro set filing_tries = $2, filing_due_at = $3 where id = $1", [r.id, tries, dueAt]);
   console.log(`The retro PBIs of the Retro on item ${r.item_id} are tried again at ${dueAt.toISOString()}: ${failures.join("; ")}.`);

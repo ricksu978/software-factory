@@ -1617,6 +1617,12 @@ stateDiagram-v2
 
     while the Retro's other improvements go ahead.
 
+    After eight sweeps that failed,
+
+    as when the repo has issues turned off,
+
+    the Retro's filing is given up and the log says so.
+
     Each retro PBI holds a hidden marker naming its Retro and improvement,
 
     so one filed but not recorded is found on the next try instead of filed again.
@@ -2666,7 +2672,21 @@ stateDiagram-v2
 
       Increment record written,
 
-      release note line added.</td>
+      release note line added.
+
+      Once a PBI closes, as Done, Not Done or Partially Done,
+
+      a Retro runs on it without holding it back:
+
+      an agent reads the factory's records of the PBI,
+
+      records what went well and what can be improved,
+
+      and files a PBI for each mistake or inefficiency it finds,
+
+      with the factory's opt-in label and a <code>retro</code> label.
+
+      A problem an open <code>retro</code> PBI already covers gets a comment there instead of a new PBI.</td>
       
       <td>Retry.
 

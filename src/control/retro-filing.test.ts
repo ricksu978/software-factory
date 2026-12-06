@@ -5,7 +5,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { Policy } from "../policy/policy.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
-import { RETRY_BASE_MS } from "./retro.ts";
+import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
   coveringPrompt, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
@@ -255,6 +255,27 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(t.issues.length, 1, "not due yet");
     await fileDueRetros(deps(t, [], new Date(at.getTime() + RETRY_BASE_MS)));
     assert.equal(t.issues.length, 2);
+  });
+
+  test("a filing the repo always refuses is given up after MAX_TRIES sweeps, and the writer isn't called again", async () => {
+    const id = await recorded([imp]);
+    const t = fake();
+    t.refuse = Infinity;
+    let now = at;
+    const d = { ...deps(t), now: () => now };
+    for (let i = 0; i < MAX_TRIES + 5; i++) {
+      await fileDueRetros(d);
+      now = new Date(now.getTime() + 30 * 24 * 3600_000);
+    }
+    assert.equal(d.writes.length, MAX_TRIES);
+    const { rows } = await db.pool.query<{ filing_tries: number; filed_at: Date | null; filing_given_up_at: Date | null }>(
+      "select filing_tries, filed_at, filing_given_up_at from retro where item_id = $1", [id],
+    );
+    assert.equal(rows[0].filing_tries, MAX_TRIES);
+    assert.equal(rows[0].filed_at, null);
+    assert.ok(rows[0].filing_given_up_at);
+    await fileRetro(d, id);
+    assert.equal(d.writes.length, MAX_TRIES, "handling it again doesn't try it again");
   });
 
   test("an issue filed but not recorded is found by its marker, not filed again", async () => {
