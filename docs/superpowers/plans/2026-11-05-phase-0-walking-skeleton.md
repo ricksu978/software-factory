@@ -5279,6 +5279,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When every changed path passes `needsNoRestart` it builds from `main`'s commit and clears any restart commit.
   Otherwise it builds nothing,
   keeps the image there was and records `main`'s commit as the restart commit.
+  `needsNoRestart` passes cell-side files other than `sop/default.yml` and `src/cell/sop-move.ts`,
+  and files no process runs:
+  `docs/`, `features/`, `reports/`, tests, top-level Markdown,
+  anything under `.github/` and top-level dotfiles such as `.gitignore` (PBI 445).
+  A dotfile below the top level,
+  such as `src/scheduler/.eslintrc`,
+  still needs a restart,
+  and the log line that asks for one names only the paths that hold the rebuild back.
   A poll diffs `main`'s newest commit against the start commit.
   When every changed path passes `needsNoRestart` it rebuilds,
   logging `cell_image_rebuilt` with `{ from, to }`,

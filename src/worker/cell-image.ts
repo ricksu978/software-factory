@@ -59,17 +59,21 @@ export const CELL_SIDE = ["sop/", "policy/", "cell/", "src/cell/"];
  * src/cell/sop-move.ts. A change to one of them needs a restart.
  */
 export const SHARED_CELL_FILES = ["sop/default.yml", "src/cell/sop-move.ts"];
-/** Files neither the control plane nor the worker runs, nor a cell: docs, the factory's own scenarios and tests. */
-const INERT = ["docs/", "features/", "reports/"];
+/**
+ * Files neither the control plane nor the worker runs, nor a cell: docs, the factory's own scenarios and tests, and the
+ * CI workflows and other files under .github/, which only GitHub runs.
+ */
+const INERT = ["docs/", "features/", "reports/", ".github/"];
 
 /**
  * Whether a change to `path` leaves the control plane and the worker as they are. Cell-side files and files no process
- * runs do. Anything else, shared code such as src/core/ included, is code the control plane or the worker may run.
+ * runs do, top-level Markdown and top-level dotfiles such as .gitignore included. Anything else, shared code such as
+ * src/core/ and a dotfile below the top level included, is code the control plane or the worker may run.
  */
 export function needsNoRestart(path: string): boolean {
   if (SHARED_CELL_FILES.includes(path)) return false;
   if (CELL_SIDE.some((p) => path.startsWith(p)) || INERT.some((p) => path.startsWith(p))) return true;
-  if (!path.includes("/") && path.endsWith(".md")) return true;
+  if (!path.includes("/") && (path.endsWith(".md") || path.startsWith("."))) return true;
   return path.endsWith(".test.ts");
 }
 
