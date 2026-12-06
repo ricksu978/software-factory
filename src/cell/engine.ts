@@ -63,6 +63,11 @@ export type CellContext = {
    */
   failedCiHeads?: CiFailure[];
   /**
+   * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
+   * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
+   */
+  ciWait?: { stageId: string; sha: string; since: string };
+  /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
    */
