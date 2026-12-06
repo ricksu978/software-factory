@@ -48,23 +48,27 @@ export function standing(k: ClaimKey): string {
   return `priority ${k.priority}${from}${group}`;
 }
 
-/** Run detail's line on the claim key (PBI 320, PBI 378, PBI 491). Neither "Final-stage" nor "bug label" shows where it doesn't apply. */
+/**
+ * Run detail's line on the claim key (PBI 320, PBI 378, PBI 491, PBI 514). Neither "Final-stage" nor "bug label" shows
+ * where it doesn't apply. PBI 514: a bug item comes before every item without the label, whatever its group or priority,
+ * so the final-stage group puts an item ahead only of the items that match it on the label.
+ */
 export function claimLines(k: ClaimKey): string {
   const priority = k.priorityFrom
     ? `Priority ${k.priority}, from #${k.priorityFrom.externalId}, which depends on it. Its own priority on the board is ${k.own}.`
     : `Priority ${k.priority}.`;
+  const others = k.bug ? "the other bug items" : "the other items without the bug label";
   const group = !k.finalStage ? ""
-    : k.finalStageFrom ? ` Final-stage because #${k.finalStageFrom.externalId} depends on it, so it's claimed ahead of other work while that dependency stands.`
-    : " Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of other work.";
+    : k.finalStageFrom ? ` Final-stage because #${k.finalStageFrom.externalId} depends on it, so it's claimed ahead of ${others} while that dependency stands.`
+    : ` Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of ${others}.`;
   const bug = !k.bug ? ""
-    : k.finalStage ? ` Carries the bug label, so it's claimed before the items at priority ${k.priority} in the final-stage group that don't.`
-    : ` Carries the bug label, so it's claimed before the priority-${k.priority} items outside the final-stage group that don't.`;
+    : " Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.";
   return `${priority}${group}${bug}`;
 }
 
 /**
- * PBI 491: Floor's mark on a waiting item in "Production Line" that comes first within its claim priority because it
- * carries the "bug" label itself, at every priority and in the final-stage group or out of it. Null for any other item.
+ * PBI 491, PBI 514: Floor's mark on a waiting item in "Production Line" that comes before every item without the label
+ * because it carries the "bug" label itself, at every priority and in the final-stage group or out of it. Null otherwise.
  */
 export function bugFirstLine(k: ClaimKey): string | null {
   return k.bug ? "first as a bug item" : null;
