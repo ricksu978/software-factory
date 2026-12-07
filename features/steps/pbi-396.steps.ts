@@ -731,7 +731,10 @@ export const RENAMED: Record<string, string> = {};
 
 When("the owner runs PBI {int}'s scenario {string}", SUITE, async function (pbi: number, name: string) {
   const now = RENAMED[`${pbi}: ${name}`] ?? name;
-  await runSuite(this, featureFiles(pbi), ["--name", `^${escape(now)}$`], false);
+  // One scenario runs with --parallel 0, so with no worker threads. With the default four, PBI 283's outline had four
+  // nested runs at once, each loading the whole suite four times over, and in a cell's 4 GiB the kernel killed one. A
+  // nested run that loses a worker never ends, so the suite never finished in a cell.
+  await runSuite(this, featureFiles(pbi), ["--parallel", "0", "--name", `^${escape(now)}$`], false);
 });
 
 When("the owner runs every scenario of PBI {int} and PBI {int} not tagged @local", SUITE, async function (a: number, b: number) {

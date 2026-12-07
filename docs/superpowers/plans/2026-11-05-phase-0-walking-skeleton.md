@@ -1362,6 +1362,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.
+  PBI 396's step "the owner runs PBI <n>'s scenario <name>" runs that one scenario in cucumber-js with `--parallel 0`,
+  so with no worker threads.
+  With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
+  and in a cell's 4 GiB the kernel killed one of them.
+  A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
