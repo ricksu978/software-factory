@@ -39,16 +39,19 @@ Feature: An item whose address claim ends after green stays final-stage while it
       And item "N" is still in NeedsInput with its question answered
 
     @ac-1
-    Scenario: It is claimed ahead of a bug item with a higher priority
+    # PBI 514 puts every bug item before every item without the label, so "A" carries it too.
+    Scenario: Carrying the "bug" label, it is claimed ahead of a bug item with a higher priority
       Given item "G" is Queued, has priority 1, carries the "bug" label, and is first on the board
       And item "A" has an open PR, its address claim ended after green passed, and it waits in Queued with priority 5
+      And item "A" carries the "bug" label
       When the poller reads the board
       And the scheduler ticks once
       Then item "A" is "InProgress"
       And item "G" is "Queued"
 
     @ac-1
-    Scenario: Floor's Production Line lists it before every item outside the group
+    # PBI 514 puts every bug item, "G" here, before every item without the label.
+    Scenario: Floor's Production Line lists it before every item outside the group without the "bug" label
       Given item "G" is Queued, has priority 1, and carries the "bug" label
       And item "N" is in NeedsInput with its question answered and has priority 1
       And item "C" is Queued and has priority 2
@@ -56,7 +59,7 @@ Feature: An item whose address claim ends after green stays final-stage while it
       And the board orders the items "C", "N", "G", "A"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "A", "G", "N", "C" to claim, in that order
+      Then Floor's "Production Line" lists "G", "A", "N", "C" to claim, in that order
 
     @ac-1
     Scenario: Within the final-stage group it is ordered by priority with the other final-stage items
@@ -95,7 +98,7 @@ Feature: An item whose address claim ends after green stays final-stage while it
         | open-pr     |
 
     @ac-2
-    Scenario Outline: An item whose address claim ended after <stage> passed is listed before every item outside the group
+    Scenario Outline: An item whose address claim ended after <stage> passed is listed before every item outside the group without the "bug" label
       Given item "G" is Queued, has priority 1, and carries the "bug" label
       And item "N" is in NeedsInput with its question answered and has priority 1
       And item "C" is Queued and has priority 2
@@ -103,7 +106,7 @@ Feature: An item whose address claim ends after green stays final-stage while it
       And the board orders the items "C", "N", "G", "A"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "A", "G", "N", "C" to claim, in that order
+      Then Floor's "Production Line" lists "G", "A", "N", "C" to claim, in that order
 
       Examples:
         | stage       |

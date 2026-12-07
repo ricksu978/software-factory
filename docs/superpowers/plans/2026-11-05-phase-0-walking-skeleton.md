@@ -1362,6 +1362,16 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.
+  PBI 396's step "the owner runs PBI <n>'s scenario <name>" runs that one scenario in cucumber-js with `--parallel 0`,
+  so with no worker threads.
+  With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
+  and in a cell's 4 GiB the kernel killed one of them.
+  A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
+  Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
+  and waits for one when both are taken:
+  PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
+  The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
+  With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
@@ -1375,7 +1385,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so it ends once cucumber-js has reported rather than sit out the 10 seconds an idle pg pool client keeps a process alive.
   A cell then killed `npm run bdd` after 15 minutes, before PBI 399 let a repo set `command_timeout_minutes`,
   and PBI 376's @ac-4 scenarios each wait out the takeover's 30 seconds on every run,
-  so the first of them starts the script for all three faults at once and each scenario reads its own fault's run.
+  so the first of them starts the script for all three faults, one after another, and each scenario reads its own fault's run.
+  The first across all of cucumber-js's worker threads starts them, and each run leaves its result in a temp directory of the process's own, where a scenario on any worker reads it.
+  When each worker started its own three at once, beside the @ac-2 and @ac-3 runs, a cell ran out of its 4 GiB.
   The flake it found in PBI 157's takeover scenario was in the harness.
   When the first worker noticed its lost lock late,
   its board poll could take in a copy of the item PBI 17's steps had just queued.
@@ -2537,30 +2549,30 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
     Then it picks an item with an active `start_now` override,
-    then the final-stage group,
-    then the rest,
-    and within each group by claim priority,
+    then every item whose own `bug_label` is set,
+    then the rest (PBI 514).
+    Among the bug items,
+    and among the rest,
+    it picks the final-stage group first,
+    then by claim priority,
     1 first (PBI 320).
-    Within one claim priority,
-    at every priority and in the final-stage group or out of it,
-    it picks an item whose own `bug_label` is set first (PBI 378, PBI 491).
-    Then it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
-    Then it picks highest `priority`,
-    then lowest queue rank:
-    the `rank` in `value` of the item's latest active `move_up` or `move_down` override,
-    or else `backlog_rank` (PBI 265).
+    Within one bug label,
+    group and claim priority,
+    it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
+    Then it picks the lowest queue key:
+    the `at`, `rank` and `tie` in `value` of the item's latest active `move_up` or `move_down` override,
+    or else `issue_created_at` in seconds since 1970,
+    `backlog_rank` and the id (PBI 265, PBI 514).
+    The item `priority` column no longer counts.
     A move's `value` also names the item it passed,
-    as `passed`,
-    and which side of it the board had the moved item on when the move was made,
-    as `boardSide` (`ahead` or `behind`).
+    as `passed`.
     Once each poll has read the board,
-    `keepMovesInPlace` resets the key of a moved item that a board change left on the wrong side of the item it passed,
-    so it lands just beside that item again.
-    Where the board itself now has the two the other way round from `boardSide`,
-    it ends the move instead,
-    with every other active `move_up` and `move_down` on the item,
-    so no earlier move takes its place:
-    it sets each override's `cleared_at` and `cleared_cause = 'board_order'` (migration 016) and logs a `move_ended` event for each (PBI 311).
+    `keepMovesInPlace` resets the key of a moved item that a change left on the wrong side of the item it passed,
+    such as an older issue joining between them,
+    so it lands just beside that item again (PBI 311).
+    No board change ends a move (PBI 514).
+    A move that PBI 311's board check ended earlier keeps `cleared_cause = 'board_order'` (migration 016),
+    and Run detail still says so.
     It skips `held` items and items with an open dependency,
     which is any item whose `blocked_by` isn't empty.
     An answered item with a newer open question isn't claimable.
@@ -5577,27 +5589,36 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The override stays active until the item's end,
     so Floor and Run detail show the item's override badge.
   - `moveInQueue(c, itemId, "up" | "down", { reason, createdBy })` in `src/store/items.ts` logs a `move_up` or `move_down` override whose `value` is the item's new queue key:
-    `{ offset, tie }` when the item has a `backlog_rank`,
+    `{ at, offset, tie }` when the item has a `backlog_rank`,
     the rank kept as an offset from it so a board reorder that shifts the item and its neighbours alike carries the move with it,
-    or `{ rank, tie }` with an absolute rank when it has none.
+    or `{ at, rank, tie }` with an absolute rank when it has none.
+    `at` is an absolute issue creation time in seconds since 1970,
+    or null among items with none,
+    so neither a board reorder nor a newer issue changes the moved order (PBI 514).
+    A move stored before PBI 514 has no `at` and keeps the item's own.
     The queue is every Queued or answered item in the claim order,
     held and blocked ones included,
     so a held item keeps its new place once released.
     A move stays among the items with the same Start now,
+    bug label (PBI 514),
     final-stage group,
     claim priority,
-    bug-first standing (PBI 378),
-    Queued or answered,
-    and `priority`.
-    The claim order sorts by queue rank (nulls last),
+    and Queued or answered.
+    The claim order sorts by queue issue time,
+    then queue rank,
+    each nulls last,
     then tie:
-    an unmoved item's rank is its `backlog_rank` and its tie is its id read as a 128-bit number,
+    an unmoved item's issue time is its `issue_created_at`,
+    its rank is its `backlog_rank` and its tie is its id read as a 128-bit number,
     so no two keys are equal even when two backlog sources both rank from 1.
     A move's key lies strictly between the two items it lands between,
     worked out with exact decimals:
-    the midpoint rank where their ranks differ,
-    or the same rank and the midpoint tie where they're equal.
-    At an end it's one past the end neighbour.
+    the midpoint of the first part where their keys differ,
+    with no rank and the item's own tie after it,
+    or the same issue time and rank and the midpoint tie where only the ties differ.
+    At an end it's one second,
+    or one rank,
+    past the end neighbour.
     An item already at that end is logged and stays put.
     The board's order is never changed.
     An item not in the queue throws.

@@ -15,8 +15,8 @@
 // - Floor's "Production Line" shows up to ten rows (PBI 430), more than any scenario here names, so PBI 265's step
 //   reads every item to claim from Floor.
 // - An issue taken off the board is closed there, and the issues left on it close up, taking places 1, 2, 3 and so on.
-// - A move ends when its override is cleared: `cleared_at` records when. When a board change ends it, the item's page
-//   says so, in a sentence naming the control: `Move up ended by a change to the board's order`, or `Move down ...`.
+// - Since PBI 514 no board change ends a move: the scenarios that reorder the board give the items issue creation
+//   times with PBI 514's step, as every poll of a real board does.
 import { After, Before, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { withTx } from "../../src/store/db.ts";
@@ -24,8 +24,7 @@ import { transitionItem } from "../../src/store/items.ts";
 import type { ItemEvent, ItemState } from "../../src/core/states.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
-import { text } from "./pbi-175.steps.ts";
-import { ctx as p265, inState, itemOf, nextUpNames, openItem } from "./pbi-265.steps.ts";
+import { ctx as p265, inState, itemOf, nextUpNames } from "./pbi-265.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "octo/repo";
@@ -33,7 +32,6 @@ const pool = () => need().pool;
 const names = (list: string) => [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 const LIST = `((?:"[^"]+"(?:, | and )?)+)`;
 const re = (s: string) => new RegExp(`^${s}$`);
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 type Ctx = {
   /** New issues put on the board that no poll has read yet, by name, with their external ids. */
@@ -172,10 +170,3 @@ Then(re(`Floor's "Production Line" lists "([^"]+)" to claim (ahead of|behind) "(
   assert.ok(where === "ahead of" ? ia < ib : ia > ib, `Floor's Production Line doesn't list "${a}" ${where} "${b}" to claim: ${listed.join(", ")}`);
 });
 
-// ---- the item's page ----
-
-Then(re(`item "([^"]+)"'s page says its "(Move up|Move down)" was ended by a change to the board's order`), async function (name: string, control: string) {
-  const page = text(await openItem(this, name, p89(this).login!));
-  const says = new RegExp(`${escape(control)}\\b[^.]*\\bended by a change to the board's order`, "i");
-  assert.ok(says.test(page), `item "${name}"'s page doesn't say its "${control}" was ended by a change to the board's order: ${page.slice(0, 600)}`);
-});

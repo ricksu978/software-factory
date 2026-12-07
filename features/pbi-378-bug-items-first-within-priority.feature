@@ -6,7 +6,8 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
   With this item, the factory reads on every poll whether each item carries the "bug" label, as it reads the
   board's Priority, and keeps it with the item. In the final-stage group, within each priority, the bug items come
   before the rest. Outside that group, among the items at claim priority 1, the bug items come before the rest.
-  PBI 491 has since put the bug items first at priorities 2 to 5 outside the group too. After the bug items, the order is as today: answered
+  PBI 491 has since put the bug items first at priorities 2 to 5 outside the group too, and PBI 514 puts every bug
+  item before every item without the label, whatever its group or priority. After the bug items, the order is as today: answered
   items, then the factory queue's order. Only an item's own label counts: an item that takes a priority or the
   final-stage group from an item that depends on it doesn't take that item's label. Floor's "Production Line" shows the new
   order, and Floor and Run detail mark a bug item.
@@ -88,14 +89,15 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
         | 5 |
 
     @ac-2
-    Scenario: In the final-stage group, a higher priority still comes before a bug item
+    # PBI 514 puts a bug item before every item without the label, a higher priority's included.
+    Scenario: In the final-stage group, a bug item comes before a higher priority without the label
       Given item "A" has an open PR, is Queued to address requested changes, and has priority 1
       And item "C" has an open PR, is Queued to address requested changes, and has priority 2
       And item "B" has an open PR, is Queued to address requested changes, has priority 2, and carries the "bug" label
       And the board orders the items "A", "C", "B"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "A", "B", "C" to claim, in that order
+      Then Floor's "Production Line" lists "B", "A", "C" to claim, in that order
 
     @ac-2
     Scenario: Among the bug items of one priority in the final-stage group, the board order decides
@@ -162,14 +164,15 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
       And item "X" is "Queued"
 
     @ac-3
-    Scenario: A bug item outside the final-stage group still comes after the final-stage group
+    # PBI 514 puts a bug item before every item without the label, the final-stage group's included.
+    Scenario: A bug item outside the final-stage group comes before the final-stage items without the label
       Given item "F" has an open PR, is Queued to address requested changes, and has priority 5
       And item "Y" is Queued and has priority 1
       And item "X" is Queued, has priority 1, and carries the "bug" label
       And the board orders the items "Y", "X", "F"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "F", "X", "Y" to claim, in that order
+      Then Floor's "Production Line" lists "X", "F", "Y" to claim, in that order
 
     @ac-3
     Scenario: Move up doesn't take a priority-1 item past a bug item
@@ -183,13 +186,14 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
     # it in its board place there is gone. features/pbi-491-bug-items-first-at-every-priority.feature covers it now.
 
     @ac-3 @regression
-    Scenario: Outside the final-stage group, a priority-1 item still comes before a priority-2 bug item
+    # PBI 514 puts a bug item before every item without the label, a higher priority's included.
+    Scenario: Outside the final-stage group, a priority-2 bug item comes before a priority-1 item
       Given items "B" and "X" are Queued, in that board order, with priorities 2 and 1
       And item "B" carries the "bug" label
       When the poller reads the board
       And the scheduler ticks once
-      Then item "X" is "InProgress"
-      And item "B" is "Queued"
+      Then item "B" is "InProgress"
+      And item "X" is "Queued"
 
   Rule: Only an item's own "bug" label counts, never one from an item that depends on it
 
@@ -253,7 +257,7 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
       And the board orders the items "A", "B", "C", "D", "E"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "B", "A", "D", "C", "E" to claim, in that order
+      Then Floor's "Production Line" lists "B", "D", "E", "A", "C" to claim, in that order
       When the scheduler ticks once
       Then item "B" is "InProgress"
 

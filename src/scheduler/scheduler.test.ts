@@ -326,8 +326,8 @@ describe("scheduler", dbTest, () => {
   test("a bug item stops coming first once main is green again (PBI 255)", async () => {
     const charged = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
     await run();
-    const bug = await item(backlog.filed[0], "Queued", "priority = 0");
-    const urgent = await item("90", "Queued", "priority = 9");
+    const bug = await item(backlog.filed[0], "Queued", "issue_created_at = '2026-09-02'");
+    const urgent = await item("90", "Queued", "issue_created_at = '2026-09-01'");
     assert.ok(charged && bug && urgent);
     repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "f1"]);
     repoHost.checks.set(`${REPO}@f1`, "success");
