@@ -206,7 +206,25 @@ export type ItemData = {
    * it here, which needs an API that can edit the issue.
    */
   rewrite?: { id?: string; canAccept?: boolean; current: DiffWord[][]; proposed: DiffWord[][] } | null;
+  /** PBI 453: the item's Retro, pending until it has run. Without it, no Retro section shows. */
+  retro?: RetroData;
 };
+
+/** PBI 453: an improvement a Retro found, with the PBI it was filed as or commented on, or null until it's filed. */
+export type RetroImprovementData = {
+  text: string; kind: string; stage: string; record: string; about?: string;
+  pbi: { repo: string; number: number; action: "filed" | "commented"; url: string } | null;
+};
+
+/**
+ * PBI 453: an item's Retro (src/control/retro-filing.ts's RetroView): pending until it runs, given up after its calls
+ * kept failing, none for a closed item that gets no Retro, or recorded with both its sections. `filing` says whether a
+ * later try may still file an improvement with no PBI (`due`) or none will (`done`, `given up`).
+ */
+export type RetroData =
+  | { state: "pending" | "none" }
+  | { state: "given up"; tries: number }
+  | { state: "recorded"; filing: "due" | "done" | "given up"; wentWell: { text: string }[]; canBeImproved: RetroImprovementData[] };
 
 /** A word of a rule's Before or After, marked when it changes. */
 export type DiffWord = { text: string; changed: boolean };
