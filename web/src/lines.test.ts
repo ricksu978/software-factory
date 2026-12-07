@@ -31,7 +31,7 @@ test("standing names the priority, where it comes from and the final-stage group
 test("claim lines never say final-stage or bug label for an item that is neither", () => {
   assert.equal(claimLines(key), "Priority 3.");
   assert.equal(claimLines({ ...key, priority: 1, bug: true }),
-    "Priority 1. Carries the bug label, so it's claimed before the priority-1 items outside the final-stage group that don't.");
+    "Priority 1. Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.");
   assert.equal(claimLines({ ...key, priorityFrom: { id: "x", externalId: "44" }, priority: 2, own: 5 }),
     "Priority 2, from #44, which depends on it. Its own priority on the board is 5.");
 });
@@ -39,11 +39,20 @@ test("claim lines never say final-stage or bug label for an item that is neither
 test("PBI 491: a bug item's own label puts it first at every priority, in the group or not", () => {
   for (const priority of [1, 2, 3, 4, 5]) {
     assert.equal(claimLines({ ...key, priority, bug: true }),
-      `Priority ${priority}. Carries the bug label, so it's claimed before the priority-${priority} items outside the final-stage group that don't.`);
+      `Priority ${priority}. Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.`);
     assert.equal(bugFirstLine({ ...key, priority, bug: true }), "first as a bug item");
   }
   assert.equal(bugFirstLine({ ...key, priority: 2, finalStage: true, bug: true }), "first as a bug item");
   assert.equal(bugFirstLine(key), null);
+});
+
+test("PBI 514: a final-stage item is claimed ahead only of the items that match it on the bug label", () => {
+  assert.equal(claimLines({ ...key, priority: 2, finalStage: true }),
+    "Priority 2. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of every item that isn't final-stage or labelled to come first.");
+  assert.equal(claimLines({ ...key, priority: 2, finalStage: true, finalStageFrom: { id: "x", externalId: "44" } }),
+    "Priority 2. Final-stage because #44 depends on it, so it's claimed ahead of every item that isn't final-stage or labelled to come first while that dependency stands.");
+  assert.equal(claimLines({ ...key, priority: 5, finalStage: true, bug: true }),
+    "Priority 5. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of the other bug items. Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.");
 });
 
 test("a drain counts its cells, or gives its reason alone without a count", () => {

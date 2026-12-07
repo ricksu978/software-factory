@@ -53,11 +53,12 @@ describe("leases", dbTest, () => {
     assert.equal((await claim())?.itemId, queued);
   });
 
-  test("Queued items go by highest priority, then lowest backlog rank", async () => {
-    await item("Queued", "priority = 0, backlog_rank = 1");
-    await item("Queued", "priority = 1, backlog_rank = 10");
-    const first = await item("Queued", "priority = 1, backlog_rank = 2");
-    assert.equal((await claim())?.itemId, first);
+  test("PBI 514: Queued items go by the oldest issue, then, among items with no issue time, lowest backlog rank", async () => {
+    const undated = await item("Queued", "backlog_rank = 3");
+    const undatedFirst = await item("Queued", "backlog_rank = 1");
+    const second = await item("Queued", "issue_created_at = '2026-09-02', backlog_rank = 2");
+    const first = await item("Queued", "issue_created_at = '2026-09-01', backlog_rank = 10");
+    for (const id of [first, second, undatedFirst, undated]) assert.equal((await claim())?.itemId, id);
   });
 
   test("held items and items with an open dependency are skipped", async () => {
