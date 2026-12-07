@@ -8541,6 +8541,20 @@ from spec §6 rows 1 to 7:
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts` and `features/pbi-452-retro-files-or-comments.feature`.
 
+**The item page's Retro section (PBI 453).**
+`retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.
+- An item with no final stage, or whose latest Retro isn't recorded or given up, is `pending`,
+  except that an item in `Split` or `Abandoned` with no final stage gets no Retro (a split parent, or an item abandoned from `NotReady` or `Eligible`, for which `finalOfMove` returns null) and is `none`.
+  A given-up Retro is `given up` with its tries, and a closed item with no Retro row, such as one closed before Retros ran, is `none`.
+- A recorded Retro answers its two sections, and each improvement carries the `retro_filing` row for its place as `pbi`: the repo, the issue number, `filed` or `commented`, and its `issueUrl`.
+  An improvement not handled yet has a null `pbi`, and the primary key on `retro_filing` keeps each to one link.
+- A recorded Retro also answers `filing` from its `filed_at` and `filing_given_up_at`: `done` once `filed_at` is set, `given up` once `filing_given_up_at` is set, else `due`.
+  A null `pbi` under `done` or `given up` gets no later try: a code improvement of an item with no repo, a Retro migration 028 marked filed, or a filing given up after `MAX_TRIES`.
+- The SPA's `RetroSection` in `web/src/pages/RunDetail.tsx` draws it under a "Retro" heading.
+  It shows "The Retro is pending" until the Retro has run, then "What went well" and "What can be improved" as lists, each improvement with its kind, stage and record, then "Filed as" or "Commented on" and the link, or, with no link, "Not filed yet" while `filing` is `due` and "Not filed" once it is `done` or `given up`.
+  A Retro with no improvements says "Nothing to improve".
+- Tests: `src/control/retro-filing.test.ts`, `web/src/page.test.ts` and `features/pbi-453-item-page-retro-section.feature`.
+
 ---
 
 ### Task 18: First live item, locally

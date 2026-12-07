@@ -18,7 +18,7 @@ import type { AddressInfo } from "node:net";
 import { connect } from "node:net";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseGitHubWebhook } from "../../src/adapters/github/backlog.ts";
-import { scenarioPorts, type ScenarioPorts } from "../../src/bdd/ports.ts";
+import { freePort, scenarioPorts, type ScenarioPorts } from "../../src/bdd/ports.ts";
 import { main as apiMain } from "../../src/api/main.ts";
 import { main as bffMain } from "../../src/bff/main.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
@@ -184,14 +184,6 @@ async function answers(port: number): Promise<boolean> {
   return (await on("127.0.0.1")) || (await on("::1"));
 }
 
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
-  const port = (s.address() as AddressInfo).port;
-  await new Promise((r) => s.close(r));
-  return port;
-}
-
 function describeOutcome(o: Outcome | undefined): string {
   if (!o) return "no call was made";
   if ("error" in o) return `the call failed: ${o.error}`;
@@ -302,9 +294,22 @@ const dbUrl = () => (need() as unknown as { url: string }).url;
 async function startApi(c: Ctx): Promise<void> {
   if (c.api) return;
   const idp = await startIdp(c);
-  const port = await freePort();
-  c.apiUrl = `http://127.0.0.1:${port}`;
-  c.api = await apiMain({
+  // The API takes a free port below the ephemeral range. Another worker can take it before the API listens, so a
+  // port that's taken by then gives way to another.
+  for (let i = 1; ; i++) {
+    const port = await freePort();
+    c.apiUrl = `http://127.0.0.1:${port}`;
+    try {
+      c.api = await startApiOn(c, idp, port);
+      return;
+    } catch (e) {
+      if ((e as { code?: unknown })?.code !== "EADDRINUSE" || i >= 5) throw e;
+    }
+  }
+}
+
+function startApiOn(c: Ctx, idp: FakeIdp, port: number): ReturnType<typeof apiMain> {
+  return apiMain({
     PORT: String(port),
     FACTORY_DB_URI: dbUrl(),
     FACTORY_BLOB: BLOB,
