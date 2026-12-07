@@ -180,12 +180,10 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(read.sort(), [`${REPO}#${review.ext}`, `${REPO}#${eligible.ext}`].sort());
   });
 
-  test("an item a board read leaves out is withdrawn when its issue is closed, lost the opt-in label or doesn't exist (PBI 520)", async () => {
+  test("an item a board read leaves out is withdrawn when its issue is closed or lost the opt-in label (PBI 520)", async () => {
     const closed = await held("InProgress", { pr: true });
     const unlabelled = await held("Queued");
-    const deleted = await held("Eligible");
     const kept = await seed();
-    fake.adapter.readIssue = ((read) => async (ext: string, repo: string | null) => (ext === deleted.ext ? null : read(ext, repo)))(fake.adapter.readIssue!.bind(fake.adapter));
     await fake.adapter.close(closed.ext);
     await seed({ externalId: unlabelled.ext, labels: [] });
     await db.pool.query("update item set repo = $1", [REPO]);
@@ -194,7 +192,6 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await row(closed.ext)).state, "Abandoned");
     assert.equal(host.prs.find((p) => p.number === closed.pr)!.open, false);
     assert.equal((await row(unlabelled.ext)).state, "Abandoned");
-    assert.equal((await row(deleted.ext)).state, "Abandoned", "an issue GitHub says doesn't exist is withdrawn");
   });
 
   test("an item a board read leaves out whose issue can't be read stays put, and the poll logs the failed read (PBI 520)", async () => {

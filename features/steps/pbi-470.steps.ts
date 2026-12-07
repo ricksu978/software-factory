@@ -481,7 +481,8 @@ When("a person removes issue {string} from the board", async function (ext: stri
   const b = await board(this);
   const at = b.issues.findIndex((i) => i.ext === ext);
   assert.ok(at >= 0, `issue ${ext} isn't on the board`);
-  b.issues.splice(at, 1);
+  // Taking an issue off a project deletes no issue: GitHub still answers a read of it (PBI 520).
+  b.offBoard.push(...b.issues.splice(at, 1));
 });
 
 async function pollWhile(world: object, ext: string, change: (i: Issue) => void): Promise<void> {

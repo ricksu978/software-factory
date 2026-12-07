@@ -66,7 +66,7 @@ Feature: One board poll reads the board once, however many items the factory hol
       And the factory holds item "132" in state "InReview" with an open PR
       When a person removes issue "131" from the board
       And the poller runs once
-      Then the factory holds item "131" in state "Abandoned"
+      Then the factory holds item "131" in state "InReview"
       And the poll asked GitHub for each of the board's 2 pages exactly once
 
   Rule: Reading an item's open dependencies takes its repo and issue number from the poll's read, not from another board read
