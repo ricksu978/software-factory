@@ -281,6 +281,8 @@ Given("commit {string} broke {string} and filing its bug item has failed so far"
 });
 
 When("CI passes every check on commit {string}", function (sha: string) {
+  const main = p89(this).host!.branches.get(`${REPO}@${MAIN}`) ?? [];
+  assert.ok(main.includes(sha), `commit ${sha} isn't on ${REPO}@${MAIN}: ${JSON.stringify(main)}`);
   ci(this, sha, EVERY_CHECK.map((name) => ({ name, status: "success" })));
 });
 
@@ -399,16 +401,21 @@ Given("cell {string} has renewed its lease once while specify's agent works", lo
   const run = await cellRun(cell);
   const answer = await call(this, run, "POST", "lease", { generation: run.generation });
   p140(this).renewals.push({ cell, answer });
+  assert.equal(answer.status, 200, `the renewal wasn't answered: ${JSON.stringify(answer)}`);
 });
 
-When("cell {string} renews its lease twice more while specify's agent works", function (cell: string) {
+When("cell {string} renews its lease twice more while specify's agent works", long, async function (cell: string) {
+  assert.ok(ctx(this).cells.has(cell), `cell ${cell} runs no item`);
+  const { runId } = await cellRun(cell);
+  const r = await pool().query<{ next_stage: string }>("select next_stage from run where id = $1", [runId]);
+  assert.equal(r.rows[0].next_stage, "specify", `cell ${cell} is at ${r.rows[0].next_stage}, not specify`);
   ctx(this).renewalsWhileWorking.push({ cell, stage: "specify", n: 2 });
 });
 
 /**
  * Runs the cell's stage to the end with the real engine, through PBI 301's runAsCell. The engine's renewals a step
  * scripted for this stage come while its agent works, with the renewal timer mocked, and each answer is kept beside
- * PBI 140's renewals. Whether the stage passed is for the Thens to read.
+ * PBI 140's renewals. The steps that call it check the stage passed.
  */
 async function runsToTheEnd(world: object, cell: string): Promise<void> {
   const c = ctx(world);
@@ -451,6 +458,7 @@ async function runsToTheEnd(world: object, cell: string): Promise<void> {
 
 When("cell {string} runs specify to the end and specify passes", long, async function (cell: string) {
   await runsToTheEnd(this, cell);
+  ranStage(this, "specify");
 });
 
 Given("cell {string} ran specify to the end and specify passed", long, async function (cell: string) {
