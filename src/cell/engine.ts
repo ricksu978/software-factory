@@ -65,8 +65,10 @@ export type CellContext = {
   /**
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
+   * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
+   * this claim to resolve once CI passes on the fix (PBI 258).
    */
-  ciWait?: { stageId: string; sha: string; since: string };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number> };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -971,8 +973,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string };
+    ciPending?: { sha: string; since: string; fixed?: Record<string, number> };
   } | null = null;
+  // PBI 515: the threads address's addresser marked fixed, with each one's comment count then, when its claim ends
+  // while CI on the fix still runs. The stopped report hands them to the next claim, which resolves them once CI passes.
+  let pendingFixed: Record<string, number> | null = null;
   let dodVerdicts = ctx.dodVerdicts;
   // The last Green gate run that passed in this claim (PBI 389). A later claim has none, so its checks run as before.
   let gateRun: GateRun | null = null;
@@ -2085,20 +2090,30 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 515: an earlier claim's address pushed a commit and ended while CI on it still ran. This claim's first attempt
     // reads CI on that commit, from when address began waiting on it, without the addresser running again. That claim
     // posted the addresser's replies. A failure goes back to Green, as one on a commit the agent didn't change does,
-    // since this cell can't tell whether that claim's agent changed it.
+    // since this cell can't tell whether that claim's agent changed it. A pass resolves the threads that claim's
+    // addresser marked fixed, as it would have had CI passed within it, each against its comment count then, so one a
+    // reviewer replied in since stays open.
     let waited = takeWait("address");
+    let fixedCounts: Record<string, number> | undefined;
     const findings = await attempts("address", retriesOf("address") + 1, async (attempt, last) => {
       const w = waited;
       waited = null;
       if (w) {
+        // CI still running ends this claim too, and the next one resolves the same threads.
+        pendingFixed = w.fixed ?? null;
         const ci = await readCi(w.sha, w.since);
+        pendingFixed = null;
         if (ci.status === "none") throw new Blocked("no CI ran on the PR");
         if (ci.status === "failure") {
           ciBack = backToGreen(await ciFailed(w.sha));
           return [];
         }
+        // A thread a person resolved since is gone from this claim's comments, and needs nothing.
+        fixed = new Set(Object.keys(w.fixed ?? {}).filter((id) => byThread.has(id)));
+        fixedCounts = w.fixed;
         return freshDod("address", attempt);
       }
+      fixedCounts = undefined;
       // Each attempt gets its own reply directory, as pr-review's does, so a line an earlier run left can't resolve
       // this run's thread, and the empty-address path, where no agent runs, reads nothing (PBI 258).
       const replyDir = await mkdtemp(join(tmpdir(), "factory-replies-"));
@@ -2137,9 +2152,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         }
         // PBI 515: a claim that ends while CI on the commit still runs posts the replies first: the next claim's
         // address doesn't run the addresser again, so it has none to post. No thread is resolved as fixed, since CI
-        // hasn't passed on the fix.
+        // hasn't passed on the fix: the stopped report hands the fixed threads to the next claim, each with its comment
+        // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
         const ci = await readCi(head).catch(async (e: unknown) => {
-          if (e instanceof CiRunning) await answerThreads(replies, new Set());
+          if (e instanceof CiRunning) {
+            await answerThreads(replies, new Set());
+            const replied = new Set(replies.map((r) => r.threadId));
+            const count = (id: string) => ctx.threadCommentCounts?.[id] ?? comments.filter((c) => c.threadId === id).length;
+            pendingFixed = Object.fromEntries([...fixed].filter((id) => byThread.get(id)!.path !== null)
+              .map((id) => [id, count(id) + (replied.has(id) ? 1 : 0)]));
+          }
           throw e;
         });
         if (ci.status === "none") throw new Blocked("no CI ran on the PR");
@@ -2157,7 +2179,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
     });
     if (findings.length) throw new Blocked(`Address failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
-    await answerThreads(replies, ciBack ? new Set() : fixed);
+    await answerThreads(replies, ciBack ? new Set() : fixed, fixedCounts);
     // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
     if (ciBack) { await end("failed"); return ciBack; }
     await end("passed");
@@ -2171,7 +2193,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // Posts address's replies and resolves each person's thread it answered, by a reply or by a fix in `fixed`.
-  const answerThreads = async (replies: { threadId: string; body: string }[], fixed: Set<string>) => {
+  // `counts` are the threads' comment counts an earlier claim's address saw them at, when this claim resolves the
+  // threads that claim fixed (PBI 515). They stand in for this claim's counts, plus any reply, for those threads.
+  const answerThreads = async (replies: { threadId: string; body: string }[], fixed: Set<string>, counts?: Record<string, number>) => {
     const comments = ctx.trustedComments;
     const byThread = new Map(comments.map((c) => [c.threadId, c]));
     // A reply is a comment, so the generation is checked first. A summary has no thread, so it gets one PR comment
@@ -2199,10 +2223,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const replied = new Set(replies.map((r) => r.threadId));
       for (const id of toResolve) {
         if (!now) break;
-        const atClaim = ctx.threadCommentCounts?.[id] ?? count(comments, id);
+        const earlier = counts?.[id];
+        const atClaim = earlier ?? ctx.threadCommentCounts?.[id] ?? count(comments, id);
         const seen = count(now, id);
         // A thread missing from the fresh read is already resolved, by a person, so it needs nothing.
-        if (seen === 0 || seen > atClaim + (replied.has(id) ? 1 : 0)) continue;
+        if (seen === 0 || seen > atClaim + (earlier === undefined && replied.has(id) ? 1 : 0)) continue;
         await d.repoHost.resolveThread(ctx.repo, id);
       }
     }
@@ -2402,7 +2427,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         return "stopped";
       }
       current.message = e.message;
-      current.ciPending = { sha: e.sha, since: e.since.toISOString() };
+      current.ciPending = { sha: e.sha, since: e.since.toISOString(), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}) };
       await end("stopped");
       return "stopped";
     }

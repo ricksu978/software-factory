@@ -528,6 +528,10 @@ A task that touches one of them follows this section and does not restate it.
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
+   Address's `ciPending` also names `fixed: { threadId: commentCount }`,
+   each thread its addresser marked fixed and the thread's comment count then,
+   and the next claim resolves those once CI passes,
+   leaving open one with more comments than that.
    The 60 minutes count from `since`,
    so CI still pending then is `blocked` as above.
    A re-run's CI is still waited on inside the claim.
@@ -4954,7 +4958,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and sets `run.next_stage` to the stage,
     pr-review included.
     `GET /context` offers no `resume` for such an attempt either,
-    but `ciWait: { stageId, sha, since }`.
+    but `ciWait: { stageId, sha, since }`,
+    with address's `fixed` too when its report named one.
     The scheduler's claim skips a Queued item whose last transition is `ci_pending`,
     while `checksOnSha` on that commit answers `pending` and 60 minutes haven't passed since `since`,
     and Floor's "Production Line" reads such an item as "Waiting on CI".

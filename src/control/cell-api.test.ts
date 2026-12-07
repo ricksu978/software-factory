@@ -566,12 +566,27 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.resume, null);
   });
 
+  test("address's ciPending names the threads its addresser fixed, and the next claim's wait hands them back (PBI 515)", async () => {
+    const cell = await claimed("address");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
+    const since = "2026-12-06T09:00:00.000Z";
+    const fixed = { PRRT_kwDOabc: 2 };
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, fixed }, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "address", sha: "f1x0001", since, fixed });
+  });
+
   test("a ciPending that names no commit or no time is turned down", async () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1" } })).status, 400);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "not a sha", since: "2026-12-06T09:00:00Z" } })).status, 400);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", fixed: ["t2"] } })).status, 400);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", fixed: { "t 2": 1 } } })).status, 400);
     assert.equal((await item(cell.itemId)).state, "InProgress");
   });
 

@@ -53,9 +53,10 @@ export type StageReport = {
   /**
    * PBI 515: set on a stopped attempt that ends its claim because CI on the commit it pushed is still running: that
    * commit, and when the stage began waiting on it. The report ends the claim without charging the attempt, and the
-   * item goes back to Queued at the same stage, whose next claim goes on from that CI read.
+   * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,
+   * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
    */
-  ciPending?: { sha: string; since: string };
+  ciPending?: { sha: string; since: string; fixed?: Record<string, number> };
 };
 /** PBI 292: a CI failure on a commit a stage pushed, as Green gets it back to fix. */
 export type { CiFailure };

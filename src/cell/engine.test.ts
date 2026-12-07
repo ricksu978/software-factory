@@ -783,6 +783,53 @@ describe("runCell", () => {
     assert.deepEqual(h.agentCalls.filter((a) => a.stage === "address" && a.agent === "factory-pr-addresser"), []);
   });
 
+  test("address's claim ending on running CI hands the next claim the threads it fixed, which resolves them once CI passes (PBI 515, PBI 258)", async () => {
+    const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
+    const comments = [thread("t1", "rename foo"), thread("t2", "split bar"), thread("t3", "name baz")];
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 } },
+      script: (a, stage) => {
+        const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+        if (stage !== "address" || !file) return;
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true}\n');
+      } });
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    assert.equal(await h.run(), "stopped");
+    const report = stopReport(h, "address");
+    assert.deepEqual(report.ciPending.fixed, { t2: 1 }, "the fixed thread, with its comment count at the claim");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t1"], "only the reply's thread, before CI passed");
+
+    // The next claim: t1 is resolved, so it's gone from the comments.
+    const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments.filter((c) => c.threadId !== "t1"),
+      threadCommentCounts: { t2: 1, t3: 1 }, ciWait: { stageId: "address", ...report.ciPending } } });
+    assert.equal(await next.run(), "done");
+    assert.deepEqual(next.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
+    assert.deepEqual(next.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t2"], "the fixed thread, once CI passed, not t3");
+  });
+
+  test("address's next claim leaves a fixed thread open when CI fails, or when a reviewer replied in it since (PBI 515)", async () => {
+    const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
+    const since = new Date().toISOString();
+    const failed = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t2", "split bar")], threadCommentCounts: { t2: 1 },
+      ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 } } } });
+    failed.deps.api.checks = async () => ({ status: "failure", failedChecks: [{ name: "ci", url: "https://ci/1", log: "boom" }] });
+    await failed.run();
+    assert.ok(!failed.routes().includes("/repo/resolveThread"));
+    // The reviewer's reply came between the claims, so this claim's count already holds it; the earlier count doesn't.
+    const replied = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t2", "split bar"), thread("t2", "Not fixed")],
+      threadCommentCounts: { t2: 2 }, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 } } } });
+    assert.equal(await replied.run(), "done");
+    assert.ok(!replied.routes().includes("/repo/resolveThread"));
+  });
+
+  test("address's next claim that finds CI still running carries the fixed threads on (PBI 515)", async () => {
+    const since = new Date().toISOString();
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 } } } });
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since, fixed: { t2: 1 } });
+  });
+
   test("a next claim whose CI still runs 60 minutes after the stage began waiting asks the pending-CI question (PBI 515)", async () => {
     const since = new Date(Date.now() - 60 * 60_000).toISOString();
     const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });

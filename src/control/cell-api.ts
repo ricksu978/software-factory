@@ -67,15 +67,23 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 
 /**
  * Reads a stopped `/stage` report's `ciPending` (PBI 515): the commit whose CI was still running when the stage ended
- * its claim, and when the stage began waiting on it, an ISO time, given back as one.
+ * its claim, and when the stage began waiting on it, an ISO time, given back as one. Address's also names `fixed`, each
+ * thread its addresser marked fixed, by id, with the thread's comment count when it did, so the next claim resolves
+ * them once CI passes on the fix (PBI 258). At most 100 are kept.
  */
-export function ciPendingOf(v: unknown): { sha: string; since: string } {
-  const r = v as { sha?: unknown; since?: unknown } | null;
+export function ciPendingOf(v: unknown): { sha: string; since: string; fixed?: Record<string, number> } {
+  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
   }
-  return { sha: r.sha, since: since.toISOString() };
+  if (r.fixed === undefined) return { sha: r.sha, since: since.toISOString() };
+  const f = r.fixed as Record<string, unknown> | null;
+  const entries = f && typeof f === "object" && !Array.isArray(f) ? Object.entries(f) : null;
+  if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
+    throw new BadRequest("ciPending.fixed must map each thread id to its comment count");
+  }
+  return { sha: r.sha, since: since.toISOString(), fixed: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
 }
 
 /**
@@ -367,9 +375,9 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the 60-minute cap runs from then.
-    const last = await c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string } | null }>(
+    const last = await c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -383,7 +391,9 @@ const routes: Record<string, Route> = {
       [run.run_id, run.next_stage, run.item_id],
     );
     const l = last.rows[0];
-    const ciWait = l?.status === "stopped" && l.ci_wait ? { stageId: run.next_stage, ...l.ci_wait } : null;
+    // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes.
+    const ciWait = l?.status === "stopped" && l.ci_wait
+      ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}) } : null;
     const stopped = l?.status === "stopped" && !l.superseded && !ciWait && l.message !== UNLOCK_STOPPED
       && (l.message !== LEASE_RAN_OUT || l.restarted);
     const resume = stopped ? { stageId: run.next_stage, attempt: l.attempt } : null;
