@@ -2031,6 +2031,24 @@ describe("runCell", () => {
     assert.ok(!h.agentCalls.some((a) => a.mode === "cell"));
   });
 
+  // The claim merges the base first. With main moved since Specify, the head is a merge commit only this clone holds,
+  // and the sign-off's snapshot reads the scenarios at that commit from the repo host, so it must be pushed first.
+  test("a cell resumed at sign-off after main moved pushes the commit it asks sign-off at", async () => {
+    const h = harness({ nextStage: "sign-off" });
+    const other = join(h.root, "other");
+    git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "fix.txt"), "fix\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "main moves");
+    git(other, "push", "-q", "origin", "main");
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "scenarios_written");
+    assert.equal(git(h.origin, "rev-parse", `refs/heads/${BRANCH}`), t.scenariosSha);
+  });
+
   // PBI 301: a restart being prepared lets the cell finish its stage. At the stage boundary it starts no further stage
   // and ends its claim, with no attempt stopped and no work-in-progress commit.
   for (const [stage, next] of [["red", "green"], ["green", "self-review"], ["self-review", "open-pr"]] as const) {

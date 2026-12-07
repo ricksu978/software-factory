@@ -2185,8 +2185,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await atBoundary();
     }
     // PBI 562: Specify passed in an earlier claim, which ended before it asked for sign-off, as one does while main is
-    // red. Its scenarios are on the branch, so this claim asks for the sign-off from them and runs no agent.
+    // red. Its scenarios are on the branch, so this claim asks for the sign-off from them and runs no agent. The base
+    // merge above may have made a commit only this clone holds, and the sign-off reads the scenarios at the head from
+    // the repo host, so the head is pushed first.
     if (start === "sign-off") {
+      await push();
       const files = await features(dir);
       await askSignOff([...files.entries()].filter(([, text]) => featureTags(text).includes(tag)).map(([p]) => p).sort());
       return "waiting";
