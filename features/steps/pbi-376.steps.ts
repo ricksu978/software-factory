@@ -449,8 +449,8 @@ After({ tags: "@pbi-157 or @pbi-435" }, async function () {
 // worker's pool clients answer that question for the lock session as Postgres would were the session still alive:
 // it holds the lock. Without that, the worker hears of its lost lock from the pool and stops, and the fault is gone.
 // The lock session is known by its pid from its first lock query, not from its error or end: those reach the client
-// late (PBI 435), and a pool check in between would hear the truth. A lock client's query that fails on the ended
-// session, as the timed check's `select 1` does when Postgres ends the session under it, is swallowed the same way.
+// late (PBI 435), and a pool check in between would hear the truth. Any lock-client query that fails is swallowed the
+// same way and marks the client dead, as when the timed check's `select 1` is under way when Postgres ends the session.
 type Patched = { query: pg.Client["query"]; emit: pg.Client["emit"] };
 let patched: Patched | undefined;
 
