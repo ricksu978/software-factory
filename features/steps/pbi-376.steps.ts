@@ -37,6 +37,7 @@ import pg from "pg";
 import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
+import { inNestedSlot } from "../support/nested-runs.ts";
 import { moved, onFakeClocks } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
@@ -149,13 +150,18 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
     env.PBI376_PRACTICE_DIR = opts.practiceDir;
   }
   if (opts.fault) env[FAULT_ENV] = opts.fault;
-  const child = spawn("npm", ["run", "--silent", "bdd:repeat", "--", ...args], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
-  const out: string[] = [];
-  for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
-  const promise = new Promise<Result>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (code, signal) => resolve({ code, signal, out: out.join("") }));
-  });
+  const start = () => {
+    const child = spawn("npm", ["run", "--silent", "bdd:repeat", "--", ...args], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+    const out: string[] = [];
+    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
+    return new Promise<Result>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code, signal) => resolve({ code, signal, out: out.join("") }));
+    });
+  };
+  // A run of the repo's own scenarios loads the whole suite, so it takes one of the suite's few nested-run slots
+  // (features/support/nested-runs.ts). A practice project's run is small and doesn't.
+  const promise = opts.practiceDir ? start() : inNestedSlot(start);
   promise.catch(() => {});
   return promise;
 }

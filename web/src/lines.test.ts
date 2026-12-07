@@ -48,9 +48,9 @@ test("PBI 491: a bug item's own label puts it first at every priority, in the gr
 
 test("PBI 514: a final-stage item is claimed ahead only of the items that match it on the bug label", () => {
   assert.equal(claimLines({ ...key, priority: 2, finalStage: true }),
-    "Priority 2. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of the other items without the bug label.");
+    "Priority 2. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of every item that isn't final-stage or labelled to come first.");
   assert.equal(claimLines({ ...key, priority: 2, finalStage: true, finalStageFrom: { id: "x", externalId: "44" } }),
-    "Priority 2. Final-stage because #44 depends on it, so it's claimed ahead of the other items without the bug label while that dependency stands.");
+    "Priority 2. Final-stage because #44 depends on it, so it's claimed ahead of every item that isn't final-stage or labelled to come first while that dependency stands.");
   assert.equal(claimLines({ ...key, priority: 5, finalStage: true, bug: true }),
     "Priority 5. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of the other bug items. Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.");
 });

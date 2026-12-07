@@ -33,6 +33,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cucumberArgs, DEFAULT_WORKERS } from "../../src/bdd/run.ts";
+import { inNestedSlot } from "../support/nested-runs.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { realTimers, trackTimers } from "../support/real-timers.ts";
@@ -668,10 +669,13 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   const args = cucumberArgs(DEFAULT_WORKERS, [...files, ...extra]).map((a) => (a === "message:reports/bdd.ndjson" ? `message:${report}` : a));
   const bin = join(process.cwd(), "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
   const env = { ...process.env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
-  const child = spawn(process.execPath, [bin, ...args], { cwd: process.cwd(), env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
-  for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => void (out += b.toString()));
-  const code = await new Promise<number | null>((resolve) => child.on("close", (c) => resolve(c)));
+  // Each nested run loads the whole suite, so it takes one of the suite's few nested-run slots (features/support/nested-runs.ts).
+  const code = await inNestedSlot(() => {
+    const child = spawn(process.execPath, [bin, ...args], { cwd: process.cwd(), env, stdio: ["ignore", "pipe", "pipe"] });
+    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => void (out += b.toString()));
+    return new Promise<number | null>((resolve) => child.on("close", (c) => resolve(c)));
+  });
   const suite: Suite = { code, out, cases: [], pickles: 0 };
   if (existsSync(report)) {
     const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[] }>();

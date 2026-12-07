@@ -57,7 +57,8 @@ export function claimLines(k: ClaimKey): string {
   const priority = k.priorityFrom
     ? `Priority ${k.priority}, from #${k.priorityFrom.externalId}, which depends on it. Its own priority on the board is ${k.own}.`
     : `Priority ${k.priority}.`;
-  const others = k.bug ? "the other bug items" : "the other items without the bug label";
+  // A Run detail line on an item without the label never says "bug" (PBI 378).
+  const others = k.bug ? "the other bug items" : "every item that isn't final-stage or labelled to come first";
   const group = !k.finalStage ? ""
     : k.finalStageFrom ? ` Final-stage because #${k.finalStageFrom.externalId} depends on it, so it's claimed ahead of ${others} while that dependency stands.`
     : ` Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of ${others}.`;

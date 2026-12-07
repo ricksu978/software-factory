@@ -1367,6 +1367,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
   and in a cell's 4 GiB the kernel killed one of them.
   A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
+  Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
+  and waits for one when both are taken:
+  PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
+  The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
+  With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
