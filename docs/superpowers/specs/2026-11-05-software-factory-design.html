@@ -3136,6 +3136,12 @@ Feature: Export invoices to CSV
 
     and waits for the work each one starts before it fires the next.
 
+    A standby that takes the lock runs its first tick inside the retry's own timer,
+
+    so moving its fake clock past the retry waits for that tick too,
+
+    however slow the database (PBI 560).
+
     A closed lock connection still reaches the worker as an event,
 
     so a worker whose fake clock never moves still exits when it loses the lock.

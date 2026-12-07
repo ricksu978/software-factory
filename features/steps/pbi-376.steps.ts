@@ -448,8 +448,13 @@ After({ tags: "@pbi-157 or @pbi-435" }, async function () {
 // The worker also asks Postgres through its pool whether its lock session still holds the lock (PBI 435), so the first
 // worker's pool clients answer that question for a dead lock session as Postgres would were the session still alive:
 // it holds the lock. Without that, the worker hears of its lost lock from the pool and stops, and the fault is gone.
+// The lock client counts as dead from the moment the step ends its session, not only once it hears of that end (issue
+// #546, PBI 560). Postgres frees the lock at once, and the client can hear of it late, so a lock check falling due in
+// between would find the session gone, through its own query or through the pool, and the fault would be gone.
 type Patched = { query: pg.Client["query"]; emit: pg.Client["emit"] };
 let patched: Patched | undefined;
+/** Marks the first worker's lock clients dead, under "first-keeps-working", before the step ends their session. */
+let killLockClients: (() => void) | undefined;
 
 Before({ tags: "@pbi-157" }, function () {
   if (fault(this) !== "first-keeps-working") return;
@@ -457,10 +462,16 @@ Before({ tags: "@pbi-157" }, function () {
   const proto = pg.Client.prototype as unknown as Patched;
   patched = { query: proto.query, emit: proto.emit };
   const original = patched;
-  const lockClients = new WeakSet<object>();
+  const lockClients = new Set<object>();
   const dead = new WeakSet<object>();
   const deadPids = new Set<number>();
   const firstApp = () => p157(world).workers.find((w) => w.name === "first")?.app;
+  const kill = (client: object) => {
+    dead.add(client);
+    const pid = (client as { processID?: number | null }).processID;
+    if (pid) deadPids.add(pid);
+  };
+  killLockClients = () => lockClients.forEach(kill);
   proto.query = function (this: pg.Client, ...args: unknown[]) {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
@@ -478,16 +489,19 @@ Before({ tags: "@pbi-157" }, function () {
   } as pg.Client["query"];
   proto.emit = function (this: pg.Client, event: string | symbol, ...args: unknown[]) {
     if (lockClients.has(this) && (event === "error" || event === "end")) {
-      dead.add(this);
-      const pid = (this as unknown as { processID?: number | null }).processID;
-      if (pid) deadPids.add(pid);
+      kill(this);
       return true;
     }
     return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
   } as pg.Client["emit"];
 });
 
+BeforeStep({ tags: "@pbi-157" }, function ({ pickleStep }) {
+  if (pickleStep.text === LOSS_STEP) killLockClients?.();
+});
+
 After({ tags: "@pbi-157" }, function () {
+  killLockClients = undefined;
   if (!patched) return;
   const proto = pg.Client.prototype as unknown as Patched;
   proto.query = patched.query;

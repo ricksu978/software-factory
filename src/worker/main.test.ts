@@ -128,6 +128,28 @@ describe("the worker lock", dbTest, () => {
     assert.equal((await lockPids("fake-two")).length, 1);
   });
 
+  // PBI 560: the first tick after a takeover runs inside the retry's timer, so the clock's move waits for it, however
+  // slow the database.
+  test("a standby on a fake clock has run its first tick by the time the move that takes the lock returns", async () => {
+    const one = deps("first-tick-one");
+    const two = deps("first-tick-two");
+    const first = await start(one.d);
+    await until("the first worker ticks", () => ticks(first) > 0);
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const pool = two.d.pool;
+    const orig = pool.query.bind(pool) as (...a: unknown[]) => Promise<unknown>;
+    (pool as unknown as { query: unknown }).query = async (...a: unknown[]) => {
+      await sleep(30);
+      return orig(...a);
+    };
+    const { lockRetryMs: _, ...rest } = two.d;
+    const second = await start({ ...rest, clock, tickMs: 600_000 });
+    await first.stop();
+    await clock.advance(LOCK_RETRY_MS);
+    assert.ok(two.lines.some((l) => /took the worker lock/.test(l)), two.lines.join("\n"));
+    assert.equal(ticks(second), 1);
+  });
+
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
     await db.pool.query("delete from worker_heartbeat");
     const one = deps("fake-ticks");

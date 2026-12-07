@@ -5236,6 +5236,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and awaits what each timer's callback returns before it fires the next.
   Each of the worker's timers returns the work it starts,
   so a tick that awaits the database finishes before the next one fires.
+  A takeover awaits its first tick inside the standby's retry timer,
+  so the clock's move past the retry waits for it on a slow database too (PBI 560).
+  PBI 376's "first-keeps-working" fault counts the first worker's lock client dead from the step that ends its session,
+  not only once the client hears of that end,
+  so a lock check falling due in between can't find the session gone (issue #546).
   Two moves started together run one after the other.
   `src/clock.test.ts` covers the fake clock,
   and `src/worker/main.test.ts` a standby,
