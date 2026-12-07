@@ -214,23 +214,30 @@ async function splitInto(world: object, parent: string, children: string[]): Pro
   }
 }
 
-// PBI 452 runs on the same close path and Retro sweep, so its scenarios get this set-up too.
-Before({ tags: "@pbi-451 or @pbi-452", ...long }, async function () {
+/**
+ * Gives the scenario a backlog source of its own, whose field map names a board status for each final stage. PBI 453's
+ * set-up, which clears the database for its control plane, calls it again.
+ */
+export async function newSource(world: object): Promise<void> {
+  ctx(world).sourceId = (await need().pool.query<{ id: string }>(
+    `insert into backlog_source (adapter, url, field_map) values ('fake', 'test:pbi-451:' || gen_random_uuid(), $1) returning id`,
+    [{ statusFor: { Done: "Done", "Not Done": "Not Done", "Partially Done": "Partially Done" } }],
+  )).rows[0].id;
+}
+
+// PBI 452 and PBI 453 run on the same close path and Retro sweep, so their scenarios get this set-up too.
+Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453", ...long }, async function () {
   const db = await testDb();
   assert.ok(db, "src/store/test-db.ts doesn't exist");
   // A worker's scenarios share its database one at a time, and the sweep runs every Retro due in it. Retros an earlier
   // scenario left waiting, this feature's or any item another feature moved to Done, are cleared, so no scenario's
   // agent is called for an item it doesn't hold.
   await db.pool.query("delete from retro where recorded_at is null");
-  const c = ctx(this);
-  c.sourceId = (await db.pool.query<{ id: string }>(
-    `insert into backlog_source (adapter, url, field_map) values ('fake', 'test:pbi-451:' || gen_random_uuid(), $1) returning id`,
-    [{ statusFor: { Done: "Done", "Not Done": "Not Done", "Partially Done": "Partially Done" } }],
-  )).rows[0].id;
+  await newSource(this);
   onTimeSet.push(told);
 });
 
-After({ tags: "@pbi-451 or @pbi-452", ...long }, async function () {
+After({ tags: "@pbi-451 or @pbi-452 or @pbi-453", ...long }, async function () {
   const c = ctx(this);
   c.release();
   await Promise.all(c.sweeps);

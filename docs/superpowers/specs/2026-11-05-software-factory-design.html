@@ -1635,6 +1635,40 @@ stateDiagram-v2
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Retro on the item page.</b>
+
+    An item's Run detail has a Retro section (PBI 453).
+
+    Until the item's Retro has run, the section says the Retro is pending,
+
+    while the item is still open, while its Retro waits to be called, and while a failed call waits to be tried again.
+
+    Once the Retro is recorded, the section lists what went well,
+
+    and what can be improved, each with its kind, its stage and its record,
+
+    or says there is nothing to improve.
+
+    Beside each improvement is a link to the PBI the Retro filed for it, marked as filed,
+
+    or to the open retro PBI it commented on, marked as commented on.
+
+    An improvement whose filing hasn't been done yet says so and has no link until a later try files it.
+
+    An improvement with no link that no later try will file says it wasn't filed:
+
+    its Retro's filing is done without it, as for a code improvement of an item with no repo or a Retro recorded before filing began,
+
+    or was given up after its tries ran out.
+
+    Each PBI is linked once, however often the Retro is handled.
+
+    A Retro given up after its calls kept failing says so,
+
+    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Assignment.</b>
 
     While an item is in the factory,
@@ -5848,6 +5882,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       <tr><td>Run detail</td>
 
       <td>One item's full trail.
+
+      Its Retro section shows the item's Retro, or that it is pending, with a link to each PBI the Retro filed or commented on (PBI 453).
 
       A Split parent shows under its state a "Split into" list of the children its split filed,
 

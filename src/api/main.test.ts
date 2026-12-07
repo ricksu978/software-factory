@@ -106,6 +106,13 @@ describe("the API", dbTest, () => {
     assert.equal(await raw("/v1/floor?x=%2e%2e%2f"), 401, "the query string doesn't count");
   });
 
+  test("a second API on a port that's taken rejects with EADDRINUSE, so a caller can try another port", async () => {
+    await assert.rejects(
+      startApi({ pool: db.pool, issuer, audience: "factory-api", webhookSecret: "s", readBlob: async () => null, env: {} }, port),
+      (e: NodeJS.ErrnoException) => e.code === "EADDRINUSE",
+    );
+  });
+
   test("a 401 tells the caller to bring a bearer token", async () => {
     const r = await fetch(`${base}/v1/floor`);
     assert.equal(r.status, 401);
