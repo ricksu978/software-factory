@@ -130,7 +130,8 @@ export function splitFiling(board: SplitBoard, fieldMap: FieldMap): FileSplitDep
   return { board, optInLabel: fieldMap.optInLabel, backlogStatus, criteriaHeading: fieldMap.acceptanceCriteriaHeading };
 }
 
-type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string };
+type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
+  state?: string; labels?: (string | { name?: string })[] };
 
 export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   if (cfg.owner.type === "user" && !cfg.projectToken) {
@@ -335,6 +336,14 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
 
     async getItem(externalId) {
       return (await scan()).find((l) => l.item.externalId === externalId)?.item ?? null;
+    },
+
+    async readIssue(externalId, repo) {
+      // The issue itself, over REST, so an item a board read left out is judged on what its issue says (PBI 520).
+      const [owner, name] = repo ? repo.split("/") : [];
+      const i = owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await ref(externalId);
+      const found = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", i)).data as RestIssue;
+      return { closed: found.state !== "open", labels: (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")) };
     },
 
     async openDependencies(externalId, repo) {

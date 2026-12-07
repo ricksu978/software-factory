@@ -267,6 +267,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       async request(route: string, params: Record<string, any> = {}) {
         rest.push({ route, params });
         if (route.endsWith("/dependencies/blocked_by")) return { data: [{ number: 90, state: "closed" }, { number: 91, state: "open" }] };
+        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") return { data: { number: params.issue_number, state: "closed", labels: [{ name: "factory" }, "bug"] } };
         return { data: [] };
       },
       async graphql(query: string, vars: Record<string, any> = {}) {
@@ -307,6 +308,13 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     assert.deepEqual(await adapter.openDependencies("131", "acme/gadgets"), ["91"]);
     assert.deepEqual(pages, []);
     assert.deepEqual(rest.map((r) => [r.params.owner, r.params.repo, r.params.issue_number]), [["acme", "gadgets", 131]]);
+  });
+
+  test("readIssue given the item's repo reads that one issue over REST, its state and labels, and pages through no board (PBI 520)", async () => {
+    const { adapter, pages, rest } = pagedBoard(many(150));
+    assert.deepEqual(await adapter.readIssue!("131", "acme/gadgets"), { closed: true, labels: ["factory", "bug"] });
+    assert.deepEqual(pages, []);
+    assert.deepEqual(rest.map((r) => [r.route, r.params.owner, r.params.repo, r.params.issue_number]), [["GET /repos/{owner}/{repo}/issues/{issue_number}", "acme", "gadgets", 131]]);
   });
 
   test("after a board read, writes to an item take its repo and project item from that read, with no second one", async () => {

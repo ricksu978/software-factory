@@ -2461,6 +2461,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and `repo.installation_id` with a unique `url`,
     which `migrate-cli.ts` upserts from the sources file.
     `backlog_source.cursor` holds Task 8's poll cursor.
+    `backlog_source.board_count`,
+    added by `029_board_count.sql`,
+    holds how many items Task 8's last board read held (PBI 520).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -2648,6 +2651,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[] }>; // the issue itself, read directly (PBI 520)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -2793,6 +2797,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `listEligible` hands back every item it found as `board`,
       so the poller reads the board once a poll.
       `openDependencies` given the item's repo asks GitHub about that one issue and pages through no board.
+      `readIssue` reads one issue over REST,
+      `GET /repos/{owner}/{repo}/issues/{issue_number}`,
+      and answers whether it's closed and which labels it carries (PBI 520).
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -3071,7 +3078,17 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     not through `getItem`,
     and passes `openDependencies` the item's repo from it.
     An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
-    An item missing from that read is off the board.
+    An item missing from that read isn't withdrawn on that alone (PBI 520):
+    step 3 reads its issue through `readIssue`,
+    with the repo the item stores,
+    and withdraws it only if the issue is closed or has lost the opt-in label.
+    A read that holds fewer than 90% of the items in `backlog_source.board_count`,
+    the count the last read held,
+    throws an error naming both counts before step 0,
+    so nothing is withdrawn or closed and the cursor stays put.
+    Every read's count is kept in `board_count`,
+    a short one's included,
+    so a board that really shrank is held to its new count by the next poll.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
   - reads `prState` for every InReview item,
@@ -3084,7 +3101,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     SignOff,
     NeedsInput,
     InReview or FeatureChangeRequest,
-    because `listEligible` can't see an item that lost its label or closed;
+    because `listEligible` can't see an item that lost its label or closed.
+    An item the poll's read left out is looked up by `readIssue` instead,
+    and one whose issue can't be read stays put until the next poll (PBI 520).
+    A Split parent's child therefore closes only on its own issue's word;
   - writes `openDependencies` into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,

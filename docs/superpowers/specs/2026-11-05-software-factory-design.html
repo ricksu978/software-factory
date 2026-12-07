@@ -568,6 +568,24 @@ flowchart LR
 
       A change made on the board while a poll runs reaches the item by the end of the next poll.
 
+      Being left out of that read withdraws nothing (PBI 520).
+
+      An item the factory holds that the read leaves out has its own issue read,
+
+      and is withdrawn only if that issue is closed or has lost the opt-in label.
+
+      If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
+
+      A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
+
+      before anything is withdrawn or closed,
+
+      so the next poll reads the board again.
+
+      The source keeps each read's count, a short one's included,
+
+      so a board that really shrank is read in full by the next poll and held to that count.
+
       Each backlog system gets its own adapter,
 
       described below.
