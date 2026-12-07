@@ -2651,7 +2651,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[] }>; // the issue itself, read directly (PBI 520)
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[] } | null>; // the issue itself, read directly (PBI 520)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -2799,7 +2799,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `openDependencies` given the item's repo asks GitHub about that one issue and pages through no board.
       `readIssue` reads one issue over REST,
       `GET /repos/{owner}/{repo}/issues/{issue_number}`,
-      and answers whether it's closed and which labels it carries (PBI 520).
+      and answers whether it's closed and which labels it carries (PBI 520),
+      or null on a 404.
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -3081,7 +3082,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     An item missing from that read isn't withdrawn on that alone (PBI 520):
     step 3 reads its issue through `readIssue`,
     with the repo the item stores,
-    and withdraws it only if the issue is closed or has lost the opt-in label.
+    and withdraws it only if the issue is closed or has lost the opt-in label,
+    or if `readIssue` answers null because GitHub says the issue doesn't exist.
     A read that holds fewer than 90% of the items in `backlog_source.board_count`,
     the count the last read held,
     throws an error naming both counts before step 0,

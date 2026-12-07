@@ -267,6 +267,8 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       async request(route: string, params: Record<string, any> = {}) {
         rest.push({ route, params });
         if (route.endsWith("/dependencies/blocked_by")) return { data: [{ number: 90, state: "closed" }, { number: 91, state: "open" }] };
+        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}" && params.issue_number === 404) throw Object.assign(new Error("Not Found"), { status: 404 });
+        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}" && params.issue_number === 502) throw Object.assign(new Error("Bad Gateway"), { status: 502 });
         if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") return { data: { number: params.issue_number, state: "closed", labels: [{ name: "factory" }, "bug"] } };
         return { data: [] };
       },
@@ -315,6 +317,12 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     assert.deepEqual(await adapter.readIssue!("131", "acme/gadgets"), { closed: true, labels: ["factory", "bug"] });
     assert.deepEqual(pages, []);
     assert.deepEqual(rest.map((r) => [r.route, r.params.owner, r.params.repo, r.params.issue_number]), [["GET /repos/{owner}/{repo}/issues/{issue_number}", "acme", "gadgets", 131]]);
+  });
+
+  test("readIssue answers null for an issue GitHub says doesn't exist, and throws on any other failure (PBI 520)", async () => {
+    const { adapter } = pagedBoard(many(150));
+    assert.equal(await adapter.readIssue!("404", "acme/gadgets"), null);
+    await assert.rejects(adapter.readIssue!("502", "acme/gadgets"), /Bad Gateway/);
   });
 
   test("after a board read, writes to an item take its repo and project item from that read, with no second one", async () => {

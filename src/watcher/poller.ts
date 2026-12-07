@@ -321,8 +321,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   };
 
   // An item the factory holds that the board read left out may only be missing from that read, so its own issue is read
-  // to tell whether it's withdrawn: closed, or without the opt-in label, the two grounds spec §5 names (PBI 520). A
-  // failed read throws, so the item stays put and the next poll looks again.
+  // to tell whether it's withdrawn: closed, or without the opt-in label, the two grounds spec §5 names (PBI 520). An
+  // issue GitHub says doesn't exist is withdrawn too. Any other failed read throws, so the item stays put and the next
+  // poll looks again.
   const leftOut = (ext: string): boolean => onBoard !== undefined && !onBoard.has(ext);
   const withdrawnIssue = async (row: Row): Promise<boolean> => {
     const repo = row.repo ?? repoFromUrl(row.run_repo_url);

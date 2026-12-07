@@ -43,9 +43,10 @@ export interface BacklogAdapter {
   /**
    * The item's own issue, read directly rather than found on the board: whether it's closed and the labels it carries
    * (PBI 520). The poll reads an item it holds that a board read left out, and withdraws it only on what this says.
-   * `repo` is the issue's repo where the factory knows it. A failed read throws, so the item stays put that poll.
+   * `repo` is the issue's repo where the factory knows it. Null when GitHub says the issue doesn't exist, as for a
+   * deleted one. Any other failed read throws, so the item stays put that poll.
    */
-  readIssue?(externalId: string, repo: string | null): Promise<IssueStanding>;
+  readIssue?(externalId: string, repo: string | null): Promise<IssueStanding | null>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;

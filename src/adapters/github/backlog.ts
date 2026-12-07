@@ -342,7 +342,14 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       // The issue itself, over REST, so an item a board read left out is judged on what its issue says (PBI 520).
       const [owner, name] = repo ? repo.split("/") : [];
       const i = owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await ref(externalId);
-      const found = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", i)).data as RestIssue;
+      // A 404 is GitHub saying the issue doesn't exist, a deleted one say, which is no bad read.
+      let found: RestIssue;
+      try {
+        found = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", i)).data as RestIssue;
+      } catch (e) {
+        if ((e as { status?: number }).status === 404) return null;
+        throw e;
+      }
       return { closed: found.state !== "open", labels: (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")) };
     },
 

@@ -572,7 +572,9 @@ flowchart LR
 
       An item the factory holds that the read leaves out has its own issue read,
 
-      and is withdrawn only if that issue is closed or has lost the opt-in label.
+      and is withdrawn only if that issue is closed or has lost the opt-in label,
+
+      or if GitHub says the issue doesn't exist, as for a deleted one.
 
       If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
 
