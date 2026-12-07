@@ -53,7 +53,7 @@ const TOOK = /took the (worker )?lock/i;
 const SUITE = { timeout: 60 * 60_000 };
 
 type Conn = { queries: string[]; requests: number; ready: number; closed: boolean };
-type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boardId?: string; firstTickAt?: number };
+export type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boardId?: string; firstTickAt?: number };
 
 export type Case = { name: string; uri: string; statuses: string[]; stepMs: number; pickleId: string; steps: string[] };
 export type Suite = { code: number | null; out: string; cases: Case[]; pickles: number; timers?: string[] };
@@ -203,10 +203,14 @@ function count(w: W, job: Job): number {
 
 const UNSET = { tickMs: undefined, outboxMs: undefined, pollMs: undefined, lockRetryMs: undefined };
 
-type Start = { name: typeof SINGLE | "second"; clock?: FakeClock; intervals?: { tickMs?: number } };
+/** `deps` are added to the worker's own, as PBI 435's steps add a `now` that can fail every tick. */
+type Start = { name: typeof SINGLE | "second"; clock?: FakeClock; intervals?: { tickMs?: number }; deps?: Record<string, unknown> };
 
-/** Starts one of this file's workers. It returns once startWorker does, which a standby's does at once. */
-async function start(world: object, o: Start): Promise<W> {
+/**
+ * Starts one of this file's workers. It returns once startWorker does, which a standby's does at once. Its log stamps
+ * each line with the time its clock read then. PBI 435's steps start their second worker here too.
+ */
+export async function start(world: object, o: Start): Promise<W> {
   const c = ctx(world);
   const c157 = w157(world);
   const url = await dbUrl();
@@ -215,7 +219,7 @@ async function start(world: object, o: Start): Promise<W> {
   const proxy = await startProxy(url, tap(conns));
   const pool = createPool(proxied(url, proxy.port, app));
   const w: W = {
-    name: o.name, app, pool, proxy, log: logger(`${o.name === SINGLE ? SINGLE : `${o.name} worker`}`),
+    name: o.name, app, pool, proxy, log: logger(`${o.name === SINGLE ? SINGLE : `${o.name} worker`}`, o.clock && (() => o.clock!.now())),
     launched: [], polls: 0, judged: [], tickMs: o.intervals?.tickMs ?? 15_000, tag: app, conns, clock: o.clock,
   };
   c.workers.push(w);
@@ -266,6 +270,7 @@ async function start(world: object, o: Start): Promise<W> {
       ...UNSET,
       ...o.intervals,
       ...(o.clock ? { clock: o.clock } : {}),
+      ...o.deps,
     }));
     watch(w.running, w);
     handOver(world, w.name === SINGLE ? SINGLE : `the ${w.name} worker`, () => w.running, w);
@@ -336,7 +341,7 @@ async function move(world: object, w: W, ms: number): Promise<void> {
   await learnItems(world);
 }
 
-const standingBy = (w: W) => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l));
+export const standingBy = (w: W) => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l));
 
 async function fakeClock(at: string): Promise<FakeClock | undefined> {
   const mod = await load<{ fakeClock(start: Date): FakeClock }>("src/clock.ts");
