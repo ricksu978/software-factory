@@ -2548,6 +2548,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   Write failing tests:**
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
+    With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item with an active `start_now` override,
     then every item whose own `bug_label` is set,
     then the rest (PBI 514).
@@ -4750,8 +4751,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     it adds `restarting: true` instead,
     so the cell finishes its stage and ends its claim at the stage boundary (PBI 301).
     A factory `drain` adds `restarting: true` the same way (PBI 379).
+    So does a red `main` (PBI 562):
+    while a `main_break` charged to an item still stands,
+    a cell that isn't a standing break's bug item's gets `restarting: true` and `mainRed: true`,
+    and the engine also ends its claim once Specify passes,
+    before it posts `scenarios_written`.
+    One whose open attempt is open-pr's gets `stop: true` instead.
+    Its stopped report ends the claim,
+    the lease_expired recording `reason: "main_red"`,
+    and the next claim resumes open-pr from the work-in-progress commit, its brief saying so.
+    A release under a red `main` ends the claim too,
+    unless a stop-run override is on the item.
     With `stop` true,
-    `restarting` is left out.
+    `restarting` and `mainRed` are left out.
     The kill switch is either half of Task 13's definition:
     `FACTORY_KILL=1` or a `kill` override.
   - `POST /github-token` returns `{ token, expiresAt }`.
@@ -5736,6 +5748,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the item waits in Queued at its run's next stage,
     with no attempt stopped and no work-in-progress commit,
     and once the drain is cleared it's claimed again from that stage (PBI 379).
+    A red `main` drains the running cells the same way (PBI 562),
+    and the scheduler claims only the bug item of a standing `main_break` charged to an item,
+    even with the running count at current WIP and past the brake,
+    and nothing else until the break clears.
+    A run that ended its claim after Specify passes waits at `sign-off`,
+    and the cell its next claim starts asks for the sign-off from the branch and runs no agent.
     An attempt that fails with retries left ends the claim at that attempt boundary,
     so the item waits in Queued at the same stage,
     and once the drain is cleared it's claimed again there,

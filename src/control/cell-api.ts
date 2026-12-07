@@ -14,7 +14,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, LEASE_RAN_OUT, renewLease, transitionItem } from "../store/items.ts";
+import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, renewLease, transitionItem } from "../store/items.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -234,7 +234,13 @@ function baseFailure(v: unknown): { sha: string; tests: string[]; base?: string 
 /** What's set over a running cell when it renews its lease: a pause of the factory or of its backlog, the kill switch, a restart being prepared, a drain, an operator's stop on its run. */
 export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; stopRun: boolean;
   /** The factory drains (PBI 379). It ends the cell's claim at the next stage boundary, as a restart being prepared does. */
-  drain?: boolean };
+  drain?: boolean;
+  /**
+   * PBI 562: a break on main stands and the cell isn't a standing break's bug item's. It ends the cell's claim at the
+   * next stage boundary, as a drain does, Specify's end before the sign-off included. `atOpenPr` is the cell's open
+   * attempt being Open PR's, which a break stops now instead.
+   */
+  mainRed?: boolean; atOpenPr?: boolean };
 
 /**
  * What a lease renewal tells a running cell. `stop` cuts the cell's stage short now: a pause, the kill switch or an
@@ -242,13 +248,18 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
  * stage it's in, start no further stage and end its claim at that stage boundary. Nor does a drain, which gives the
  * cell the same word (PBI 379). A stop outranks both.
  */
-export function leaseAnswer(set: LeaseOverrides): { stop: boolean; restarting: boolean } {
-  const stop = set.kill || set.pause || set.stopRun;
-  return { stop, restarting: (set.restart || set.drain === true) && !stop };
+export function leaseAnswer(set: LeaseOverrides): { stop: boolean; restarting: boolean; mainRed: boolean } {
+  const mainRed = set.mainRed === true;
+  const stop = set.kill || set.pause || set.stopRun || (mainRed && set.atOpenPr === true);
+  return { stop, restarting: (set.restart || set.drain === true || mainRed) && !stop, mainRed: mainRed && !stop };
 }
 
-/** The lease route's reply. It names `restarting` only while a restart is being prepared or the factory drains, so it's `{ ok, stop }` otherwise. */
-const leaseReply = (a: { stop: boolean; restarting: boolean }) => ({ ok: true, stop: a.stop, ...(a.restarting ? { restarting: true } : {}) });
+/**
+ * The lease route's reply. It names `restarting` only while a restart is being prepared, the factory drains or main is
+ * red, and `mainRed` only for the last, so it's `{ ok, stop }` otherwise.
+ */
+const leaseReply = (a: { stop: boolean; restarting: boolean; mainRed: boolean }) =>
+  ({ ok: true, stop: a.stop, ...(a.restarting ? { restarting: true } : {}), ...(a.mainRed ? { mainRed: true } : {}) });
 
 /**
  * Ends the claim of a cell that stopped under a restart being prepared (PBI 140), or that ended at a stage boundary
@@ -258,18 +269,32 @@ const leaseReply = (a: { stop: boolean; restarting: boolean }) => ({ ok: true, s
  * a restart is being prepared, which a later claim reads to resume a stopped attempt, and `drain: true` under a drain.
  */
 async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary: boolean): Promise<boolean> {
-  const set = await c.query<{ restart: boolean; drain: boolean }>(
-    `with o as (select kind from override where cleared_at is null and scope = 'factory' and (expires_at is null or expires_at > $1))
-     select exists (select from o where kind = 'restart') as restart, exists (select from o where kind = 'drain') as drain`,
-    [now],
+  const set = await c.query<{ restart: boolean; drain: boolean; stop_run: boolean }>(
+    `with o as (select scope, kind, target_id from override where cleared_at is null and (expires_at is null or expires_at > $1))
+     select exists (select from o where scope = 'factory' and kind = 'restart') as restart,
+            exists (select from o where scope = 'factory' and kind = 'drain') as drain,
+            exists (select from o where scope = 'item' and target_id = $2 and kind = 'stop_run') as stop_run`,
+    [now, run.item_id],
   );
-  const { restart, drain } = set.rows[0];
-  if (!restart && !(boundary && drain)) return false;
+  const { restart, drain, stop_run } = set.rows[0];
+  // PBI 562: while main is red, a cell other than the bug item's ends its claim at a stage boundary, or once it
+  // stopped at Open PR and pushed its work in progress. An operator's stop on its run keeps the claim, as above.
+  const red = !stop_run && (await redFor(c, run.item_id));
+  if (!restart && !(boundary && drain) && !red) return false;
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : "drain", ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : "main_red", ...(drain ? { drain: true } : {}) });
   return true;
+}
+
+/** PBI 562: a draining break on main stands and the item isn't the bug item of a standing break. */
+async function redFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
+  return (await c.query<{ red: boolean }>(
+    `select exists (select from main_break b where ${DRAINING_BREAK})
+       and not exists (select from main_break where cleared_at is null and bug_item_id = $1) as red`,
+    [itemId],
+  )).rows[0].red;
 }
 
 /** What's set over a running cell now: the overrides a lease renewal answers with, and that a release reads too. */
@@ -286,7 +311,10 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
     [run.item_id, run.source_id, now],
   );
   const set = r.rows[0];
-  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run };
+  const mainRed = await redFor(c, run.item_id);
+  const atOpenPr = mainRed && (await c.query(
+    "select 1 from stage_run where run_id = $1 and stage_id = 'open-pr' and status = 'started' limit 1", [run.run_id])).rowCount === 1;
+  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atOpenPr };
 }
 
 const routes: Record<string, Route> = {

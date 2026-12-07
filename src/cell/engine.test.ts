@@ -1996,6 +1996,41 @@ describe("runCell", () => {
     assert.deepEqual(h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started").map((c) => c.body.attempt), [2]);
   });
 
+  // PBI 562: a cell in Open PR that a red main stopped resumes Open PR from the work in progress it pushed.
+  test("open-pr resumed after a stop tells the agent its work is on the branch", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { stageAttempts: { "open-pr": 1 }, resume: { stageId: "open-pr", attempt: 1 } } });
+    assert.equal(await h.run(), "done");
+    const open = h.agentCalls.filter((a) => a.stage === "open-pr" && a.mode === "cell");
+    assert.ok(open.length);
+    assert.match(open[0].prompt, /already on the branch[\s\S]*carry on/i);
+  });
+
+  // PBI 562: while main is red, a cell other than the bug item's ends its claim once Specify passes, before it asks for
+  // sign-off. The run records sign-off as its next stage, and the next claim asks for it from the pushed scenarios.
+  test("a cell told main is red passes specify, asks for no sign-off and releases its claim", async () => {
+    const h = harness({ nextStage: "specify", lease: async () => ({ stop: false, restarting: true, mainRed: true }) });
+    assert.equal(await h.run(), "restarting");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "specify").map((c) => c.body.status), ["started", "passed"]);
+    assert.ok(!h.transitions().length);
+    assert.equal(h.routes().at(-1), "/release");
+  });
+
+  test("a cell told only restarting still asks for sign-off once specify passes", async () => {
+    const h = harness({ nextStage: "specify", lease: async () => ({ stop: false, restarting: true }) });
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.transitions().at(-1).event, "scenarios_written");
+  });
+
+  test("a cell resumed at sign-off asks for it from the scenarios on the branch and runs no agent", async () => {
+    const h = harness({ nextStage: "sign-off" });
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "scenarios_written");
+    assert.match(t.question.body, /Scenarios for sign-off/);
+    assert.ok(t.lockedFiles.length > 0);
+    assert.ok(!h.agentCalls.some((a) => a.mode === "cell"));
+  });
+
   // PBI 301: a restart being prepared lets the cell finish its stage. At the stage boundary it starts no further stage
   // and ends its claim, with no attempt stopped and no work-in-progress commit.
   for (const [stage, next] of [["red", "green"], ["green", "self-review"], ["self-review", "open-pr"]] as const) {
