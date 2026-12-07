@@ -178,7 +178,9 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // writes each one's result there as it ends, and a scenario on any worker reads its fault's result from there. The
 // three scripts run one after another, not at once. Each inner run loads the whole suite, and three of them beside
 // the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
-const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
+// "first-keeps-working" is left out until #571: its scenario is @local, so CI would run it ahead with nothing to read
+// it. Its scenario still runs it first, through `order` below. Put it back when #571 removes the tag.
+const FAULTS: Fault[] = ["never", "late"];
 /** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
 const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
 /** The runs this worker started ahead, which it waits for once the suite ends. */
