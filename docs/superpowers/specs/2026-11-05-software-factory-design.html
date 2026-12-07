@@ -1013,31 +1013,37 @@ stateDiagram-v2
 
     The scheduler claims Start now first,
 
-    then the final-stage group,
-
-    then every other item,
-
-    and within each group by priority,
-
-    1 first.
-
-    Within one priority the order is as before:
-
-    answered items first,
-
-    then the factory queue's order,
-
-    which Move up and Move down change.
-
-    An item that carries the board's <code>bug</code> label,
+    then every item that carries the board's <code>bug</code> label,
 
     read on each poll beside the priority,
 
-    comes before the rest within its priority,
+    then every other item (PBI 514).
 
-    in the final-stage group and outside it,
+    Among the bug items,
 
-    ahead of answered items.
+    and among the rest,
+
+    the final-stage group comes first,
+
+    then priority,
+
+    1 first.
+
+    Within one bug label,
+
+    group and priority,
+
+    answered items come first,
+
+    then the item whose GitHub issue was created first,
+
+    whatever the board's order,
+
+    as the factory queue's order,
+
+    which Move up and Move down change.
+
+    The board's own order of its items plays no part in the claim order.
 
     Only the item's own label counts:
 
@@ -1045,7 +1051,9 @@ stateDiagram-v2
 
     and Floor and Run detail mark only the item that carries it (PBI 378).
 
-    Floor's "Production Line" marks each waiting bug item as coming first as a bug item (PBI 491).
+    Floor's "Production Line" lists the items in this order,
+
+    and marks each waiting bug item as coming first as a bug item (PBI 491).
 
     An item that a final-stage item depends on,
 
@@ -1632,6 +1640,40 @@ stateDiagram-v2
     so it isn't filed.
 
     Filing never changes the PBI's final stage.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Retro on the item page.</b>
+
+    An item's Run detail has a Retro section (PBI 453).
+
+    Until the item's Retro has run, the section says the Retro is pending,
+
+    while the item is still open, while its Retro waits to be called, and while a failed call waits to be tried again.
+
+    Once the Retro is recorded, the section lists what went well,
+
+    and what can be improved, each with its kind, its stage and its record,
+
+    or says there is nothing to improve.
+
+    Beside each improvement is a link to the PBI the Retro filed for it, marked as filed,
+
+    or to the open retro PBI it commented on, marked as commented on.
+
+    An improvement whose filing hasn't been done yet says so and has no link until a later try files it.
+
+    An improvement with no link that no later try will file says it wasn't filed:
+
+    its Retro's filing is done without it, as for a code improvement of an item with no repo or a Retro recorded before filing began,
+
+    or was given up after its tries ran out.
+
+    Each PBI is linked once, however often the Retro is handled.
+
+    A Retro given up after its calls kept failing says so,
+
+    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
 
     <span class="tag call">My call</span></li>
 
@@ -3109,6 +3151,36 @@ Feature: Export invoices to CSV
     A Then that gives the workers some seconds still counts real ones,
 
     so it fails when the behaviour doesn't happen.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>A holder that hears of its lost lock late.</b>
+
+    The closed lock connection can reach the worker after Postgres has freed the lock (PBI 435).
+
+    So before each tick and each lock check the holder asks Postgres, through its pool,
+
+    whether its lock session still holds the worker lock,
+
+    and exits at once when it doesn't.
+
+    It claims no item a standby may already be taking over.
+
+    A standby logs each step of a takeover with the time on its own clock:
+
+    the retry that found the lock free,
+
+    the take,
+
+    and the launch of each cell.
+
+    It counts 30 seconds from the last time it saw the old holder still holding the lock.
+
+    If no cell has launched by then while an item is queued,
+
+    it logs the last step it reached,
+
+    so a failed run shows where the standby stopped.
 
     <span class="tag call">My call</span></li>
 
@@ -5819,6 +5891,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>One item's full trail.
 
+      Its Retro section shows the item's Retro, or that it is pending, with a link to each PBI the Retro filed or commented on (PBI 453).
+
       A Split parent shows under its state a "Split into" list of the children its split filed,
 
       in order,
@@ -6291,33 +6365,23 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and move it one place among the items it's ordered with,
 
-      which share its group and priority (PBI 320),
+      which share its bug label,
 
-      and whether the item comes first as a bug item (PBI 378).
+      group and priority (PBI 514).
 
-      A move is kept relative to the item's own board position,
+      A move keeps the issue creation time it lands at,
 
-      so a board reorder that shifts the item and its neighbours alike leaves the moved order as it was.
+      so it holds when the board is reordered or a newer issue joins the queue (PBI 514).
 
       A move also holds the item ahead of,
 
       or behind,
 
-      the item it passed for as long as the board keeps those two in the order they had when the move was made,
+      the item it passed,
 
-      whatever else changes on the board,
+      whatever changes on the board,
 
       a new issue landing between them included.
-
-      When a person puts the two in the other order on the board itself,
-
-      the board wins:
-
-      the move ends,
-
-      the item follows the board,
-
-      and Run detail says a change to the board's order ended it (PBI 311).
 
       None of the three gets an item past the readiness gate,
 

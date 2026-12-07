@@ -33,6 +33,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cucumberArgs, DEFAULT_WORKERS } from "../../src/bdd/run.ts";
+import { inNestedSlot } from "../support/nested-runs.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { realTimers, trackTimers } from "../support/real-timers.ts";
@@ -53,7 +54,7 @@ const TOOK = /took the (worker )?lock/i;
 const SUITE = { timeout: 60 * 60_000 };
 
 type Conn = { queries: string[]; requests: number; ready: number; closed: boolean };
-type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boardId?: string; firstTickAt?: number };
+export type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boardId?: string; firstTickAt?: number };
 
 export type Case = { name: string; uri: string; statuses: string[]; stepMs: number; pickleId: string; steps: string[] };
 export type Suite = { code: number | null; out: string; cases: Case[]; pickles: number; timers?: string[] };
@@ -203,10 +204,14 @@ function count(w: W, job: Job): number {
 
 const UNSET = { tickMs: undefined, outboxMs: undefined, pollMs: undefined, lockRetryMs: undefined };
 
-type Start = { name: typeof SINGLE | "second"; clock?: FakeClock; intervals?: { tickMs?: number } };
+/** `deps` are added to the worker's own, as PBI 435's steps add a `now` that can fail every tick. */
+type Start = { name: typeof SINGLE | "second"; clock?: FakeClock; intervals?: { tickMs?: number }; deps?: Record<string, unknown> };
 
-/** Starts one of this file's workers. It returns once startWorker does, which a standby's does at once. */
-async function start(world: object, o: Start): Promise<W> {
+/**
+ * Starts one of this file's workers. It returns once startWorker does, which a standby's does at once. Its log stamps
+ * each line with the time its clock read then. PBI 435's steps start their second worker here too.
+ */
+export async function start(world: object, o: Start): Promise<W> {
   const c = ctx(world);
   const c157 = w157(world);
   const url = await dbUrl();
@@ -215,7 +220,7 @@ async function start(world: object, o: Start): Promise<W> {
   const proxy = await startProxy(url, tap(conns));
   const pool = createPool(proxied(url, proxy.port, app));
   const w: W = {
-    name: o.name, app, pool, proxy, log: logger(`${o.name === SINGLE ? SINGLE : `${o.name} worker`}`),
+    name: o.name, app, pool, proxy, log: logger(`${o.name === SINGLE ? SINGLE : `${o.name} worker`}`, o.clock && (() => o.clock!.now())),
     launched: [], polls: 0, judged: [], tickMs: o.intervals?.tickMs ?? 15_000, tag: app, conns, clock: o.clock,
   };
   c.workers.push(w);
@@ -266,6 +271,7 @@ async function start(world: object, o: Start): Promise<W> {
       ...UNSET,
       ...o.intervals,
       ...(o.clock ? { clock: o.clock } : {}),
+      ...o.deps,
     }));
     watch(w.running, w);
     handOver(world, w.name === SINGLE ? SINGLE : `the ${w.name} worker`, () => w.running, w);
@@ -336,7 +342,7 @@ async function move(world: object, w: W, ms: number): Promise<void> {
   await learnItems(world);
 }
 
-const standingBy = (w: W) => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l));
+export const standingBy = (w: W) => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l));
 
 async function fakeClock(at: string): Promise<FakeClock | undefined> {
   const mod = await load<{ fakeClock(start: Date): FakeClock }>("src/clock.ts");
@@ -663,10 +669,13 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   const args = cucumberArgs(DEFAULT_WORKERS, [...files, ...extra]).map((a) => (a === "message:reports/bdd.ndjson" ? `message:${report}` : a));
   const bin = join(process.cwd(), "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
   const env = { ...process.env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
-  const child = spawn(process.execPath, [bin, ...args], { cwd: process.cwd(), env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
-  for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => void (out += b.toString()));
-  const code = await new Promise<number | null>((resolve) => child.on("close", (c) => resolve(c)));
+  // Each nested run loads the whole suite, so it takes one of the suite's few nested-run slots (features/support/nested-runs.ts).
+  const code = await inNestedSlot(() => {
+    const child = spawn(process.execPath, [bin, ...args], { cwd: process.cwd(), env, stdio: ["ignore", "pipe", "pipe"] });
+    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => void (out += b.toString()));
+    return new Promise<number | null>((resolve) => child.on("close", (c) => resolve(c)));
+  });
   const suite: Suite = { code, out, cases: [], pickles: 0 };
   if (existsSync(report)) {
     const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[] }>();
@@ -726,7 +735,10 @@ export const RENAMED: Record<string, string> = {};
 
 When("the owner runs PBI {int}'s scenario {string}", SUITE, async function (pbi: number, name: string) {
   const now = RENAMED[`${pbi}: ${name}`] ?? name;
-  await runSuite(this, featureFiles(pbi), ["--name", `^${escape(now)}$`], false);
+  // One scenario runs with --parallel 0, so with no worker threads. With the default four, PBI 283's outline had four
+  // nested runs at once, each loading the whole suite four times over, and in a cell's 4 GiB the kernel killed one. A
+  // nested run that loses a worker never ends, so the suite never finished in a cell.
+  await runSuite(this, featureFiles(pbi), ["--parallel", "0", "--name", `^${escape(now)}$`], false);
 });
 
 When("the owner runs every scenario of PBI {int} and PBI {int} not tagged @local", SUITE, async function (a: number, b: number) {

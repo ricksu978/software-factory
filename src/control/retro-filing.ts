@@ -367,3 +367,51 @@ async function fileImprovement(d: RetroFilingDeps, retroId: string, index: numbe
   await board?.add(repo, number);
   return { repo, action: "filed", number };
 }
+
+/** PBI 453: the PBI an improvement went to, as the item page links it: filed there, or commented on. */
+export type RetroPbi = { repo: string; number: number; action: "filed" | "commented"; url: string };
+
+/**
+ * PBI 453: the Retro as the item page shows it. `pending` while the item is open, or while its Retro is queued and
+ * hasn't run; `given up` once its calls kept failing (PBI 451); `none` for a closed item with no Retro, such as a split
+ * parent, an item abandoned before it was queued, or an item closed before Retros ran. A recorded Retro shows both
+ * sections, each improvement with the PBI it was filed as or commented on, or null when it has none; `filing` says
+ * whether a later try may still file the ones with none (`due`) or not (`done` or `given up`).
+ */
+export type RetroView =
+  | { state: "pending" | "none" }
+  | { state: "given up"; tries: number }
+  | {
+    state: "recorded"; filing: RetroFiling; wentWell: { text: string }[];
+    canBeImproved: (RetroImprovement & { pbi: RetroPbi | null })[];
+  };
+
+/** PBI 453: where a recorded Retro's filing stands: still due, done (some improvements may have had nowhere to go), or given up. */
+export type RetroFiling = "due" | "done" | "given up";
+
+/** PBI 453: the item's latest Retro as its page shows it. A reopened item shows its next Retro as pending. */
+export async function retroView(pool: pg.Pool, itemId: string): Promise<RetroView> {
+  const item = (await pool.query<{ final_stage: string | null; state: string }>("select final_stage, state from item where id = $1", [itemId])).rows[0];
+  // A split parent waiting on its children, and an item abandoned before it was queued, get no Retro (src/core/final-stage.ts).
+  if (!item?.final_stage) return item?.state === "Split" || item?.state === "Abandoned" ? { state: "none" } : { state: "pending" };
+  const r = (await pool.query<{
+    id: string; body: Retro | null; recorded_at: Date | null; given_up_at: Date | null; tries: number;
+    filed_at: Date | null; filing_given_up_at: Date | null;
+  }>(
+    "select id, body, recorded_at, given_up_at, tries, filed_at, filing_given_up_at from retro where item_id = $1 order by queued_at desc limit 1",
+    [itemId],
+  )).rows[0];
+  if (!r) return { state: "none" };
+  if (r.recorded_at && r.body) {
+    const links = new Map((await pool.query<{ improvement: number; repo: string; action: RetroPbi["action"]; issue_number: number }>(
+      "select improvement, repo, action, issue_number from retro_filing where retro_id = $1", [r.id],
+    )).rows.map((f) => [f.improvement, { repo: f.repo, number: f.issue_number, action: f.action, url: issueUrl(f.repo, String(f.issue_number))! }]));
+    return {
+      state: "recorded",
+      filing: r.filed_at ? "done" : r.filing_given_up_at ? "given up" : "due",
+      wentWell: r.body.wentWell ?? [],
+      canBeImproved: (r.body.canBeImproved ?? []).map((imp, i) => ({ ...imp, pbi: links.get(i) ?? null })),
+    };
+  }
+  return r.given_up_at ? { state: "given up", tries: r.tries } : { state: "pending" };
+}

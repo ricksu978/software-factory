@@ -4,9 +4,11 @@
 // the queries in src/api/reads.ts fill the override buttons, Start now, an ended Move, the claim key,
 // a Split parent's children, a Failed item's re-check, the CI failure being fixed and the scenario verdicts. Since PBI
 // 283 the snapshot holds the issue's body too, which Run detail shows as the Scope while the item waits for sign-off,
-// and a locked file the snapshot lacks shows as missing at the scenarios sha, as today's page shows it.
+// and a locked file the snapshot lacks shows as missing at the scenarios sha, as today's page shows it. Since PBI 453 it
+// answers the item's Retro and the PBIs it filed or commented on.
 import type pg from "pg";
 import { revivable } from "../control/decisions.ts";
+import { retroView } from "../control/retro-filing.ts";
 import { placeKey, placeName, ruleChangesHash, wordDiff } from "../gate/rule-changes.ts";
 import {
   answerDecision, answered, criteriaWithScenarios, featureChangeDecision, fixingCi, itemStanding, itemTime, ruleChangesOf, verdicts,
@@ -111,6 +113,8 @@ export async function itemDetail(
     // PBI 439: the rewrite proposed for a NotReady item's body, the current body beside it, each word that changes
     // marked, or null. Only the owner accepts it, and only where the API can edit the issue.
     rewrite: item.state === "NotReady" ? await rewriteDiff(pool, id, viewer.owner && !!viewer.acceptsRewrites) : null,
+    // PBI 453: the item's Retro, pending until it has run, with the PBI each improvement was filed as or commented on.
+    retro: await retroView(pool, id),
     ...(await itemStanding(pool, id, item.state, canOperate)),
   };
 }

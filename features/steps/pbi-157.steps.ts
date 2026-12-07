@@ -16,6 +16,7 @@
 // the worker lock.
 //
 // PBI 158's steps run these hooks and workers too, so the hooks run for @pbi-158, and its steps reach this file's context.
+// PBI 435's do as well, so they run for @pbi-435 too.
 //
 // Every worker these steps start in this process, PBI 156's single worker too, runs on a fake clock of its own
 // (PBI 396), made by features/support/worker-clocks.ts. A step that waited on the real clock for a tick, a poll or a
@@ -52,7 +53,8 @@ const EXIT_WITHIN_MS = 15_000;
 export type Proxy = { port: number; cut(): void; refuse(): void; close(): Promise<void> };
 /** What a proxy is handed for each connection it accepts: the bytes each way, and the connection's close. */
 export type Tap = () => { client(b: Buffer): void; server(b: Buffer): void; close(): void };
-export type Log = { lines: string[]; sink: Pick<Console, "log" | "warn" | "error"> };
+/** `at` holds, for each line, the time its worker's clock read as it was logged, when the logger was given that clock (PBI 435). */
+export type Log = { lines: string[]; at: (Date | undefined)[]; sink: Pick<Console, "log" | "warn" | "error"> };
 export type Exit = { error?: unknown };
 
 export type Worker = {
@@ -220,14 +222,16 @@ function named(url: string, app: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}application_name=${encodeURIComponent(app)}`;
 }
 
-export function logger(name: string): Log {
+export function logger(name: string, now?: () => Date): Log {
   const lines: string[] = [];
+  const at: (Date | undefined)[] = [];
   const line = (k: "log" | "warn" | "error") => (...args: unknown[]) => {
     const l = format(...args);
     lines.push(l);
+    at.push(now?.());
     console[k](`[${name}]`, l);
   };
-  return { lines, sink: { log: line("log"), warn: line("warn"), error: line("error") } };
+  return { lines, at, sink: { log: line("log"), warn: line("warn"), error: line("error") } };
 }
 
 export async function ownPool(name: string): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
@@ -408,7 +412,7 @@ function started(c: Ctx): void {
 
 // ---- Hooks ----
 
-Before({ tags: "@pbi-157 or @pbi-158", ...long }, async function () {
+Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435", ...long }, async function () {
   const c = ctx(this);
   const own = await ownPool("the worker");
   c.single = { ...own, log: logger("the worker") };
@@ -422,7 +426,7 @@ Before({ tags: "@pbi-157 or @pbi-158", ...long }, async function () {
 
 const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
 
-After({ tags: "@pbi-157 or @pbi-158", ...long }, async function () {
+After({ tags: "@pbi-157 or @pbi-158 or @pbi-435", ...long }, async function () {
   const c = ctx(this);
   const single = w156(this).worker;
   if (single && c.single) watch(single, c.single);
