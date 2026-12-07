@@ -1380,7 +1380,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so it ends once cucumber-js has reported rather than sit out the 10 seconds an idle pg pool client keeps a process alive.
   A cell then killed `npm run bdd` after 15 minutes, before PBI 399 let a repo set `command_timeout_minutes`,
   and PBI 376's @ac-4 scenarios each wait out the takeover's 30 seconds on every run,
-  so the first of them starts the script for all three faults at once and each scenario reads its own fault's run.
+  so the first of them starts the script for all three faults, one after another, and each scenario reads its own fault's run.
+  The first across all of cucumber-js's worker threads starts them, and each run leaves its result in a temp directory of the process's own, where a scenario on any worker reads it.
+  When each worker started its own three at once, beside the @ac-2 and @ac-3 runs, a cell ran out of its 4 GiB.
   The flake it found in PBI 157's takeover scenario was in the harness.
   When the first worker noticed its lost lock late,
   its board poll could take in a copy of the item PBI 17's steps had just queued.
