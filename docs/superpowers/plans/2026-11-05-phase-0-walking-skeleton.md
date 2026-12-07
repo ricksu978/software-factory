@@ -1331,7 +1331,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   the report Task 10 reads.
   PBI 390 runs it through `scripts/bdd.ts` (`src/bdd/run.ts`),
   which starts cucumber-js with `--parallel` and the count `BDD_WORKERS` sets,
-  4 when it's unset,
+  4 when it's unset
+  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 559, so a run fits in the cell's 4 GiB),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
