@@ -1655,11 +1655,17 @@ stateDiagram-v2
 
     An improvement whose filing hasn't been done yet says so and has no link until a later try files it.
 
+    An improvement with no link that no later try will file says it wasn't filed:
+
+    its Retro's filing is done without it, as for a code improvement of an item with no repo or a Retro recorded before filing began,
+
+    or was given up after its tries ran out.
+
     Each PBI is linked once, however often the Retro is handled.
 
     A Retro given up after its calls kept failing says so,
 
-    and a closed item that gets no Retro, such as a split parent, says it has none.
+    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
 
     <span class="tag call">My call</span></li>
 
