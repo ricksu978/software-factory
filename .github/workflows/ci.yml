@@ -26,7 +26,9 @@ jobs:
       # the required `ci` check reports at once. A workflow-level `paths` filter can't do this: GitHub leaves a required
       # check of a filtered-out workflow Pending and blocks the merge. The list below is what may skip. Any other path,
       # a new kind of file included, runs everything. The tests read README.md, the plan, the spikes, the spec and
-      # .factory/, so none of those is on it. The branch is diffed against its merge base with main, all of its
+      # .factory/, so none of those is on it. One scenario (features/pbi-294) prose-lints every tracked .md, the
+      # listed files included; prose.yml runs that same lint on every push as the required `lint` check, so keep it
+      # running on every path while this list stands. The branch is diffed against its merge base with main, all of its
       # commits, so a docs-only push on top of a code change still runs everything. main always runs everything: the
       # factory clears a red main, and marks a merged item Done, on the first green run on main at or after a commit
       # (greenSince in src/scheduler/scheduler.ts), and a skipped run would vouch for code it never tested.
@@ -37,7 +39,8 @@ jobs:
           base=""
           if [ "$GITHUB_REF" != refs/heads/main ]; then base=$(git merge-base origin/main HEAD || true); fi
           if [ -n "$base" ]; then
-            files=$(git diff --name-only "$base" HEAD)
+            # --no-renames lists a moved file's old path too, so moving a file a test reads onto the list runs everything.
+            files=$(git diff --no-renames --name-only "$base" HEAD)
             if [ -n "$files" ]; then
               skip=true
               while IFS= read -r f; do
