@@ -210,7 +210,7 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
   const factory300 = issueUrl("acme/factory", "300")!;
   const esc = (u: string) => u.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   const imp = { text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript", about: "code" };
-  const recorded = render({ retro: { state: "recorded", wentWell: [{ text: "Specify was quick" }], canBeImproved: [
+  const recorded = render({ retro: { state: "recorded", filing: "due", wentWell: [{ text: "Specify was quick" }], canBeImproved: [
     { ...imp, pbi: { repo: "acme/shop", number: 7, action: "filed", url: shop7 } },
     { ...imp, text: "Review re-read", kind: "inefficiency", pbi: { repo: "acme/factory", number: 300, action: "commented", url: factory300 } },
     { ...imp, text: "Not yet", pbi: null },
@@ -220,5 +220,10 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
   assert.match(recorded, new RegExp(`<li>Green broke a lint rule <span[^>]*>mistake, at Green, in Green attempt 1 transcript</span>. Filed as <a[^>]*href="${esc(shop7)}">acme/shop#7</a></li>`));
   assert.match(recorded, new RegExp(`<li>Review re-read [^]*?Commented on <a[^>]*href="${esc(factory300)}">acme/factory#300</a></li>`));
   assert.match(recorded, /<li>Not yet [^<]*<span[^>]*>[^<]*<\/span>. Not filed yet.<\/li>/);
-  assert.match(render({ retro: { state: "recorded", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
+  // Once the filing is done or given up, no later try files it.
+  for (const filing of ["done", "given up"]) {
+    assert.match(render({ retro: { state: "recorded", filing, wentWell: [], canBeImproved: [{ ...imp, text: "Not yet", pbi: null }] } }),
+      /<li>Not yet [^<]*<span[^>]*>[^<]*<\/span>. Not filed.<\/li>/);
+  }
+  assert.match(render({ retro: { state: "recorded", filing: "done", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
 });

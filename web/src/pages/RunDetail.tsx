@@ -256,7 +256,7 @@ function RetroSection({ r }: { r: RetroData }) {
                   {imp.text} <span className="text-muted-foreground">{imp.kind}, at {imp.stage}, in {imp.record}</span>.{" "}
                   {imp.pbi
                     ? <>{imp.pbi.action === "filed" ? "Filed as" : "Commented on"} <A href={imp.pbi.url}>{imp.pbi.repo}#{imp.pbi.number}</A></>
-                    : "Not filed yet."}
+                    : r.filing === "due" ? "Not filed yet." : "Not filed."}
                 </li>
               ))}
             </ul>

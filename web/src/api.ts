@@ -218,12 +218,13 @@ export type RetroImprovementData = {
 
 /**
  * PBI 453: an item's Retro (src/control/retro-filing.ts's RetroView): pending until it runs, given up after its calls
- * kept failing, none for a closed item that gets no Retro, or recorded with both its sections.
+ * kept failing, none for a closed item that gets no Retro, or recorded with both its sections. `filing` says whether a
+ * later try may still file an improvement with no PBI (`due`) or none will (`done`, `given up`).
  */
 export type RetroData =
   | { state: "pending" | "none" }
   | { state: "given up"; tries: number }
-  | { state: "recorded"; wentWell: { text: string }[]; canBeImproved: RetroImprovementData[] };
+  | { state: "recorded"; filing: "due" | "done" | "given up"; wentWell: { text: string }[]; canBeImproved: RetroImprovementData[] };
 
 /** A word of a rule's Before or After, marked when it changes. */
 export type DiffWord = { text: string; changed: boolean };

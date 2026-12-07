@@ -171,7 +171,7 @@ describe("filing a Retro", dbTest, () => {
     t.issues.push({ repo: "acme/factory", number: 300, title: "Other", body: "b", open: true, labels: [RETRO_LABEL], comments: [] });
     await fileDueRetros(deps(t, [300]));
     assert.deepEqual(await retroView(db.pool, id), {
-      state: "recorded", wentWell: [],
+      state: "recorded", filing: "done", wentWell: [],
       canBeImproved: [
         { ...imp, pbi: { repo: "acme/shop", number: 1001, action: "filed", url: "https://github.com/acme/shop/issues/1001" } },
         { ...imp, text: "Other", about: "process", pbi: { repo: "acme/factory", number: 300, action: "commented", url: "https://github.com/acme/factory/issues/300" } },
@@ -185,6 +185,23 @@ describe("filing a Retro", dbTest, () => {
     const view = await retroView(db.pool, id);
     assert.equal(view.state, "recorded");
     assert.deepEqual(view.state === "recorded" && view.canBeImproved.map((i) => i.pbi), [null]);
+    assert.equal(view.state === "recorded" && view.filing, "due");
+    // No later try files it once the filing is done without it, as for a code problem of an item with no repo, or given up.
+    await db.pool.query("update retro set filing_given_up_at = $2, filing_tries = 8 where item_id = $1", [id, at]);
+    const givenUp = await retroView(db.pool, id);
+    assert.equal(givenUp.state === "recorded" && givenUp.filing, "given up");
+    await db.pool.query("update retro set filing_given_up_at = null, filed_at = $2 where item_id = $1", [id, at]);
+    const done = await retroView(db.pool, id);
+    assert.equal(done.state === "recorded" && done.filing, "done");
+  });
+
+  test("the item page's Retro: a split parent and an item abandoned before it was queued have none (PBI 453)", async () => {
+    for (const state of ["Split", "Abandoned"]) {
+      const id = (await db.pool.query<{ id: string }>(
+        "insert into item (source_id, external_id, title, state) values ($1, $2, 't', $3) returning id", [sourceId, `none-${state}`, state],
+      )).rows[0].id;
+      assert.deepEqual(await retroView(db.pool, id), { state: "none" }, state);
+    }
   });
 
   /** A board that maps a repo, recording each issue put on it, and refusing the first `refuse` adds. */
