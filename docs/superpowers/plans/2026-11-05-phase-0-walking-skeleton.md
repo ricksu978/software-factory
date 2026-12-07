@@ -2565,20 +2565,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `backlog_rank` and the id (PBI 265, PBI 514).
     The item `priority` column no longer counts.
     A move's `value` also names the item it passed,
-    as `passed`,
-    and,
-    when neither item has an `issue_created_at`,
-    which side of it the board had the moved item on when the move was made,
-    as `boardSide` (`ahead` or `behind`).
+    as `passed`.
     Once each poll has read the board,
     `keepMovesInPlace` resets the key of a moved item that a change left on the wrong side of the item it passed,
     such as an older issue joining between them,
-    so it lands just beside that item again.
-    Where the board itself now has the two the other way round from `boardSide`,
-    it ends the move instead,
-    with every other active `move_up` and `move_down` on the item,
-    so no earlier move takes its place:
-    it sets each override's `cleared_at` and `cleared_cause = 'board_order'` (migration 016) and logs a `move_ended` event for each (PBI 311).
+    so it lands just beside that item again (PBI 311).
+    No board change ends a move (PBI 514).
+    A move that PBI 311's board check ended earlier keeps `cleared_cause = 'board_order'` (migration 016),
+    and Run detail still says so.
     It skips `held` items and items with an open dependency,
     which is any item whose `blocked_by` isn't empty.
     An answered item with a newer open question isn't claimable.

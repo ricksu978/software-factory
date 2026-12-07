@@ -264,10 +264,9 @@ export async function moveInQueue(
   if (!o.reason.trim()) throw new Error("an override needs a reason");
   // Two moves at once would read the same neighbours, so they take turns.
   await c.query("select pg_advisory_xact_lock(265)");
-  const rows = (await c.query<{ id: string; bug: boolean; first: boolean; fs: boolean; p: number; bug_first: boolean; queued: boolean; at: string | null; rank: string | null; tie: string; idnum: string; board: string | null; source_id: string; dated: boolean }>(
-    `${CLAIM_KEYS} select i.id, i.source_id, ${MAIN_BREAK_BUG} as bug, ${START_NOW} as first, k.fs, k.p, ${BUG_FIRST} as bug_first, i.state = 'Queued' as queued,
-       ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie, ${ID_NUM}::text as idnum, i.backlog_rank::text as board,
-       i.issue_created_at is not null as dated
+  const rows = (await c.query<{ id: string; bug: boolean; first: boolean; fs: boolean; p: number; bug_first: boolean; queued: boolean; at: string | null; rank: string | null; tie: string; idnum: string; board: string | null }>(
+    `${CLAIM_KEYS} select i.id, ${MAIN_BREAK_BUG} as bug, ${START_NOW} as first, k.fs, k.p, ${BUG_FIRST} as bug_first, i.state = 'Queued' as queued,
+       ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie, ${ID_NUM}::text as idnum, i.backlog_rank::text as board
      from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
   )).rows;
   const me = rows.find((r) => r.id === itemId);
@@ -280,23 +279,21 @@ export async function moveInQueue(
   const [before, after] = dir === "up" ? [group[at - 2], group[at - 1]] : [group[at + 1], group[at + 2]];
   const stays = dir === "up" ? at === 0 : at === last;
   const key = stays ? { at: me.at, rank: me.rank, tie: me.tie } : keyBetween(before, after, me.idnum);
-  // PBI 311: the item it passed, so a later board poll can hold it on its side of that item (keepMovesInPlace), and
-  // which side of that item the board had it on, so the poll ends the move only when the board flips the two.
+  // PBI 311: the item it passed, so a later board poll can hold it on its side of that item (keepMovesInPlace).
   // A press that leaves the item where it is keeps the hold its latest move of the same direction already had, so the
   // new override, now its latest move, doesn't drop it back to an offset only.
   const passedRow = stays ? undefined : group[dir === "up" ? at - 1 : at + 1];
-  let hold: { passed?: string; boardSide?: BoardSide } = {};
+  let hold: { passed?: string } = {};
   if (passedRow) {
-    const boardSide = boardSideOf(me, passedRow);
-    hold = { passed: passedRow.id, ...(boardSide ? { boardSide } : {}) };
+    hold = { passed: passedRow.id };
   } else {
-    const prev = (await c.query<{ kind: string; passed: string | null; board_side: BoardSide | null }>(
-      `select o.kind, o.value->>'passed' as passed, o.value->>'boardSide' as board_side from override o
+    const prev = (await c.query<{ kind: string; passed: string | null }>(
+      `select o.kind, o.value->>'passed' as passed from override o
        where o.scope = 'item' and o.target_id = $1 and o.kind in ('move_up', 'move_down') and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
        order by o.created_at desc, o.id desc limit 1`, [itemId],
     )).rows[0];
     if (prev?.passed && prev.kind === (dir === "up" ? "move_up" : "move_down")) {
-      hold = { passed: prev.passed, ...(prev.board_side ? { boardSide: prev.board_side } : {}) };
+      hold = { passed: prev.passed };
     }
   }
   const value = { ...storedKey(key, me.board), ...hold };
@@ -326,30 +323,16 @@ export function keyCmp(a: QueueKey, b: QueueKey): number {
 }
 
 /**
- * Which side of `passed` the board has `me` on (PBI 311): only for two items of one backlog source, each with a distinct
- * board rank, and neither with an issue time, since the board orders only those (PBI 514).
+ * Why the board ended a Move up or Move down (PBI 311), as `override.cleared_cause` records it. Since PBI 514 the
+ * board's order plays no part in the claim order, so nothing ends a move this way now. Run detail still reads it for
+ * moves the board ended before.
  */
-type BoardSide = "ahead" | "behind";
-type BoardPlace = { source_id: string; board: string | null; dated: boolean };
-function boardSideOf(me: BoardPlace, passed: BoardPlace): BoardSide | null {
-  if (me.dated || passed.dated) return null;
-  if (me.source_id !== passed.source_id || me.board === null || passed.board === null) return null;
-  const r = decCmp(me.board, passed.board);
-  return r < 0 ? "ahead" : r > 0 ? "behind" : null;
-}
-
-/** Why the board ended a Move up or Move down (PBI 311), as `override.cleared_cause` records it. */
 export const ENDED_BY_BOARD_ORDER = "board_order";
 
 /**
- * Holds every active Move up and Move down on its side of the item it passed (PBI 311). The poller calls it once the
- * board's order is read. Each item's latest move is taken in the order the moves were made:
- * - When the board itself now puts the moved item and the passed item the other way round from the order it had them
- *   in when the move was made (`boardSide` on the move), the board wins: every active Move up and Move down on the item
- *   ends, each recording `ENDED_BY_BOARD_ORDER` and an event, so no earlier move takes the latest one's place and the
- *   item follows the board from then on. Only two items of the same backlog source, each with a board rank, are
- *   compared. A move with no `boardSide` had the two tied or not comparable on the board, so it's never ended this way.
- * - Otherwise, when a board change left the moved item on the wrong side of the passed one, such as a new issue that
+ * Holds every active Move up and Move down on its side of the item it passed (PBI 311), whatever changes on the board
+ * (PBI 514). The poller calls it once the board is read. Each item's latest move is taken in the order the moves were made:
+ * - When a board change left the moved item on the wrong side of the passed one, such as a new issue that
  *   landed between them, its key is set again, just ahead of or just behind the passed item. The neighbour it lands
  *   beside is read among every live item, not only the Queued ones, so an item the gate passes later can't come between.
  * - A move that passed no item, or whose passed item has left the factory's live states, is left as it is. Nor is one
@@ -358,8 +341,8 @@ export const ENDED_BY_BOARD_ORDER = "board_order";
 export async function keepMovesInPlace(c: pg.PoolClient): Promise<void> {
   if (!inTx(c)) throw new Error("keepMovesInPlace needs a client inside withTx");
   await c.query("select pg_advisory_xact_lock(265)");
-  const moves = (await c.query<{ id: string; target_id: string; kind: "move_up" | "move_down"; passed: string | null; board_side: BoardSide | null }>(
-    `select * from (select distinct on (o.target_id) o.id, o.target_id, o.kind, o.value->>'passed' as passed, o.value->>'boardSide' as board_side, o.created_at
+  const moves = (await c.query<{ id: string; target_id: string; kind: "move_up" | "move_down"; passed: string | null }>(
+    `select * from (select distinct on (o.target_id) o.id, o.target_id, o.kind, o.value->>'passed' as passed, o.created_at
        from override o where o.scope = 'item' and o.kind in ('move_up', 'move_down') and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
        order by o.target_id, o.created_at desc, o.id desc) m
      order by m.created_at, m.id`,
@@ -367,27 +350,15 @@ export async function keepMovesInPlace(c: pg.PoolClient): Promise<void> {
   for (const m of moves) {
     if (!m.passed) continue;
     // Read afresh for each move, since setting one item's key can change where the next one stands.
-    const live = (await c.query<{ id: string; source_id: string; board: string | null; at: string | null; rank: string | null; tie: string; idnum: string; dated: boolean }>(
-      `select i.id, i.source_id, i.backlog_rank::text as board, ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie,
-         ${ID_NUM}::text as idnum, i.issue_created_at is not null as dated
+    const live = (await c.query<{ id: string; board: string | null; at: string | null; rank: string | null; tie: string; idnum: string }>(
+      `select i.id, i.backlog_rank::text as board, ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie,
+         ${ID_NUM}::text as idnum
        from item i where ${LIVE} order by ${QUEUE_AT} asc nulls last, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`,
     )).rows;
     const me = live.find((r) => r.id === m.target_id);
     const passed = live.find((r) => r.id === m.passed);
     if (!me || !passed) continue;
     const up = m.kind === "move_up";
-    const now = boardSideOf(me, passed);
-    if (m.board_side && now && now !== m.board_side) {
-      const ended = (await c.query<{ id: string; kind: "move_up" | "move_down" }>(
-        `update override o set cleared_at = now(), cleared_cause = $2
-         where o.scope = 'item' and o.target_id = $1 and o.kind in ('move_up', 'move_down') and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
-         returning o.id, o.kind`, [me.id, ENDED_BY_BOARD_ORDER],
-      )).rows;
-      for (const e of ended) {
-        await appendEvent(c, { ...system("poller"), itemId: me.id, kind: "move_ended", payload: { override: e.id, control: e.kind, passed: e.id === m.id ? passed.id : null, cause: ENDED_BY_BOARD_ORDER } });
-      }
-      continue;
-    }
     // Two moves that each passed the other: the newer one settles the pair, so the older isn't set again on every poll.
     const back = moves.findIndex((x) => x.target_id === m.passed && x.passed === m.target_id);
     if (back > moves.indexOf(m)) continue;
@@ -396,7 +367,7 @@ export async function keepMovesInPlace(c: pg.PoolClient): Promise<void> {
     const others = live.filter((r) => r.id !== me.id);
     const at = others.indexOf(passed);
     const key = up ? keyBetween(others[at - 1], passed, me.idnum) : keyBetween(passed, others[at + 1], me.idnum);
-    await c.query("update override set value = $2 where id = $1", [m.id, { ...storedKey(key, me.board), passed: passed.id, ...(m.board_side ? { boardSide: m.board_side } : {}) }]);
+    await c.query("update override set value = $2 where id = $1", [m.id, { ...storedKey(key, me.board), passed: passed.id }]);
   }
 }
 

@@ -1043,6 +1043,8 @@ stateDiagram-v2
 
     which Move up and Move down change.
 
+    The board's own order of its items plays no part in the claim order.
+
     Only the item's own label counts:
 
     an item that takes its priority or group from a bug item doesn't take its label,
@@ -6377,21 +6379,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       the item it passed,
 
-      an older issue joining between them included.
+      whatever changes on the board,
 
-      The board's order counts only among items whose issue creation time the factory hasn't read yet.
-
-      Between two such items a move is kept relative to the item's own board position,
-
-      and when a person puts the two in the other order on the board itself,
-
-      the board wins:
-
-      the move ends,
-
-      the item follows the board,
-
-      and Run detail says a change to the board's order ended it (PBI 311).
+      a new issue landing between them included.
 
       None of the three gets an item past the readiness gate,
 

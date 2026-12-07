@@ -177,7 +177,7 @@ describe("queue order", dbTest, () => {
     assert.deepEqual(await order(), ["A", "C", "B"]);
   });
 
-  // PBI 311: a move holds its item next to the item it passed, whatever else the board does, until the board flips them.
+  // PBI 311: a move holds its item next to the item it passed, whatever else the board does (PBI 514).
   const ranks = async (r: [string, number][]) => {
     for (const [id, rank] of r) await db.pool.query("update item set backlog_rank = $2 where id = $1", [id, rank]);
     await withTx(db.pool, (cl) => keepMovesInPlace(cl));
@@ -231,29 +231,6 @@ describe("queue order", dbTest, () => {
     assert.equal((await moveOf(c)).passed, b);
   });
 
-  test("a board that puts the two items in the other order ends the move, saying why", async () => {
-    const a = await item("A", "Queued", 1);
-    const b = await item("B", "Queued", 2);
-    const c = await item("C", "Queued", 3);
-    const d = await item("D", "Queued", 4);
-    await move(d, "up");
-    await ranks([[a, 1], [d, 2], [b, 3], [c, 4]]);
-    assert.deepEqual(await order(), ["A", "D", "B", "C"]);
-    const ended = await moveOf(d);
-    assert.ok(ended.cleared_at instanceof Date);
-    assert.equal(ended.cleared_cause, "board_order");
-    await ranks([[a, 1], [b, 2], [c, 3], [d, 4]]);
-    assert.deepEqual(await order(), ["A", "B", "C", "D"]);
-  });
-
-  test("a board that puts a moved-down item behind the item it passed ends the move", async () => {
-    const a = await item("A", "Queued", 1);
-    const b = await item("B", "Queued", 2);
-    await move(a, "down");
-    await ranks([[b, 1], [a, 2]]);
-    assert.equal((await moveOf(a)).cleared_cause, "board_order");
-  });
-
   test("a move whose passed item left the queue keeps its place as before", async () => {
     const a = await item("A", "Queued", 1);
     const b = await item("B", "Queued", 2);
@@ -300,7 +277,7 @@ describe("queue order", dbTest, () => {
     "select kind from override where target_id = $1 and kind in ('move_up', 'move_down') and cleared_at is null", [id],
   )).rows.map((r) => r.kind);
 
-  test("moving an item back where the board has it isn't ended by a board change nobody made", async () => {
+  test("moving an item back where the board has it keeps both moves active", async () => {
     const a = await item("A", "Queued", 1);
     const b = await item("B", "Queued", 2);
     await item("C", "Queued", 3);
@@ -312,30 +289,9 @@ describe("queue order", dbTest, () => {
     const latest = await moveOf(a);
     assert.equal(latest.cleared_at, null);
     assert.equal(latest.passed, b);
-    // Once the board itself puts A behind B, the order the move up was made in has flipped, so the board wins.
-    await ranks([[b, 1], [a, 2]]);
-    assert.deepEqual(await order(), ["B", "A", "C"]);
-    assert.deepEqual(await activeMoves(a), []);
+    assert.deepEqual((await activeMoves(a)).sort(), ["move_down", "move_up"]);
   });
 
-  test("the board ending a move ends the item's earlier moves too, so it follows the board", async () => {
-    const a = await item("A", "Queued", 1);
-    const b = await item("B", "Queued", 2);
-    const c = await item("C", "Queued", 3);
-    await move(c, "up");
-    await move(c, "up");
-    assert.deepEqual(await order(), ["C", "A", "B"]);
-    await ranks([[c, 1], [a, 2], [b, 3]]);
-    assert.deepEqual(await order(), ["C", "A", "B"]);
-    assert.deepEqual(await activeMoves(c), []);
-    const ended = (await db.pool.query<{ n: number }>(
-      "select count(*)::int as n from override where target_id = $1 and cleared_cause = 'board_order'", [c],
-    )).rows[0].n;
-    assert.equal(ended, 2);
-    // It follows the board from then on.
-    await ranks([[a, 1], [b, 2], [c, 3]]);
-    assert.deepEqual(await order(), ["A", "B", "C"]);
-  });
 });
 
 describe("claim keys (PBI 320)", dbTest, () => {
@@ -679,6 +635,20 @@ describe("claim order by issue age (PBI 514)", dbTest, () => {
     assert.deepEqual(await order(), ["A", "C", "B"]);
     const o = (await db.pool.query("select cleared_at from override where target_id = $1", [c])).rows[0];
     assert.equal(o.cleared_at, null);
+  });
+
+  test("a move down holds when the board puts the passed item behind it, and nothing ends it", async () => {
+    const a = await item("A", { minute: 0, rank: 1 });
+    const b = await item("B", { minute: 1, rank: 2 });
+    await item("C", { minute: 2, rank: 3 });
+    await move(a, "down");
+    assert.deepEqual(await order(), ["B", "A", "C"]);
+    await rank([[a, 3], [b, 1]]);
+    await rank([[a, 1], [b, 3]]);
+    assert.deepEqual(await order(), ["B", "A", "C"]);
+    const o = (await db.pool.query("select cleared_at, cleared_cause from override where target_id = $1", [a])).rows[0];
+    assert.equal(o.cleared_at, null);
+    assert.equal(o.cleared_cause, null);
   });
 
   test("a move holds when a newer issue joins, and Move down stays among its group", async () => {
