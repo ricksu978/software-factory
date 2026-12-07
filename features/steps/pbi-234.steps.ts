@@ -12,7 +12,10 @@
 //   `pendingChecks` answers the names of the checks still pending.
 // - A safety stop: a commit still pending 4 hours after the cell first asked about it fails the cell with an error,
 //   so an engine with no cap ends instead of polling forever.
-import { Given, Then } from "@cucumber/cucumber";
+// - Since PBI 515 a cell ends its claim when CI on a commit it pushed is still running, and the cap runs across claims.
+//   These scenarios tell the cap within one claim, so they run the engine with `holdClaimOnPendingCi`, which waits on
+//   CI in the claim as cells did before PBI 515. PBI 515's scenarios tell the cap across claims.
+import { Before, Given, Then } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
@@ -53,6 +56,10 @@ function ctx(world: object): Ctx {
   w.pbi234 = c;
   run.now = () => new Date(c.t);
   run.sleep = async (ms: number) => { c.t += ms; };
+  // PBI 515: a cell ends its claim when CI on its commit is still running, and the cap runs across claims. These
+  // scenarios tell the cap within one claim, so the cell waits on CI in its claim, as before PBI 515. Another feature's
+  // scenario that borrows a step of this file keeps its own cells.
+  if ((world as { pbi234Hold?: boolean }).pbi234Hold) run.deps = { ...run.deps, holdClaimOnPendingCi: true };
   const reviewCtx = () => (world as { pbi128?: ReviewCtx }).pbi128;
   const ask = (sha: string): Asked => {
     let a = c.asked.get(sha);
@@ -105,6 +112,10 @@ function names(q: string, check: string): boolean {
   const esc = check.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|[^\\w-])${esc}([^\\w-]|$)`).test(q);
 }
+
+Before({ tags: "@pbi-234" }, function () {
+  (this as { pbi234Hold?: boolean }).pbi234Hold = true;
+});
 
 // ---- Givens ----
 

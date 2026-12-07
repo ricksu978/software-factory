@@ -517,6 +517,22 @@ A task that touches one of them follows this section and does not restate it.
    from `GET /internal/cells/:runId/pending-checks?sha=<sha>`.
    Pending CI isn't failed CI,
    so a timeout never goes back to green or counts against a retry (PBI 234).
+   Since PBI 515 the first read of CI on a commit open-pr,
+   pr-review or address pushed doesn't wait while it answers `pending`.
+   The stage ends its claim,
+   reporting its attempt `stopped` with `ciPending: { sha, since }`,
+   the commit and when the stage began waiting on it.
+   The next claim's `GET /context` hands it back as `ciWait: { stageId, sha, since }`,
+   and the stage goes on from that read without its agent running again:
+   open-pr opens no PR and pushes nothing,
+   pr-review reads CI on the addresser's fix before the PR reviewer runs,
+   and address posts no reply,
+   since the claim that pushed posted them before it ended.
+   The 60 minutes count from `since`,
+   so CI still pending then is `blocked` as above.
+   A re-run's CI is still waited on inside the claim.
+   `CellDeps.holdClaimOnPendingCi` keeps the wait inside the claim, for PBI 234's scenarios,
+   and no cell sets it.
    `cancelled` neither failed nor passed (PBI 423).
    On it the engine reads the run's branch on origin with `git.branchHead`,
    an `ls-remote` that fetches nothing.
@@ -1916,7 +1932,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -1960,6 +1976,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["NeedsInput", "timed_out", "Abandoned"], ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
+  ["InProgress", "ci_pending", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -4928,6 +4945,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     with `run.next_stage` where it was.
     `GET /context` offers no `resume` for such an attempt,
     so the next claim starts the stage afresh from the branch's newest commit.
+    A `stopped` report with `ciPending: { sha, since }` comes from a stage that pushed `sha` and found CI on it still running (PBI 515).
+    It ends the claim as `supersededBy` does,
+    through `ci_pending`,
+    whose payload names the stage,
+    the attempt,
+    the commit and `since`,
+    and sets `run.next_stage` to the stage,
+    pr-review included.
+    `GET /context` offers no `resume` for such an attempt either,
+    but `ciWait: { stageId, sha, since }`.
+    The scheduler's claim skips a Queued item whose last transition is `ci_pending`,
+    while `checksOnSha` on that commit answers `pending` and 60 minutes haven't passed since `since`,
+    and Floor's "Production Line" reads such an item as "Waiting on CI".
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
     so it sends this instead before it exits (PBI 140).

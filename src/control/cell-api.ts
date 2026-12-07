@@ -66,6 +66,19 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 }
 
 /**
+ * Reads a stopped `/stage` report's `ciPending` (PBI 515): the commit whose CI was still running when the stage ended
+ * its claim, and when the stage began waiting on it, an ISO time, given back as one.
+ */
+export function ciPendingOf(v: unknown): { sha: string; since: string } {
+  const r = v as { sha?: unknown; since?: unknown } | null;
+  const since = typeof r?.since === "string" ? new Date(r.since) : null;
+  if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
+    throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
+  }
+  return { sha: r.sha, since: since.toISOString() };
+}
+
+/**
  * Reads a `/stage` report's `ciFailure` (PBI 292): the commit CI failed on and each failed check, with its URL and
  * failing tests, and the notes about re-running its checks, if any (PBI 420). Each string is cut to 500 characters, and at
  * most 20 checks, 20 tests a check and 20 re-run notes are kept.
@@ -351,8 +364,15 @@ const routes: Record<string, Route> = {
     // progress: the commit it waited on is pushed and the branch moved on. The next claim starts the stage afresh.
     // PBI 358: an attempt an unlock stopped worked against the scenarios the unlock threw away. Specify rewrote them and
     // the Product Owner signed them off again, so the next claim at that stage starts it afresh too.
-    const last = await c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null }>(
+    // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
+    // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
+    // stage began waiting on it, so the 60-minute cap runs from then.
+    const last = await c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since') from event e
+           where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+             and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
+           order by e.at desc limit 1) as ci_wait,
          coalesce((select e.payload->>'reason' = 'restart' from event e
                    where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'lease_expired'
                      and e.at >= s.started_at
@@ -363,7 +383,8 @@ const routes: Record<string, Route> = {
       [run.run_id, run.next_stage, run.item_id],
     );
     const l = last.rows[0];
-    const stopped = l?.status === "stopped" && !l.superseded && l.message !== UNLOCK_STOPPED
+    const ciWait = l?.status === "stopped" && l.ci_wait ? { stageId: run.next_stage, ...l.ci_wait } : null;
+    const stopped = l?.status === "stopped" && !l.superseded && !ciWait && l.message !== UNLOCK_STOPPED
       && (l.message !== LEASE_RAN_OUT || l.restarted);
     const resume = stopped ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
@@ -425,6 +446,7 @@ const routes: Record<string, Route> = {
       effort: await currentEffort(c),
       resume,
       retry,
+      ...(ciWait ? { ciWait } : {}),
     };
   },
 
@@ -549,6 +571,8 @@ const routes: Record<string, Route> = {
     const ciFailure = body.ciFailure === undefined ? null : JSON.stringify(ciFailureOf(body.ciFailure, run.repo_url));
     // PBI 393: a failed attempt that ends its claim at the attempt boundary hands the next claim its tries and findings.
     const retryCarry = body.retryCarry === undefined || status !== "failed" ? null : JSON.stringify(retryCarryOf(body.retryCarry));
+    // PBI 515: read before anything is written, so a malformed one changes nothing.
+    const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending) : null;
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
@@ -586,11 +610,20 @@ const routes: Record<string, Route> = {
     // PBI 423: a stopped attempt whose CI run a later push to the branch cancelled ends the claim, and the item goes
     // back to Queued at the same stage. It counts against none of the stage's retries, as any stopped one. An operator's
     // stop_run on the item keeps the claim, as above, so the scheduler fails and holds the item instead of dropping the stop.
+    // PBI 515: a stopped attempt whose stage pushed a commit and found CI on it still running ends the claim the same way,
+    // through ci_pending, which names the commit and when the stage began waiting on it. The run resumes at that stage,
+    // pr-review included, which no passed stage moves it to. The scheduler claims the item again once that CI finishes,
+    // and the next claim's context hands the cell the wait, so the stage goes on from its CI read.
     const supersededBy = status === "stopped" && body.supersededBy !== undefined ? str(body.supersededBy, "supersededBy") : null;
-    if (status === "stopped" && !(await endClaimForWrapUp(c, run, now, false)) && supersededBy !== null
+    if (status === "stopped" && !(await endClaimForWrapUp(c, run, now, false)) && (supersededBy !== null || ciPending !== null)
       && !(await overridesOver(deps, c, run, now)).stopRun) {
       await closeStartedAttempts(c, run.item_id, now);
-      await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
+      if (supersededBy !== null) {
+        await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
+      } else {
+        await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
+        await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending! });
+      }
     }
     const usage = body.usage as { utilization?: unknown; resetsAt?: unknown } | undefined;
     if (typeof usage?.utilization === "number") {

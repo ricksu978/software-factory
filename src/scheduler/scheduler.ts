@@ -12,6 +12,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { claimNext, expireLeases, overrideItem, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { waitingOnCi } from "../store/ci-wait.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
@@ -724,16 +725,21 @@ async function startNext(d: TickDeps, result: TickResult) {
   if (counts.resuming) return;
 
   const resumeOnly = counts.waiting >= policy.review_capacity;
-  for (let free = policy.current_wip - counts.running; free > 0; free--) {
-    if (!(await startOne(d, resumeOnly, result))) return;
+  let free = policy.current_wip - counts.running;
+  if (free <= 0) return;
+  // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
+  // finishes or the 60-minute cap is up, and the next item in line is claimed in its place. Read once per tick.
+  const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+  for (; free > 0; free--) {
+    if (!(await startOne(d, { resumeOnly, skip }, result))) return;
   }
 }
 
 /** Claims and starts one cell. False when nothing more should start this tick. */
-async function startOne(d: TickDeps, resumeOnly: boolean, result: TickResult): Promise<boolean> {
+async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<boolean> {
   let started: string | null;
   try {
-    started = await claimAndStart(d, resumeOnly);
+    started = await claimAndStart(d, opts);
   } catch (e) {
     if (!(e instanceof PinError)) throw e;
     // The claim rolled back. Held, the item can't come first in line again, so it never blocks the items behind it.
@@ -766,8 +772,8 @@ class PinError extends Error {
  * would let a rollback reuse the generation, and so the RUN_TOKEN, of a cell that had already started. A start that
  * fails moves the item out of InProgress, which raises the generation past anything the launcher might have begun.
  */
-async function claimAndStart(d: TickDeps, resumeOnly: boolean): Promise<string | null> {
-  const claimed = await claimAndPin(d, resumeOnly);
+async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | null> {
+  const claimed = await claimAndPin(d, opts);
   if (!claimed) return null;
   const { claim, env } = claimed;
   let name: string;
@@ -785,9 +791,12 @@ async function claimAndStart(d: TickDeps, resumeOnly: boolean): Promise<string |
   return name;
 }
 
-async function claimAndPin(d: TickDeps, resumeOnly: boolean) {
+/** The waiting-count brake, and the items passed over while CI on their stage's commit still runs (PBI 515). */
+type ClaimOpts = { resumeOnly: boolean; skip: Set<string> };
+
+async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
   return withTx(d.pool, async (c) => {
-    const claim = await claimNext(c, "scheduler", d.now, { resumeOnly });
+    const claim = await claimNext(c, "scheduler", d.now, opts);
     if (!claim) return null;
     const run = (await c.query<{ next_stage: string; config_sha: string | null; source_id: string; external_id: string }>(
       "select r.next_stage, r.config_sha, i.source_id, i.external_id from run r join item i on i.id = r.item_id where r.id = $1",

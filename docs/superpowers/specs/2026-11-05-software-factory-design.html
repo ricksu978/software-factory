@@ -1055,6 +1055,14 @@ stateDiagram-v2
 
     and marks each waiting bug item as coming first as a bug item (PBI 491).
 
+    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over,
+
+    and the next item in line is claimed instead,
+
+    until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
+
+    "Production Line" shows such an item as waiting on CI (PBI 515).
+
     An item that a final-stage item depends on,
 
     directly or through other items,
@@ -2250,7 +2258,43 @@ stateDiagram-v2
 
       so it never goes back to stage 5 or uses up a retry,
 
-      and each commit gets its own 60 minutes (PBI 234)</td></tr>
+      and each commit gets its own 60 minutes (PBI 234).
+
+      A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
+
+      Its first read of CI on the commit answers running,
+
+      so the stage ends its claim,
+
+      reporting its attempt stopped with the commit and when it began waiting on it.
+
+      The attempt counts against no retries,
+
+      the item goes back to Queued at that stage through the event <code>ci_pending</code>,
+
+      pr-review included,
+
+      and the freed WIP slot starts the next item.
+
+      The scheduler passes the item over while CI on that commit is still running,
+
+      and claims it in its own place in the claim order once that run finishes.
+
+      Its next claim goes on from that CI read,
+
+      without the stage's agent running again:
+
+      a pass moves on as above,
+
+      and a failure goes back to stage 5.
+
+      The 60 minutes run from when the stage began waiting on the commit, across claims,
+
+      so CI still running then makes the item claimable,
+
+      and its claim asks the pending-CI question.
+
+      A re-run's CI is still waited on inside the claim</td></tr>
 
       <tr><td class="num">8</td>
 

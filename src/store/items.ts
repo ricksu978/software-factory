@@ -238,8 +238,9 @@ const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} 
 // main before it builds anything else (PBI 255). None of the overrides above gets an item past a hold, an open blocker
 // or the readiness gate: they only order the items that are claimable anyway.
 // A priority-1 item, its own or inherited, gets past the brake (PBI 320), though never past a hold or a blocker.
+// $2 is the items passed over while CI on their stage's commit still runs (PBI 515), which the claim's order skips.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
-     where not i.held and cardinality(i.blocked_by) = 0
+     where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($2::uuid[]))
        and ((i.state = 'Queued'
            and (not $1 or k.p = 1 or exists (select from run r join stage_run s on s.run_id = r.id where r.item_id = i.id and r.ended_at is null)))
          or ${ANSWERED})
@@ -433,9 +434,10 @@ function decMid(a: string, b: string): string {
 
 /** The first `limit` items claimNext would pick with the same `resumeOnly`, in order, without claiming or locking. */
 export async function nextUp(
-  c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean } = {},
+  c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean; skip?: Iterable<string> } = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $2`, [opts.resumeOnly ?? false, limit])).rows;
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $3`,
+    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], limit])).rows;
 }
 
 /**
@@ -467,9 +469,10 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * a Queued item at claim priority 1 (PBI 320).
  */
 export async function claimNext(
-  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean } = {},
+  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean; skip?: Iterable<string> } = {},
 ): Promise<{ itemId: string; runId: string; generation: number } | null> {
-  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, [opts.resumeOnly ?? false]);
+  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`,
+    [opts.resumeOnly ?? false, [...(opts.skip ?? [])]]);
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
   await transitionItem(c, itemId, "claimed", system(owner));
