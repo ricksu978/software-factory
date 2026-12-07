@@ -188,6 +188,11 @@ describe("commandEnv", () => {
     assert.equal("FACTORY_PG_BIN" in commandEnv({ PATH: "/usr/bin" }), false, "absent when the image doesn't set it");
   });
 
+  test("passes BDD_WORKERS to the gates' commands when the image sets it, so their npm run bdd uses the cell's count (PBI 559)", () => {
+    assert.equal(commandEnv({ PATH: "/usr/bin", BDD_WORKERS: "2" }).BDD_WORKERS, "2");
+    assert.equal("BDD_WORKERS" in commandEnv({ PATH: "/usr/bin" }), false, "absent when the image doesn't set it");
+  });
+
   test("passes the proxy variables with their loopback exemption, and not NODE_USE_ENV_PROXY", () => {
     const p = "http://factory-egress:3128", lo = "127.0.0.1,localhost";
     const proxy = { HTTPS_PROXY: p, https_proxy: p, HTTP_PROXY: p, http_proxy: p, NO_PROXY: lo, no_proxy: lo };

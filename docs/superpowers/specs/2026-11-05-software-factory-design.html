@@ -3744,9 +3744,13 @@ Feature: Export invoices to CSV
 
     the proxy variables,
 
-    and <code>FACTORY_PG_BIN</code> when the image sets it,
+    <code>FACTORY_PG_BIN</code> when the image sets it,
 
-    so a test can start its own Postgres.
+    so a test can start its own Postgres,
+
+    and <code>BDD_WORKERS</code> when the image sets it,
+
+    so the gates' own <code>npm run bdd</code> runs in the cell's worker count (PBI 559).
 
     The line passes only when the command exits 0.
 

@@ -827,7 +827,7 @@ A task that touches one of them follows this section and does not restate it.
       `loadPolicy` rejects it in any other file with `PolicyError`.
       The cell runs `dod.md` commands at the end of green,
       in the checkout,
-      as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, ...proxy }`,
+      as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, BDD_WORKERS, ...proxy }`,
       where `proxy` is the four proxy variables and `NO_PROXY` in both cases when the cell has them (Run contract 5),
       in a process group of its own,
       stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399),
@@ -835,7 +835,8 @@ A task that touches one of them follows this section and does not restate it.
       `FACTORY_PG_BIN` is the image's path to the Postgres binaries,
       so `startTestDb` can start a server in the command (PBI 22,
       Global Constraints).
-      It is passed only when the image sets it.
+      It is passed only when the image sets it,
+      as is `BDD_WORKERS`, so the gates' `npm run bdd` runs in the cell's 2 workers (PBI 559).
       Without the proxy variables a command that needs the network,
       such as `npm ci`,
       fails locally.
@@ -1332,7 +1333,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 390 runs it through `scripts/bdd.ts` (`src/bdd/run.ts`),
   which starts cucumber-js with `--parallel` and the count `BDD_WORKERS` sets,
   4 when it's unset
-  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 559, so a run fits in the cell's 4 GiB),
+  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 559, so a run fits in the cell's 4 GiB; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:

@@ -5,8 +5,10 @@
 // for not set. This file's Given for the cell image puts what `cell/Dockerfile`'s ENV lines set it to in the same place.
 //
 // "When `npm run bdd` builds cucumber-js's arguments" builds them as `npm run bdd` does, without running a suite:
-// src/bdd/run.ts's workerCount reads the setting from an environment that holds only it, and cucumberArgs builds the
-// arguments for that count with no extra arguments after `--`.
+// src/bdd/run.ts's workerCount reads the setting from the environment a cell hands its gates' commands, which is
+// src/cell/engine.ts's commandEnv applied to an environment that holds only the setting, and cucumberArgs builds the
+// arguments for that count with no extra arguments after `--`. Going through commandEnv means a scenario fails if the
+// cell's gates drop the setting, as `npm run bdd` in a gate would then fall back to the default.
 //
 // The ENV lines are read from the Dockerfile's instructions, with backslash line continuations joined and comments
 // dropped. An ENV line sets one or more variables, as `ENV KEY=value ...` or the older `ENV KEY value`, with values
@@ -16,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cucumberArgs, SETTING, workerCount } from "../../src/bdd/run.ts";
+import { commandEnv } from "../../src/cell/engine.ts";
 import { ctx as pbi390 } from "./pbi-390.steps.ts";
 
 const DOCKERFILE = "cell/Dockerfile";
@@ -106,8 +109,8 @@ Given("the worker count setting is what the cell image's ENV lines set it to", f
 
 When("`npm run bdd` builds cucumber-js's arguments", function () {
   const workers = pbi390(this).workers;
-  const env: NodeJS.ProcessEnv = workers === null || workers === undefined ? {} : { [SETTING]: workers };
-  const count = workerCount(env);
+  const image: NodeJS.ProcessEnv = workers === null || workers === undefined ? {} : { [SETTING]: workers };
+  const count = workerCount(commandEnv(image));
   assert.ok(!("error" in count), `npm run bdd refused the worker count: ${"error" in count ? count.error : ""}`);
   ctx(this).args = cucumberArgs(count.workers, []);
 });
