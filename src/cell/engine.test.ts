@@ -188,7 +188,7 @@ describe("commandEnv", () => {
     assert.equal("FACTORY_PG_BIN" in commandEnv({ PATH: "/usr/bin" }), false, "absent when the image doesn't set it");
   });
 
-  test("passes BDD_WORKERS when the image sets it, so a cell's suite runs in the workers that fit its memory cap (PBI 519)", () => {
+  test("passes BDD_WORKERS to the gates' commands when the image sets it, so their npm run bdd runs in the workers that fit the cell's memory cap (PBI 519, PBI 559)", () => {
     assert.deepEqual(commandEnv({ PATH: "/usr/bin", BDD_WORKERS: "2" }), { CI: "true", PATH: "/usr/bin", BDD_WORKERS: "2" });
     assert.equal("BDD_WORKERS" in commandEnv({ PATH: "/usr/bin" }), false, "absent when the image doesn't set it");
   });
