@@ -1044,6 +1044,19 @@ describe("runCell", () => {
     assert.ok(h.started().filter((s) => s === "green").length > 1);
   });
 
+  // PBI 564: a standing break's bug item exists to make the base's failing tests pass, so it skips the base check.
+  test("a standing break's bug item charges a Definition of Done line the base shares, retries, and runs no base check", async () => {
+    const h = harness({ nextStage: "green", ctx: { fixesBreak: true } });
+    const log = join(h.root, "runs.txt");
+    h.deps.policies.dod = policy("dod", `- [ ] Unit tests pass. \`run: git rev-parse HEAD >> "${fwd(log)}"; echo 'not ok 1 - parses the config'; exit 1\`\n`);
+    const base = git(h.dir, "rev-parse", "origin/main");
+    assert.equal(await h.run(), "failed");
+    assert.equal(h.transitions().at(-1)!.event, "retries_exhausted");
+    assert.ok(h.transitions().every((t) => !t.question?.baseFailure));
+    assert.ok(h.started().filter((s) => s === "green").length > 1);
+    assert.ok(!readFileSync(log, "utf8").split("\n").includes(base));
+  });
+
   test("a line the base shares alongside a judged line that failed is retried, not blamed on the base", async () => {
     const h = harness({ nextStage: "green", script: (a) => {
       if (a.prompt.startsWith("# Definition of Done")) return { text: '{"index":2,"status":"failed","reason":"unclear"}' };
@@ -1703,6 +1716,29 @@ describe("runCell", () => {
     const firstStarted = claim2.find((c) => c.route === "/stage" && c.body.status === "started")!;
     assert.equal(firstStarted.body.stageId, "green");
     assert.equal(firstStarted.body.ciFailure?.sha, head);
+  });
+
+  // PBI 564: CI on the base fails the same tests, but a standing break's bug item takes the failure back to Green.
+  test("a standing break's bug item sends a CI failure the base shares back to Green, without asking about the base", async () => {
+    const asked: (string | undefined)[] = [];
+    const h = harness({ ctx: { fixesBreak: true } });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: "failure", failedChecks: [] }));
+    h.deps.api.ciChecks = async (_sha, on) => (asked.push(on), [{ name: "ci", conclusion: "failure", url: "https://ci.example/1", failingTests: ["totals"] }]);
+    await h.run();
+    assert.ok(!asked.includes("base"));
+    assert.ok(h.transitions().every((t) => !t.question?.baseFailure));
+    const fixing = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started");
+    assert.equal(fixing.length, 2);
+    assert.ok(fixing[1]!.body.ciFailure?.sha);
+  });
+
+  test("an item that isn't a standing break's bug item asks about the base when CI on the base fails the same tests", async () => {
+    const h = harness();
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.transitions().at(-1)!.question?.baseFailure?.tests?.[0], "totals");
+    assert.equal(h.started().filter((s) => s === "green").length, 1);
   });
 
   // PBI 420: the notes about a refused re-run go with the failed head, so the next claim's question still carries them.

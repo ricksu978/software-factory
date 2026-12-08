@@ -2252,6 +2252,16 @@ stateDiagram-v2
 
       and never sends the item to Green (PBI 292).
 
+      The bug item of a break that still stands on main skips that check,
+
+      since the base fails because main is red and making those tests pass is the bug item's job:
+
+      its CI failure goes back to Green,
+
+      counted against Green's retries,
+
+      and no base question is asked (PBI 564).
+
       A summary that doesn't start with <code>## Problem</code>,
 
       or an agent call that fails,
@@ -3837,6 +3847,18 @@ Feature: Export invoices to CSV
     A failure only the item's branch has is handled as before,
 
     with retries (PBI 215).
+
+    The bug item of a break that still stands on main runs nothing on the base:
+
+    its failed line is charged to it and the stage retries,
+
+    since the base fails because main is red, and making those tests pass is the bug item's job (PBI 564).
+
+    Any other item,
+
+    one that only carries the "bug" label or the bug item of a break since cleared among them,
+
+    still asks the base question.
 
     Once CI passes on a newer commit of the base branch,
 

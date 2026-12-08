@@ -1282,7 +1282,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         ));
         return parseAnswers(r.text, { ...dod, criteria: judged });
       },
+      // PBI 564: a standing break's bug item runs nothing on the base. The base fails because main is red, and making
+      // its tests pass is the item's job, so the failure is charged and the stage retries.
       onRunFailed: async (c, r) => {
+        if (ctx.fixesBreak) return undefined;
         const tests = failingTests(r.all);
         const b = await onBase(c.run!);
         if (!sharedWithBase(tests, b.tests)) return undefined;
@@ -1447,14 +1450,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // A CI failure on `sha`, the head a stage pushed: each failed check with its URL and failing tests. When the base
   // commit's CI fails every test the item's checks fail, the base is at fault (PBI 215), and the stage asks about the
-  // base instead.
+  // base instead. A standing break's bug item reads no CI on the base (PBI 564): the failure is its own to fix.
   const ciFailed = async (sha: string): Promise<CiFailure> => {
     const f: CiFailure = ciFailureOf(sha, api.ciChecks ? await orNull(api.ciChecks(sha)) : null);
     // PBI 420: the re-run's notes go with the failure, so a later claim that asks about this commit still names them.
     const said = rerunSaid.get(sha);
     if (said?.length) f.rerunNotes = [...said];
     failedHeads.set(sha, f);
-    if (api.ciChecks && f.checks.some((c) => c.failingTests.length)) {
+    if (api.ciChecks && !ctx.fixesBreak && f.checks.some((c) => c.failingTests.length)) {
       const baseSha = await run("git", ["rev-parse", `origin/${ctx.base}^{commit}`], { cwd: dir }).then((r) => r.stdout.trim(), () => "");
       const shared = baseSha ? sharedCiLines(f, await orNull(api.ciChecks(baseSha, "base"))) : null;
       if (shared) throw new BaseFails(ctx.base, baseSha, shared);
