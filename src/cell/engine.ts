@@ -1785,6 +1785,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (w) ciWait = null;
     return w;
   };
+  // The CI read a stage that took up a wait goes on from. CI on the waited commit is read first, so a failure there
+  // goes back to Green as it would have in the claim that pushed it. A pass holds for that commit alone: when this
+  // claim's base merge moved the head on from it, the merged head is pushed, as every other claim's stage pushes it,
+  // and CI is read on it. So the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
+  // CI still running on the merged head ends this claim too, and the next one waits on that commit.
+  const ciAfterWait = async (w: { sha: string; since: string }): Promise<{ sha: string; ci: CheckAnswer }> => {
+    const ci = await readCi(w.sha, w.since);
+    const head = await git.head();
+    if (ci.status !== "success" || head === w.sha) return { sha: w.sha, ci };
+    await push();
+    return { sha: head, ci: await readCi(head) };
+  };
 
   // Returns findings that send the item back to green, or null once the PR is open and CI passed. The item stays
   // InProgress: the PR review moves it to InReview once it passes (PBI 128), or open-pr does when there's no review.
@@ -1868,8 +1880,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // PBI 515: open-pr's claim after the one that pushed its head and opened the PR, then ended while CI on that head
-  // still ran. Its agent doesn't run again, and nothing is pushed or opened: the attempt reads CI on that head, from
-  // when the stage began waiting on it, and acts on it as open-pr does.
+  // still ran. Its agent doesn't run again, and no PR is opened: the attempt reads CI on that head, from when the stage
+  // began waiting on it, and on the merged head too when this claim's base merge moved it, and acts on it as open-pr does.
   const openPrAfterCi = async (prNumber: number, w: { sha: string; since: string }): Promise<string[] | null> => {
     await begin("open-pr");
     const state = await d.repoHost.prState(ctx.repo, prNumber, []);
@@ -1877,7 +1889,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       throw new AlreadyMerged(`PR #${prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory opens no new PR for it.`);
     }
     opened = prOf(prNumber);
-    return afterOpenPrCi(w.sha, await readCi(w.sha, w.since));
+    const { sha, ci } = await ciAfterWait(w);
+    return afterOpenPrCi(sha, ci);
   };
 
   // People are asked to look only once the factory's own review is done (spec §6 row 8), so this runs at the end of
@@ -1959,7 +1972,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
     const waited = takeWait("pr-review");
     if (waited) {
-      const back = await afterFixCi(waited.sha, await readCi(waited.sha, waited.since), attempt);
+      const { sha, ci } = await ciAfterWait(waited);
+      const back = await afterFixCi(sha, ci, attempt);
       if (back) return back;
     }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
@@ -2116,11 +2130,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (w) {
         // CI still running ends this claim too, and the next one resolves the same threads.
         pendingFixed = w.fixed ?? null;
-        const ci = await readCi(w.sha, w.since);
+        const { sha, ci } = await ciAfterWait(w);
         pendingFixed = null;
         if (ci.status === "none") throw new Blocked("no CI ran on the PR");
         if (ci.status === "failure") {
-          ciBack = backToGreen(await ciFailed(w.sha));
+          ciBack = backToGreen(await ciFailed(sha));
           return [];
         }
         // A thread a person resolved since is gone from this claim's comments, and needs nothing.

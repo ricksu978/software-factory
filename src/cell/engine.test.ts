@@ -774,6 +774,35 @@ describe("runCell", () => {
     assert.equal(handed.tier, "Low");
   });
 
+  // The claim's base merge made a commit the PR doesn't hold, so the review and the hand-over would judge the wrong head.
+  test("open-pr's next claim after main moved pushes the merged head and reviews it once CI passes on it too (PBI 515)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    const head = git(h.origin, "rev-parse", BRANCH);
+    h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString() };
+    const other = join(h.root, "other");
+    git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "fix.txt"), "fix\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "main moves");
+    git(other, "push", "-q", "origin", "main");
+    assert.equal(await h.run(), "done");
+    const merged = git(h.origin, "rev-parse", BRANCH);
+    assert.notEqual(merged, head, "the merged head is on the PR's branch");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha), [head, merged]);
+    const reviewed = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body.commitSha);
+    assert.ok(reviewed.length > 0 && reviewed.every((sha) => sha === merged), "the review is at the head the PR holds");
+  });
+
+  test("a merged head pushed after a wait whose CI still runs ends the claim again, waiting on that head (PBI 515)", async () => {
+    const h = harness({ nextStage: "pr-review", ctx: { ciWait: { stageId: "pr-review", sha: "f1x0001", since: new Date().toISOString() } } });
+    h.deps.api.checks = async (sha) => ({ status: sha === "f1x0001" ? "success" : "pending", failedChecks: [] });
+    assert.equal(await h.run(), "stopped");
+    assert.equal(stopReport(h, "pr-review").ciPending.sha, git(h.origin, "rev-parse", BRANCH));
+    assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer"), []);
+  });
+
   test("a next claim still within the cap whose CI still runs ends its claim again, keeping when the stage began waiting (PBI 515)", async () => {
     const since = new Date(Date.now() - 30 * 60_000).toISOString();
     const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
