@@ -48,6 +48,7 @@ import { viaBff } from "./pbi-19.steps.ts";
 import { all, banners, floorModule, parse, section, text, type El } from "./pbi-279.steps.ts";
 import { finalStage, setPriority } from "./pbi-320.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { bugLabel as bugLabel564, isPbi564 } from "./pbi-564.steps.ts";
 
 const REPO = "octo/repo";
 const ISSUER = "https://issuer.pbi-430.test";
@@ -409,6 +410,8 @@ Given(re(`item ([0-9]+) is Queued, has priority ([0-9]+), and carries the "bug" 
 });
 
 Given(re(`item ([0-9]+) carries the "bug" label`), async function (n: string) {
+  // PBI 564 runs the cell engine with no database: the label goes on its item there.
+  if (isPbi564(this)) return bugLabel564(this, Number(n));
   await carriesBug(this, n);
 });
 

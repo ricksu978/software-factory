@@ -2252,6 +2252,16 @@ stateDiagram-v2
 
       and never sends the item to Green (PBI 292).
 
+      The bug item of a break on main that still stands is the exception:
+
+      the base's failures are the ones it exists to fix,
+
+      so its CI failures go back to Green,
+
+      counted against its retries,
+
+      with no base question (PBI 564).
+
       A summary that doesn't start with <code>## Problem</code>,
 
       or an agent call that fails,
@@ -3837,6 +3847,12 @@ Feature: Export invoices to CSV
     A failure only the item's branch has is handled as before,
 
     with retries (PBI 215).
+
+    The bug item of a break on main that still stands, as "Red main" in §10 describes, skips this check:
+
+    the base's failing tests are the ones it exists to fix,
+
+    so the failure is charged and retried as for any item (PBI 564).
 
     Once CI passes on a newer commit of the base branch,
 

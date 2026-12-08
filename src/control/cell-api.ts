@@ -462,6 +462,8 @@ const routes: Record<string, Route> = {
       effort: await currentEffort(c),
       resume,
       retry,
+      // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
+      fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
     };
   },
 

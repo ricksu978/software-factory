@@ -442,6 +442,10 @@ A task that touches one of them follows this section and does not restate it.
      of any stage,
      oldest first,
      so a later claim on the same run knows each head CI already failed on (PBI 315);
+   - `fixesBreak`,
+     true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
+     and false otherwise,
+     so the cell skips the base check of PBI 215 and PBI 292 for a standing break's bug item (PBI 564);
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
@@ -993,6 +997,12 @@ A task that touches one of them follows this section and does not restate it.
       such as a missing `origin/<base>` or a worktree that can't be added:
       the engine logs the error and treats the base as sharing no failing test,
       so the cell carries on instead of ending.
+      A run whose `ctx.fixesBreak` is true runs nothing on the base (PBI 564):
+      `onRunFailed` returns at once,
+      so a failed `run:` line counts against the item and the stage retries.
+      Its item is the bug item of a break that still stands on main,
+      and the base fails those tests because main is red,
+      so making them pass is the item's job.
     - **CI failures go back to Green (PBI 292).**
       `src/cell/ci-failure.ts` holds the pieces.
       When CI fails on a head open-pr,
@@ -1011,6 +1021,9 @@ A task that touches one of them follows this section and does not restate it.
       the stage throws `BaseFails` with the checks as lines,
       so `baseQuestion` names each check with its URL,
       and Green never runs.
+      A run whose `ctx.fixesBreak` is true reads no CI on the base (PBI 564),
+      so its CI failure goes back to Green as its own,
+      counted against Green's retries.
       Address takes its head before the addresser's call.
       When CI fails on a fix the addresser committed,
       address retries with the findings,
@@ -6232,6 +6245,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
+  fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
