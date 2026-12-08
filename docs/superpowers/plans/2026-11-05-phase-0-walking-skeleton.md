@@ -550,6 +550,9 @@ A task that touches one of them follows this section and does not restate it.
    leaving open one with more comments than that.
    The 60 minutes count from `since`,
    so CI still pending then is `blocked` as above.
+   The control plane takes a `since` later than its own clock as its own clock,
+   since a cell is untrusted and its clock may be skewed,
+   and a wait that began in the future would hold the item past the 60 minutes and never ask the pending-CI question.
    `/checks` answers `failure` as soon as one check fails while others still run,
    and the re-run waits for every check to finish before it re-runs the failed ones.
    So when that first read answers `failure`,
@@ -5028,7 +5031,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     but `ciWait: { stageId, sha, since }`,
     with address's `fixed` too when its report named one,
     and open-pr's `pr` when its report carried one.
-    `ciPendingOf` keeps at most 100 `fixed` threads,
+    `ciPendingOf` takes a `since` later than the control plane's `now` as `now`,
+    so a cell with a skewed clock can't hold the item past the 60 minutes,
+    and keeps an earlier `since` as given,
+    since a wait carried over from an earlier claim began before this attempt.
+    It keeps at most 100 `fixed` threads,
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,
     each string to 500 characters.

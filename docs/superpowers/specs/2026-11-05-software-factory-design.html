@@ -1079,6 +1079,10 @@ stateDiagram-v2
 
     until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
 
+    The control plane takes a start of waiting later than its own clock as its own clock,
+
+    since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
+
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
     An item that a final-stage item depends on,
