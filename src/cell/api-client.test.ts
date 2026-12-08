@@ -68,3 +68,8 @@ test("lease passes on restarting from the cell API's reply, so the cell ends at 
   const fetch = (async () => json(200, { ok: true, stop: false, restarting: true })) as unknown as typeof globalThis.fetch;
   assert.deepEqual(await httpCellApi(cfg, { fetch }).lease(), { stop: false, restarting: true });
 });
+
+test("lease passes on mainRed from the cell API's reply, so the cell ends its claim before asking for sign-off (PBI 562)", async () => {
+  const fetch = (async () => json(200, { ok: true, stop: false, restarting: true, mainRed: true })) as unknown as typeof globalThis.fetch;
+  assert.deepEqual(await httpCellApi(cfg, { fetch }).lease(), { stop: false, restarting: true, mainRed: true });
+});

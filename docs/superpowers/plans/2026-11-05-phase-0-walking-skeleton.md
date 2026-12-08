@@ -2475,6 +2475,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and `repo.installation_id` with a unique `url`,
     which `migrate-cli.ts` upserts from the sources file.
     `backlog_source.cursor` holds Task 8's poll cursor.
+    `backlog_source.board_count`,
+    added by `029_board_count.sql`,
+    holds how many items Task 8's last board read held (PBI 520).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -2550,6 +2553,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   Write failing tests:**
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
+    With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item with an active `start_now` override,
     then every item whose own `bug_label` is set,
     then the rest (PBI 514).
@@ -2662,6 +2666,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[] }>; // the issue itself, read directly (PBI 520)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -2807,6 +2812,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `listEligible` hands back every item it found as `board`,
       so the poller reads the board once a poll.
       `openDependencies` given the item's repo asks GitHub about that one issue and pages through no board.
+      `readIssue` reads one issue over REST,
+      `GET /repos/{owner}/{repo}/issues/{issue_number}`,
+      and answers whether it's closed and which labels it carries (PBI 520).
+      Any failed read throws, a 404 too, since GitHub answers 404 for a repo the App can no longer see.
+      With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -3085,7 +3095,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     not through `getItem`,
     and passes `openDependencies` the item's repo from it.
     An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
-    An item missing from that read is off the board.
+    An item missing from that read isn't withdrawn on that alone (PBI 520):
+    step 3 reads its issue through `readIssue`,
+    with the repo the item stores,
+    and withdraws it only if the issue is closed or has lost the opt-in label.
+    A read that fails or finds no issue leaves the item put, and the poll logs it.
+    A read that holds fewer than 90% of the items in `backlog_source.board_count`,
+    the count the last read held,
+    throws an error naming both counts before step 0,
+    so nothing is withdrawn or closed and the cursor stays put.
+    Every read's count is kept in `board_count`,
+    a short one's included,
+    so a board that really shrank is held to its new count by the next poll.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
   - reads `prState` for every InReview item,
@@ -3098,7 +3119,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     SignOff,
     NeedsInput,
     InReview or FeatureChangeRequest,
-    because `listEligible` can't see an item that lost its label or closed;
+    because `listEligible` can't see an item that lost its label or closed.
+    An item the poll's read left out is looked up by `readIssue` instead,
+    and one whose issue can't be read stays put until the next poll (PBI 520).
+    A Split parent's child therefore closes only on its own issue's word;
   - writes `openDependencies` into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,
@@ -4752,8 +4776,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     it adds `restarting: true` instead,
     so the cell finishes its stage and ends its claim at the stage boundary (PBI 301).
     A factory `drain` adds `restarting: true` the same way (PBI 379).
+    So does a red `main` (PBI 562):
+    while a `main_break` charged to an item still stands,
+    a cell that isn't a standing break's bug item's gets `restarting: true` and `mainRed: true`,
+    and the engine also ends its claim once Specify passes,
+    before it posts `scenarios_written`.
+    One whose open attempt is open-pr's, address's or pr-review's gets `stop: true` instead,
+    since each waits on CI that runs against the red `main`.
+    Its stopped report ends the claim,
+    the lease_expired recording `reason: "main_red"`,
+    and the next claim resumes that stage from the work-in-progress commit, its brief saying so.
+    Pr-review runs while the run is still at open-pr or address,
+    so when a stopped pr-review attempt is the run's last one, the base merge aside,
+    `/context` hands `resume` for pr-review,
+    and only pr-review's addresser is briefed to carry on from the work.
+    A release under a red `main` ends the claim too,
+    unless a stop-run override is on the item.
     With `stop` true,
-    `restarting` is left out.
+    `restarting` and `mainRed` are left out.
     The kill switch is either half of Task 13's definition:
     `FACTORY_KILL=1` or a `kill` override.
   - `POST /github-token` returns `{ token, expiresAt }`.
@@ -5738,6 +5778,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the item waits in Queued at its run's next stage,
     with no attempt stopped and no work-in-progress commit,
     and once the drain is cleared it's claimed again from that stage (PBI 379).
+    A red `main` drains the running cells the same way (PBI 562),
+    and the scheduler claims only the bug item of a standing `main_break` charged to an item,
+    even with the running count at current WIP and past the brake,
+    and nothing else until the break clears.
+    A run that ended its claim after Specify passes waits at `sign-off`,
+    and the cell its next claim starts asks for the sign-off from the branch and runs no agent.
     An attempt that fails with retries left ends the claim at that attempt boundary,
     so the item waits in Queued at the same stage,
     and once the drain is cleared it's claimed again there,

@@ -47,6 +47,11 @@ export function fakeBacklog(): ContractTarget & { setDependencies(externalId: st
         const item = items.get(id);
         return item ? copy(item) : null;
       },
+      async readIssue(id) {
+        const item = items.get(id);
+        if (!item) throw new Error(`no issue ${id}`);
+        return { closed: item.closed, labels: [...item.labels] };
+      },
       async openDependencies(id) {
         return [...(dependencies.get(id) ?? [])];
       },

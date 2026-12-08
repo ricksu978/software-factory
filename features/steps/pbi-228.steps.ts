@@ -21,6 +21,7 @@ import { transitionItem, upsertItem } from "../../src/store/items.ts";
 import { ctx as ctx144, polled, replaceItem } from "./pbi-144.steps.ts";
 import { ctx as ctx225, moves, parentId, pollMore, show } from "./pbi-225.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { parentInState, pbi520 } from "./pbi-520.steps.ts";
 
 const HEADING = "Acceptance criteria";
 const MIGRATIONS = join(import.meta.dirname, "..", "..", "db", "migrations");
@@ -260,6 +261,8 @@ When("the factory restarts and polls the backlog three more times", long, async 
 // ---- outcomes ----
 
 Then("the factory holds parent {string} in state {string}", long, async function (title: string, state: string) {
+  // PBI 520 holds its parents on PBI 470's stand-in for GitHub.
+  if (pbi520(this)) return parentInState(this, title, state);
   const ext = ctx(this).parents.get(title);
   assert.ok(ext, `there's no parent "${title}"`);
   const r = await held(this, ext, `parent "${title}"`);

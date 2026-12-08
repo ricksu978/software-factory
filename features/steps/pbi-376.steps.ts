@@ -178,7 +178,9 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // writes each one's result there as it ends, and a scenario on any worker reads its fault's result from there. The
 // three scripts run one after another, not at once. Each inner run loads the whole suite, and three of them beside
 // the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
-const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
+// "first-keeps-working" is left out until #571: its scenario is @local, so CI would run it ahead with nothing to read
+// it. Its scenario still runs it first, through `order` below. Put it back when #571 removes the tag.
+const FAULTS: Fault[] = ["never", "late"];
 /** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
 const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
 /** The runs this worker started ahead, which it waits for once the suite ends. */
@@ -446,8 +448,11 @@ After({ tags: "@pbi-157 or @pbi-435" }, async function () {
 
 // "first-keeps-working": the first worker's lock client swallows its own error and end, and answers queries once dead.
 // The worker also asks Postgres through its pool whether its lock session still holds the lock (PBI 435), so the first
-// worker's pool clients answer that question for a dead lock session as Postgres would were the session still alive:
+// worker's pool clients answer that question for the lock session as Postgres would were the session still alive:
 // it holds the lock. Without that, the worker hears of its lost lock from the pool and stops, and the fault is gone.
+// The lock session is known by its pid from its first lock query, not from its error or end: those reach the client
+// late (PBI 435), and a pool check in between would hear the truth. Any lock-client query that fails is swallowed the
+// same way and marks the client dead, as when the timed check's `select 1` is under way when Postgres ends the session.
 type Patched = { query: pg.Client["query"]; emit: pg.Client["emit"] };
 let patched: Patched | undefined;
 
@@ -459,28 +464,36 @@ Before({ tags: "@pbi-157" }, function () {
   const original = patched;
   const lockClients = new WeakSet<object>();
   const dead = new WeakSet<object>();
-  const deadPids = new Set<number>();
+  const lockPids = new Set<number>();
   const firstApp = () => p157(world).workers.find((w) => w.name === "first")?.app;
+  const deadAnswer = { rows: [{ locked: false }], rowCount: 1 };
   proto.query = function (this: pg.Client, ...args: unknown[]) {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
-    if (app && app === firstApp() && text.includes("pg_try_advisory_lock")) lockClients.add(this);
-    if (dead.has(this)) return Promise.resolve({ rows: [{ locked: false }], rowCount: 1 });
+    if (app && app === firstApp() && text.includes("pg_try_advisory_lock")) {
+      lockClients.add(this);
+      const own = (this as unknown as { processID?: number | null }).processID;
+      if (own) lockPids.add(own);
+    }
+    if (dead.has(this)) return Promise.resolve(deadAnswer);
     const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
     const pid = Number(values?.[0]);
-    if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && deadPids.has(pid)) {
+    if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && lockPids.has(pid)) {
       const held = { rows: [{ "?column?": 1 }], rowCount: 1 };
       const cb = args.find((a) => typeof a === "function") as ((e: Error | null, r: unknown) => void) | undefined;
       if (cb) return void setImmediate(() => cb(null, held));
       return Promise.resolve(held);
     }
-    return (original.query as (...a: unknown[]) => unknown).apply(this, args);
+    const out = (original.query as (...a: unknown[]) => unknown).apply(this, args);
+    if (!lockClients.has(this) || !(out instanceof Promise)) return out;
+    return out.catch(() => {
+      dead.add(this);
+      return deadAnswer;
+    });
   } as pg.Client["query"];
   proto.emit = function (this: pg.Client, event: string | symbol, ...args: unknown[]) {
     if (lockClients.has(this) && (event === "error" || event === "end")) {
       dead.add(this);
-      const pid = (this as unknown as { processID?: number | null }).processID;
-      if (pid) deadPids.add(pid);
       return true;
     }
     return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
