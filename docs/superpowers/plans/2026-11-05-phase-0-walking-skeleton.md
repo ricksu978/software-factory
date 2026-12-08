@@ -1362,6 +1362,16 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.
+  PBI 396's step "the owner runs PBI <n>'s scenario <name>" runs that one scenario in cucumber-js with `--parallel 0`,
+  so with no worker threads.
+  With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
+  and in a cell's 4 GiB the kernel killed one of them.
+  A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
+  Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
+  and waits for one when both are taken:
+  PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
+  The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
+  With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
@@ -1375,7 +1385,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so it ends once cucumber-js has reported rather than sit out the 10 seconds an idle pg pool client keeps a process alive.
   A cell then killed `npm run bdd` after 15 minutes, before PBI 399 let a repo set `command_timeout_minutes`,
   and PBI 376's @ac-4 scenarios each wait out the takeover's 30 seconds on every run,
-  so the first of them starts the script for all three faults at once and each scenario reads its own fault's run.
+  so the first of them starts the script for all three faults, one after another, and each scenario reads its own fault's run.
+  The first across all of cucumber-js's worker threads starts them, and each run leaves its result in a temp directory of the process's own, where a scenario on any worker reads it.
+  When each worker started its own three at once, beside the @ac-2 and @ac-3 runs, a cell ran out of its 4 GiB.
   The flake it found in PBI 157's takeover scenario was in the harness.
   When the first worker noticed its lost lock late,
   its board poll could take in a copy of the item PBI 17's steps had just queued.
@@ -2461,6 +2473,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and `repo.installation_id` with a unique `url`,
     which `migrate-cli.ts` upserts from the sources file.
     `backlog_source.cursor` holds Task 8's poll cursor.
+    `backlog_source.board_count`,
+    added by `029_board_count.sql`,
+    holds how many items Task 8's last board read held (PBI 520).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -2536,31 +2551,32 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   Write failing tests:**
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
+    With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item with an active `start_now` override,
-    then the final-stage group,
-    then the rest,
-    and within each group by claim priority,
+    then every item whose own `bug_label` is set,
+    then the rest (PBI 514).
+    Among the bug items,
+    and among the rest,
+    it picks the final-stage group first,
+    then by claim priority,
     1 first (PBI 320).
-    Within one claim priority,
-    at every priority and in the final-stage group or out of it,
-    it picks an item whose own `bug_label` is set first (PBI 378, PBI 491).
-    Then it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
-    Then it picks highest `priority`,
-    then lowest queue rank:
-    the `rank` in `value` of the item's latest active `move_up` or `move_down` override,
-    or else `backlog_rank` (PBI 265).
+    Within one bug label,
+    group and claim priority,
+    it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
+    Then it picks the lowest queue key:
+    the `at`, `rank` and `tie` in `value` of the item's latest active `move_up` or `move_down` override,
+    or else `issue_created_at` in seconds since 1970,
+    `backlog_rank` and the id (PBI 265, PBI 514).
+    The item `priority` column no longer counts.
     A move's `value` also names the item it passed,
-    as `passed`,
-    and which side of it the board had the moved item on when the move was made,
-    as `boardSide` (`ahead` or `behind`).
+    as `passed`.
     Once each poll has read the board,
-    `keepMovesInPlace` resets the key of a moved item that a board change left on the wrong side of the item it passed,
-    so it lands just beside that item again.
-    Where the board itself now has the two the other way round from `boardSide`,
-    it ends the move instead,
-    with every other active `move_up` and `move_down` on the item,
-    so no earlier move takes its place:
-    it sets each override's `cleared_at` and `cleared_cause = 'board_order'` (migration 016) and logs a `move_ended` event for each (PBI 311).
+    `keepMovesInPlace` resets the key of a moved item that a change left on the wrong side of the item it passed,
+    such as an older issue joining between them,
+    so it lands just beside that item again (PBI 311).
+    No board change ends a move (PBI 514).
+    A move that PBI 311's board check ended earlier keeps `cleared_cause = 'board_order'` (migration 016),
+    and Run detail still says so.
     It skips `held` items and items with an open dependency,
     which is any item whose `blocked_by` isn't empty.
     An answered item with a newer open question isn't claimable.
@@ -2648,6 +2664,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[] }>; // the issue itself, read directly (PBI 520)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -2793,6 +2810,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `listEligible` hands back every item it found as `board`,
       so the poller reads the board once a poll.
       `openDependencies` given the item's repo asks GitHub about that one issue and pages through no board.
+      `readIssue` reads one issue over REST,
+      `GET /repos/{owner}/{repo}/issues/{issue_number}`,
+      and answers whether it's closed and which labels it carries (PBI 520).
+      Any failed read throws, a 404 too, since GitHub answers 404 for a repo the App can no longer see.
+      With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -3071,7 +3093,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     not through `getItem`,
     and passes `openDependencies` the item's repo from it.
     An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
-    An item missing from that read is off the board.
+    An item missing from that read isn't withdrawn on that alone (PBI 520):
+    step 3 reads its issue through `readIssue`,
+    with the repo the item stores,
+    and withdraws it only if the issue is closed or has lost the opt-in label.
+    A read that fails or finds no issue leaves the item put, and the poll logs it.
+    A read that holds fewer than 90% of the items in `backlog_source.board_count`,
+    the count the last read held,
+    throws an error naming both counts before step 0,
+    so nothing is withdrawn or closed and the cursor stays put.
+    Every read's count is kept in `board_count`,
+    a short one's included,
+    so a board that really shrank is held to its new count by the next poll.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
   - reads `prState` for every InReview item,
@@ -3084,7 +3117,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     SignOff,
     NeedsInput,
     InReview or FeatureChangeRequest,
-    because `listEligible` can't see an item that lost its label or closed;
+    because `listEligible` can't see an item that lost its label or closed.
+    An item the poll's read left out is looked up by `readIssue` instead,
+    and one whose issue can't be read stays put until the next poll (PBI 520).
+    A Split parent's child therefore closes only on its own issue's word;
   - writes `openDependencies` into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,
@@ -4738,8 +4774,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     it adds `restarting: true` instead,
     so the cell finishes its stage and ends its claim at the stage boundary (PBI 301).
     A factory `drain` adds `restarting: true` the same way (PBI 379).
+    So does a red `main` (PBI 562):
+    while a `main_break` charged to an item still stands,
+    a cell that isn't a standing break's bug item's gets `restarting: true` and `mainRed: true`,
+    and the engine also ends its claim once Specify passes,
+    before it posts `scenarios_written`.
+    One whose open attempt is open-pr's, address's or pr-review's gets `stop: true` instead,
+    since each waits on CI that runs against the red `main`.
+    Its stopped report ends the claim,
+    the lease_expired recording `reason: "main_red"`,
+    and the next claim resumes that stage from the work-in-progress commit, its brief saying so.
+    Pr-review runs while the run is still at open-pr or address,
+    so when a stopped pr-review attempt is the run's last one, the base merge aside,
+    `/context` hands `resume` for pr-review,
+    and only pr-review's addresser is briefed to carry on from the work.
+    A release under a red `main` ends the claim too,
+    unless a stop-run override is on the item.
     With `stop` true,
-    `restarting` is left out.
+    `restarting` and `mainRed` are left out.
     The kill switch is either half of Task 13's definition:
     `FACTORY_KILL=1` or a `kill` override.
   - `POST /github-token` returns `{ token, expiresAt }`.
@@ -5577,27 +5629,36 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The override stays active until the item's end,
     so Floor and Run detail show the item's override badge.
   - `moveInQueue(c, itemId, "up" | "down", { reason, createdBy })` in `src/store/items.ts` logs a `move_up` or `move_down` override whose `value` is the item's new queue key:
-    `{ offset, tie }` when the item has a `backlog_rank`,
+    `{ at, offset, tie }` when the item has a `backlog_rank`,
     the rank kept as an offset from it so a board reorder that shifts the item and its neighbours alike carries the move with it,
-    or `{ rank, tie }` with an absolute rank when it has none.
+    or `{ at, rank, tie }` with an absolute rank when it has none.
+    `at` is an absolute issue creation time in seconds since 1970,
+    or null among items with none,
+    so neither a board reorder nor a newer issue changes the moved order (PBI 514).
+    A move stored before PBI 514 has no `at` and keeps the item's own.
     The queue is every Queued or answered item in the claim order,
     held and blocked ones included,
     so a held item keeps its new place once released.
     A move stays among the items with the same Start now,
+    bug label (PBI 514),
     final-stage group,
     claim priority,
-    bug-first standing (PBI 378),
-    Queued or answered,
-    and `priority`.
-    The claim order sorts by queue rank (nulls last),
+    and Queued or answered.
+    The claim order sorts by queue issue time,
+    then queue rank,
+    each nulls last,
     then tie:
-    an unmoved item's rank is its `backlog_rank` and its tie is its id read as a 128-bit number,
+    an unmoved item's issue time is its `issue_created_at`,
+    its rank is its `backlog_rank` and its tie is its id read as a 128-bit number,
     so no two keys are equal even when two backlog sources both rank from 1.
     A move's key lies strictly between the two items it lands between,
     worked out with exact decimals:
-    the midpoint rank where their ranks differ,
-    or the same rank and the midpoint tie where they're equal.
-    At an end it's one past the end neighbour.
+    the midpoint of the first part where their keys differ,
+    with no rank and the item's own tie after it,
+    or the same issue time and rank and the midpoint tie where only the ties differ.
+    At an end it's one second,
+    or one rank,
+    past the end neighbour.
     An item already at that end is logged and stays put.
     The board's order is never changed.
     An item not in the queue throws.
@@ -5715,6 +5776,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the item waits in Queued at its run's next stage,
     with no attempt stopped and no work-in-progress commit,
     and once the drain is cleared it's claimed again from that stage (PBI 379).
+    A red `main` drains the running cells the same way (PBI 562),
+    and the scheduler claims only the bug item of a standing `main_break` charged to an item,
+    even with the running count at current WIP and past the brake,
+    and nothing else until the break clears.
+    A run that ended its claim after Specify passes waits at `sign-off`,
+    and the cell its next claim starts asks for the sign-off from the branch and runs no agent.
     An attempt that fails with retries left ends the claim at that attempt boundary,
     so the item waits in Queued at the same stage,
     and once the drain is cleared it's claimed again there,
@@ -8518,6 +8585,20 @@ from spec §6 rows 1 to 7:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts` and `features/pbi-452-retro-files-or-comments.feature`.
+
+**The item page's Retro section (PBI 453).**
+`retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.
+- An item with no final stage, or whose latest Retro isn't recorded or given up, is `pending`,
+  except that an item in `Split` or `Abandoned` with no final stage gets no Retro (a split parent, or an item abandoned from `NotReady` or `Eligible`, for which `finalOfMove` returns null) and is `none`.
+  A given-up Retro is `given up` with its tries, and a closed item with no Retro row, such as one closed before Retros ran, is `none`.
+- A recorded Retro answers its two sections, and each improvement carries the `retro_filing` row for its place as `pbi`: the repo, the issue number, `filed` or `commented`, and its `issueUrl`.
+  An improvement not handled yet has a null `pbi`, and the primary key on `retro_filing` keeps each to one link.
+- A recorded Retro also answers `filing` from its `filed_at` and `filing_given_up_at`: `done` once `filed_at` is set, `given up` once `filing_given_up_at` is set, else `due`.
+  A null `pbi` under `done` or `given up` gets no later try: a code improvement of an item with no repo, a Retro migration 028 marked filed, or a filing given up after `MAX_TRIES`.
+- The SPA's `RetroSection` in `web/src/pages/RunDetail.tsx` draws it under a "Retro" heading.
+  It shows "The Retro is pending" until the Retro has run, then "What went well" and "What can be improved" as lists, each improvement with its kind, stage and record, then "Filed as" or "Commented on" and the link, or, with no link, "Not filed yet" while `filing` is `due` and "Not filed" once it is `done` or `given up`.
+  A Retro with no improvements says "Nothing to improve".
+- Tests: `src/control/retro-filing.test.ts`, `web/src/page.test.ts` and `features/pbi-453-item-page-retro-section.feature`.
 
 ---
 

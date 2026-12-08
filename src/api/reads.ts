@@ -11,7 +11,7 @@ import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
 import { issueRepos } from "../store/issues.ts";
-import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, nextUp } from "../store/items.ts";
+import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, mainIsRed, nextUp } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -140,7 +140,8 @@ export async function floor(pool: pg.Pool) {
   // take. It applies the same brake the scheduler does: at capacity, only work already in flight starts.
   const waitingCount = asked.length + featureChanges.length + reviews.length;
   const queue = await factoryQueue(pool);
-  const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS, { resumeOnly: waitingCount >= capacity });
+  // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
+  const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS, (await mainIsRed(pool)) ? { bugOnly: true } : { resumeOnly: waitingCount >= capacity });
   // PBI 320: each item's priority and group, an item in the group through a dependent included.
   const keys = await claimKeys(pool);
   // PBI 369: each item that failed its Definition of Done on main, since its move to Failed, and when the factory

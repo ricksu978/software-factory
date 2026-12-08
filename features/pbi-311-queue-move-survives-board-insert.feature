@@ -5,10 +5,9 @@ Feature: A queue move stays in place when a new issue lands on the board between
   it alike, such as a new issue at the top of the board. But a new issue that lands on the board between the moved
   item and the item it passed shifts one of the two and not the other, and today the move is lost: the moved item
   drops back behind the item it passed, or ahead of the item it moved down past.
-  With this item, a move holds its item ahead of, or behind, the item it passed for as long as the board keeps
-  those two in the order they had when the move was made, whatever else changes on the board. When a person puts
-  the two in the other order on the board itself, the board wins: the move ends, the queue follows the board, and
-  the item's page says the board change ended it.
+  With this item, a move holds its item ahead of, or behind, the item it passed, whatever else changes on the board.
+  PBI 514 has since taken the board's order out of the claim order: a person putting the two in the other order on
+  the board itself leaves the move in place too, where before the board won and the move ended.
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them. The board,
   GitHub and the cells are fakes. Every item a scenario names is Queued unless it says otherwise.
 
@@ -120,59 +119,60 @@ Feature: A queue move stays in place when a new issue lands on the board between
         | below the two     | Move up   | C     | smaller, so it goes first  | D    | "A", "C", "B" |
         | below the two     | Move down | B     | waiting on a design review | D    | "A", "C", "B" |
 
-  Rule: When a person puts the two items in the other order on the board itself, the board wins and the move ends
+  Rule: When a person puts the two items in the other order on the board itself, the move holds
+    # PBI 514 takes the board's order out of the claim order, so the board no longer wins and ends the move. These
+    # scenarios give the items issue creation times, as every poll of a real board does.
 
     @ac-4
-    Scenario: A person drags the moved-up item above the one it passed, and the board's order wins
+    Scenario: A person drags the moved-up item above the one it passed, and the move holds
       Given items "A", "B", "C" and "D" are Queued, in that board order
+      And the issues of items "A", "B", "C" and "D" were created in that order
       And the operator pressed "Move up" on item "D" with the reason "smaller, so it goes first"
       When a person reorders the board to "A", "D", "B", "C"
       And the poller reads the board
-      Then Floor's "Production Line" lists "A", "D", "B", "C" to claim, in that order
-      And item "D" has no active "Move up" override
-      And the override records when it ended
-      And item "D"'s page says its "Move up" was ended by a change to the board's order
+      Then Floor's "Production Line" lists "A", "B", "D", "C" to claim, in that order
+      And item "D" has an active "Move up" override
       And the factory asked the board to reorder nothing
 
     @ac-4
-    Scenario: A person drags the passed item below the moved-up item, and the board's order wins
+    Scenario: A person drags the passed item below the moved-up item, and the move holds
       Given items "A", "B", "C" and "D" are Queued, in that board order
+      And the issues of items "A", "B", "C" and "D" were created in that order
       And the operator pressed "Move up" on item "D" with the reason "smaller, so it goes first"
       When a person reorders the board to "A", "B", "D", "C"
       And the poller reads the board
       Then Floor's "Production Line" lists "A", "B", "D", "C" to claim, in that order
-      And item "D" has no active "Move up" override
-      And item "D"'s page says its "Move up" was ended by a change to the board's order
+      And item "D" has an active "Move up" override
 
     @ac-4
-    Scenario: A person drags the moved-down item below the one it passed, and the board's order wins
+    Scenario: A person drags the moved-down item below the one it passed, and the move holds
       Given items "A", "B", "C" and "D" are Queued, in that board order
+      And the issues of items "A", "B", "C" and "D" were created in that order
       And the operator pressed "Move down" on item "A" with the reason "waiting on a design review"
       When a person reorders the board to "B", "C", "A", "D"
       And the poller reads the board
-      Then Floor's "Production Line" lists "B", "C", "A", "D" to claim, in that order
-      And item "A" has no active "Move down" override
-      And the override records when it ended
-      And item "A"'s page says its "Move down" was ended by a change to the board's order
+      Then Floor's "Production Line" lists "B", "A", "C", "D" to claim, in that order
+      And item "A" has an active "Move down" override
       And the factory asked the board to reorder nothing
 
     @ac-4
-    Scenario: A person drags the passed item above the moved-down item, and the board's order wins
+    Scenario: A person drags the passed item above the moved-down item, and the move holds
       Given items "A", "B", "C" and "D" are Queued, in that board order
+      And the issues of items "A", "B", "C" and "D" were created in that order
       And the operator pressed "Move down" on item "A" with the reason "waiting on a design review"
       When a person reorders the board to "B", "A", "C", "D"
       And the poller reads the board
       Then Floor's "Production Line" lists "B", "A", "C", "D" to claim, in that order
-      And item "A" has no active "Move down" override
-      And item "A"'s page says its "Move down" was ended by a change to the board's order
+      And item "A" has an active "Move down" override
 
     @ac-4
-    Scenario: Once the board has ended a move, the item follows the board from then on
+    Scenario: A person reorders the board twice, and the move still holds
       Given items "A", "B", "C" and "D" are Queued, in that board order
+      And the issues of items "A", "B", "C" and "D" were created in that order
       And the operator pressed "Move up" on item "D" with the reason "smaller, so it goes first"
       When a person reorders the board to "A", "D", "B", "C"
       And the poller reads the board
-      And a person reorders the board to "A", "B", "C", "D"
+      And a person reorders the board to "D", "C", "B", "A"
       And the poller reads the board
-      Then Floor's "Production Line" lists "A", "B", "C", "D" to claim, in that order
-      And item "D" has no active "Move up" override
+      Then Floor's "Production Line" lists "A", "B", "D", "C" to claim, in that order
+      And item "D" has an active "Move up" override

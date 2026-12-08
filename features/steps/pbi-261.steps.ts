@@ -17,6 +17,7 @@ import { mainDefaults } from "../../src/worker/main-defaults.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { baseFiles, baseline, ctx as pollCtx, polled, setup, type Ctx as PollCtx } from "./pbi-12.steps.ts";
 import { gateIntoNotReady, moves } from "./pbi-149.steps.ts";
+import { noMove, pbi520 } from "./pbi-520.steps.ts";
 import { freshDb } from "./pbi-17.steps.ts";
 import {
   cellFor, commit, ctx as mainCtx, current, endFactory, git, poll as pollMain, readOr, runningIn, sha, startMain, write, type Ctx as MainCtx,
@@ -244,6 +245,8 @@ Then("the readiness judge was not asked about the line {string}", function (line
 });
 
 Then("the item's history shows no move {string}", long, async function (event: string) {
+  // PBI 520 holds its items on PBI 470's stand-in for GitHub.
+  if (pbi520(this)) return noMove(this, event);
   const c = pollCtx(this);
   polled(c);
   assert.equal(c.extIds.length, 1, `the scenario holds ${c.extIds.length} items`);

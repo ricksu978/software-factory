@@ -66,8 +66,10 @@ export type PolicyResults = { file: "pr-review" | "dod"; source: "repo" | "defau
 /**
  * A lease renewal's answer. `stop` cuts the stage short now (PBI 140). `restarting` says a restart is being prepared, so
  * the cell finishes the stage it's in, starts no further stage and ends its claim at that stage boundary (PBI 301).
+ * `mainRed` says a break on main stands and this isn't its bug item's cell (PBI 562): it comes with `restarting`, and
+ * also ends the claim once Specify passes, before the cell asks for sign-off.
  */
-export type LeaseAnswer = { stop: boolean; restarting?: boolean };
+export type LeaseAnswer = { stop: boolean; restarting?: boolean; mainRed?: boolean };
 
 export type CellApi = {
   /**
@@ -146,7 +148,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
   return {
     lease: async (opts) => {
       const a = await call("POST", "/lease", { generation: cfg.generation }, opts);
-      return { stop: a.stop === true, ...(a.restarting === true ? { restarting: true } : {}) };
+      return { stop: a.stop === true, ...(a.restarting === true ? { restarting: true } : {}), ...(a.mainRed === true ? { mainRed: true } : {}) };
     },
     context: () => call("GET", "/context"),
     githubToken: async () => (await call("POST", "/github-token", {})).token,
