@@ -282,8 +282,12 @@ Then("no commit pushed for the item is commit {string}", function (label: string
   assert.notEqual(git(c.root, "--git-dir", c.origin, "rev-parse", BRANCH), s, `the item's branch was pushed at ${label}`);
 });
 
+// PBI 515: a run of more than one claim counts its earlier claims' attempts too, as PBI 315's next claim keeps them.
 Then(/^(Green|address) ran 1 time$/, function (stage: string) {
-  assert.equal(started(cell(this), stage.toLowerCase()), 1);
+  const c = cell(this);
+  settled(c);
+  const all = [...(c.earlierCalls ?? []), ...c.calls].filter((x) => x.route === "/stage" && x.body.status === "started" && x.body.stageId === stage.toLowerCase());
+  assert.equal(all.length, 1, `${stage} ran ${all.length} times in the run`);
 });
 
 Then("address ran more than 1 time", function () {

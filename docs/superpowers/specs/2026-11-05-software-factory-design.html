@@ -849,7 +849,7 @@ stateDiagram-v2
   InProgress --> Failed: retry budget spent
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, a usage limit, or a later push cancelled the CI run a stage waits on
+  InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -1072,6 +1072,18 @@ stateDiagram-v2
     Floor's "Production Line" lists the items in this order,
 
     and marks each waiting bug item as coming first as a bug item (PBI 491).
+
+    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over,
+
+    and the next item in line is claimed instead,
+
+    until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
+
+    The control plane takes a start of waiting later than its own clock as its own clock,
+
+    since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
+
+    "Production Line" shows such an item as waiting on CI (PBI 515).
 
     An item that a final-stage item depends on,
 
@@ -2290,7 +2302,79 @@ stateDiagram-v2
 
       so it never goes back to stage 5 or uses up a retry,
 
-      and each commit gets its own 60 minutes (PBI 234)</td></tr>
+      and each commit gets its own 60 minutes (PBI 234).
+
+      A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
+
+      Its first read of CI on the commit answers running,
+
+      so the stage ends its claim,
+
+      reporting its attempt stopped with the commit and when it began waiting on it.
+
+      The attempt counts against no retries,
+
+      the item goes back to Queued at that stage through the event <code>ci_pending</code>,
+
+      pr-review included,
+
+      and the freed WIP slot starts the next item.
+
+      The scheduler passes the item over while CI on that commit is still running,
+
+      and claims it in its own place in the claim order once that run finishes.
+
+      Its next claim goes on from that CI read,
+
+      without the stage's agent running again:
+
+      a pass moves on as above,
+
+      address's resolving the threads its addresser marked fixed, unless a reviewer replied in one since,
+
+      and a failure goes back to stage 5.
+
+      A pass holds for that commit alone:
+
+      when the claim's merge of the base moved the head on from it,
+
+      the stage pushes the merged head and reads CI on it,
+
+      so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds,
+
+      and CI still running on that head ends the claim again.
+
+      Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.
+
+      The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
+
+      and records that tier without classifying the change again.
+
+      The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
+
+      CI reports a failure as soon as one check fails while others still run,
+
+      and the factory re-runs failed checks only once every check has finished,
+
+      so a failure while another check on the commit still runs counts as CI still running:
+
+      the stage ends its claim the same way, re-running nothing,
+
+      and the scheduler passes the item over until that check finishes.
+
+      A stage that ends its claim this way while a restart is being prepared, the factory drains or <code>main</code> is red
+
+      still goes back to Queued through <code>ci_pending</code>,
+
+      so its next claim reads CI rather than run the stage's agent again on a commit already pushed.
+
+      The 60 minutes run from when the stage began waiting on the commit, across claims,
+
+      so CI still running then makes the item claimable,
+
+      and its claim asks the pending-CI question.
+
+      A re-run's CI is still waited on inside the claim</td></tr>
 
       <tr><td class="num">8</td>
 

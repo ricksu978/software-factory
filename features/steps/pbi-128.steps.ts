@@ -187,8 +187,8 @@ export function threadsInBrief(c: Ctx, prompt: string) {
   return [...c.threads.filter((t) => !now.get(t.threadId)!.resolved && prompt.includes(t.threadId)), ...summaryFindingsInBrief(c, prompt)];
 }
 
-function greenStarts(run: CellCtx): number {
-  return run.calls.filter((x) => x.route === "/stage" && x.body.stageId === "green" && x.body.status === "started").length;
+function greenStarts(run: CellCtx, earlier: CellCtx["calls"] = []): number {
+  return [...earlier, ...run.calls].filter((x) => x.route === "/stage" && x.body.stageId === "green" && x.body.status === "started").length;
 }
 
 // Sets up the repo host, CI and the scripted agents on PBI 18's run. Called by the first step that needs them.
@@ -261,8 +261,9 @@ function install(world: object): Ctx {
     }
     if (a.agent === ADDRESSER) return answer(addresser(c, rec, a.cwd));
     const r = await base(a);
-    // Each Green attempt leaves a commit of its own, so a fix after failed CI has a new head.
-    if (run.stage === "green" && a.mode !== "judge") writeFileSync(join(a.cwd, "green.txt"), `attempt ${greenStarts(run)}\n`);
+    // Each Green attempt leaves a commit of its own, so a fix after failed CI has a new head. A later claim's attempts
+    // number on from the earlier claims' (PBI 515), so its Green's fix is a new head too.
+    if (run.stage === "green" && a.mode !== "judge") writeFileSync(join(a.cwd, "green.txt"), `attempt ${greenStarts(run, run.earlierCalls)}\n`);
     return r;
   };
   return c;
