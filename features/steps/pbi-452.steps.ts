@@ -284,7 +284,7 @@ When("the time comes to try the Retro's filing again", long, async function () {
 
 // ---- what was filed ----
 
-function filedIn(world: object, name: string): Issue[] {
+export function filedIn(world: object, name: string): Issue[] {
   return [...repo(world, name).issues.values()].filter((i) => i.filed).sort((a, b) => a.seq - b.seq);
 }
 

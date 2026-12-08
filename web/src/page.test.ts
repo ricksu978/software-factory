@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import type { ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
+import { issueUrl } from "../../src/core/links.ts";
 import { NO_ACCESS_TEXT, type Shell, type ShellPage } from "./shell.ts";
 
 let vite: ViteDevServer;
@@ -188,4 +189,41 @@ test("Run detail shows an unlock as an override badge, with who set it, when and
   const controls = { held: false, stoppable: false, requeueable: false };
   assert.match(render({ controls: { ...controls, unlockable: true } }), /<form aria-label="Controls"[\s\S]*>Unlock scenarios<\/button>/);
   assert.doesNotMatch(render({ controls: { ...controls, unlockable: false } }), /Unlock scenarios/);
+});
+
+test("Run detail's Retro section: pending until the Retro runs, then both parts with the PBI each improvement went to (PBI 453)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-12-06T12:00:00Z");
+  const base = {
+    item: { id: "i", external_id: "1", repo: "acme/shop", title: "t", state: "Done" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const render = (d: object) => renderToString(createElement(RunDetail, { data: { ...base, ...d }, zone: "UTC", now: at })).replace(/<!-- -->/g, "");
+  assert.doesNotMatch(render({}), />Retro</);
+  const pending = render({ retro: { state: "pending" } });
+  assert.match(pending, /<h2[^>]*>Retro<\/h2><p[^>]*>The Retro is pending/);
+  assert.doesNotMatch(pending, /What went well|What can be improved/);
+  assert.match(render({ retro: { state: "given up", tries: 8 } }), /given up after 8 calls/);
+  // The addresses are built, not written out, since the SPA's sources name no address with a host (PBI 278).
+  const shop7 = issueUrl("acme/shop", "7")!;
+  const factory300 = issueUrl("acme/factory", "300")!;
+  const esc = (u: string) => u.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const imp = { text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "Green attempt 1 transcript", about: "code" };
+  const recorded = render({ retro: { state: "recorded", filing: "due", wentWell: [{ text: "Specify was quick" }], canBeImproved: [
+    { ...imp, pbi: { repo: "acme/shop", number: 7, action: "filed", url: shop7 } },
+    { ...imp, text: "Review re-read", kind: "inefficiency", pbi: { repo: "acme/factory", number: 300, action: "commented", url: factory300 } },
+    { ...imp, text: "Not yet", pbi: null },
+  ] } });
+  assert.doesNotMatch(recorded, /pending/);
+  assert.match(recorded, /<h3[^>]*>What went well<\/h3><ul[^>]*><li>Specify was quick<\/li><\/ul>/);
+  assert.match(recorded, new RegExp(`<li>Green broke a lint rule <span[^>]*>mistake, at Green, in Green attempt 1 transcript</span>. Filed as <a[^>]*href="${esc(shop7)}">acme/shop#7</a></li>`));
+  assert.match(recorded, new RegExp(`<li>Review re-read [^]*?Commented on <a[^>]*href="${esc(factory300)}">acme/factory#300</a></li>`));
+  assert.match(recorded, /<li>Not yet [^<]*<span[^>]*>[^<]*<\/span>. Not filed yet.<\/li>/);
+  // Once the filing is done or given up, no later try files it.
+  for (const filing of ["done", "given up"]) {
+    assert.match(render({ retro: { state: "recorded", filing, wentWell: [], canBeImproved: [{ ...imp, text: "Not yet", pbi: null }] } }),
+      /<li>Not yet [^<]*<span[^>]*>[^<]*<\/span>. Not filed.<\/li>/);
+  }
+  assert.match(render({ retro: { state: "recorded", filing: "done", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
 });

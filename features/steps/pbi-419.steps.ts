@@ -32,11 +32,13 @@ import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { ctx as pbi284, heartbeatAMomentAgo } from "./pbi-284.steps.ts";
 import { ctx as pbi390, runInScratch, type Run } from "./pbi-390.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { inNestedSlot } from "../support/nested-runs.ts";
 
 const repo = process.cwd();
 const PBI_284_FEATURE = "features/pbi-284-api-bearer-auth-roles.feature";
 const INNER_TIMEOUT_MS = 5 * 60_000;
-const innerRun = { timeout: INNER_TIMEOUT_MS + 60_000 };
+// Room for the wait for a nested-run slot as well, behind PBI 376's runs, which can hold one for minutes.
+const innerRun = { timeout: INNER_TIMEOUT_MS + 30 * 60_000 };
 const ownerRun = { timeout: 6 * 60 * 60_000 };
 /**
  * How long before its worker's next tick a practice scenario that starts a worker ends. The end of the scenario gives up
@@ -350,7 +352,9 @@ async function runInner(world: object, pbi284Name?: string): Promise<Inner> {
     "--force-exit",
     ...features,
   ];
-  const out = await new Promise<{ status: number | null; out: string }>((resolve, reject) => {
+  // The inner run loads the whole suite, so it takes one of the suite's few nested-run slots
+  // (features/support/nested-runs.ts), and its own timeout starts once it has one.
+  const out = await inNestedSlot(() => new Promise<{ status: number | null; out: string }>((resolve, reject) => {
     const child = spawn(process.execPath, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
     const chunks: string[] = [];
     for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => chunks.push(b.toString()));
@@ -363,7 +367,7 @@ async function runInner(world: object, pbi284Name?: string): Promise<Inner> {
       clearTimeout(timer);
       resolve({ status, out: chunks.join("") });
     });
-  });
+  }));
   const lines = existsSync(records) ? readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   for (const l of lines) if (l.event === "pid") c.pids.push(l.pid);
   const report = existsSync(reportFile) ? readFileSync(reportFile, "utf8") : "";

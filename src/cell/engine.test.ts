@@ -1044,6 +1044,19 @@ describe("runCell", () => {
     assert.ok(h.started().filter((s) => s === "green").length > 1);
   });
 
+  // PBI 564: a standing break's bug item exists to make the base's failing tests pass, so it skips the base check.
+  test("a standing break's bug item charges a Definition of Done line the base shares, retries, and runs no base check", async () => {
+    const h = harness({ nextStage: "green", ctx: { fixesBreak: true } });
+    const log = join(h.root, "runs.txt");
+    h.deps.policies.dod = policy("dod", `- [ ] Unit tests pass. \`run: git rev-parse HEAD >> "${fwd(log)}"; echo 'not ok 1 - parses the config'; exit 1\`\n`);
+    const base = git(h.dir, "rev-parse", "origin/main");
+    assert.equal(await h.run(), "failed");
+    assert.equal(h.transitions().at(-1)!.event, "retries_exhausted");
+    assert.ok(h.transitions().every((t) => !t.question?.baseFailure));
+    assert.ok(h.started().filter((s) => s === "green").length > 1);
+    assert.ok(!readFileSync(log, "utf8").split("\n").includes(base));
+  });
+
   test("a line the base shares alongside a judged line that failed is retried, not blamed on the base", async () => {
     const h = harness({ nextStage: "green", script: (a) => {
       if (a.prompt.startsWith("# Definition of Done")) return { text: '{"index":2,"status":"failed","reason":"unclear"}' };
@@ -1705,6 +1718,29 @@ describe("runCell", () => {
     assert.equal(firstStarted.body.ciFailure?.sha, head);
   });
 
+  // PBI 564: CI on the base fails the same tests, but a standing break's bug item takes the failure back to Green.
+  test("a standing break's bug item sends a CI failure the base shares back to Green, without asking about the base", async () => {
+    const asked: (string | undefined)[] = [];
+    const h = harness({ ctx: { fixesBreak: true } });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: "failure", failedChecks: [] }));
+    h.deps.api.ciChecks = async (_sha, on) => (asked.push(on), [{ name: "ci", conclusion: "failure", url: "https://ci.example/1", failingTests: ["totals"] }]);
+    await h.run();
+    assert.ok(!asked.includes("base"));
+    assert.ok(h.transitions().every((t) => !t.question?.baseFailure));
+    const fixing = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started");
+    assert.equal(fixing.length, 2);
+    assert.ok(fixing[1]!.body.ciFailure?.sha);
+  });
+
+  test("an item that isn't a standing break's bug item asks about the base when CI on the base fails the same tests", async () => {
+    const h = harness();
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.transitions().at(-1)!.question?.baseFailure?.tests?.[0], "totals");
+    assert.equal(h.started().filter((s) => s === "green").length, 1);
+  });
+
   // PBI 420: the notes about a refused re-run go with the failed head, so the next claim's question still carries them.
   test("a claim that ends after a refused re-run hands its reason to the next claim's question about the unchanged commit (PBI 420)", async (t) => {
     t.mock.method(console, "error", () => {});
@@ -1994,6 +2030,67 @@ describe("runCell", () => {
     for (const a of green) assert.match(a.prompt, /already on the branch[\s\S]*carry on/i);
     assert.doesNotMatch(h.agentCalls.find((a) => a.stage === "self-review")!.prompt, /already on the branch/);
     assert.deepEqual(h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started").map((c) => c.body.attempt), [2]);
+  });
+
+  // PBI 562: a cell in Open PR that a red main stopped resumes Open PR from the work in progress it pushed.
+  test("open-pr resumed after a stop tells the agent its work is on the branch", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { stageAttempts: { "open-pr": 1 }, resume: { stageId: "open-pr", attempt: 1 } } });
+    assert.equal(await h.run(), "done");
+    const open = h.agentCalls.filter((a) => a.stage === "open-pr" && a.mode === "cell");
+    assert.ok(open.length);
+    assert.match(open[0].prompt, /already on the branch[\s\S]*carry on/i);
+  });
+
+  // PBI 562: a cell in address that a red main stopped resumes address from the work in progress it pushed.
+  test("address resumed after a stop tells the addresser its work is on the branch", async () => {
+    const h = harness({ nextStage: "address", ctx: { stageAttempts: { address: 1 }, resume: { stageId: "address", attempt: 1 },
+      trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "rename" }] } });
+    assert.equal(await h.run(), "done");
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt, /already on the branch[\s\S]*carry on/i);
+  });
+
+  // PBI 562: while main is red, a cell other than the bug item's ends its claim once Specify passes, before it asks for
+  // sign-off. The run records sign-off as its next stage, and the next claim asks for it from the pushed scenarios.
+  test("a cell told main is red passes specify, asks for no sign-off and releases its claim", async () => {
+    const h = harness({ nextStage: "specify", lease: async () => ({ stop: false, restarting: true, mainRed: true }) });
+    assert.equal(await h.run(), "restarting");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "specify").map((c) => c.body.status), ["started", "passed"]);
+    assert.ok(!h.transitions().length);
+    assert.equal(h.routes().at(-1), "/release");
+  });
+
+  test("a cell told only restarting still asks for sign-off once specify passes", async () => {
+    const h = harness({ nextStage: "specify", lease: async () => ({ stop: false, restarting: true }) });
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.transitions().at(-1).event, "scenarios_written");
+  });
+
+  test("a cell resumed at sign-off asks for it from the scenarios on the branch and runs no agent", async () => {
+    const h = harness({ nextStage: "sign-off" });
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "scenarios_written");
+    assert.match(t.question.body, /Scenarios for sign-off/);
+    assert.ok(t.lockedFiles.length > 0);
+    assert.ok(!h.agentCalls.some((a) => a.mode === "cell"));
+  });
+
+  // The claim merges the base first. With main moved since Specify, the head is a merge commit only this clone holds,
+  // and the sign-off's snapshot reads the scenarios at that commit from the repo host, so it must be pushed first.
+  test("a cell resumed at sign-off after main moved pushes the commit it asks sign-off at", async () => {
+    const h = harness({ nextStage: "sign-off" });
+    const other = join(h.root, "other");
+    git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "fix.txt"), "fix\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "main moves");
+    git(other, "push", "-q", "origin", "main");
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "scenarios_written");
+    assert.equal(git(h.origin, "rev-parse", `refs/heads/${BRANCH}`), t.scenariosSha);
   });
 
   // PBI 301: a restart being prepared lets the cell finish its stage. At the stage boundary it starts no further stage
@@ -2452,6 +2549,20 @@ describe("the PR review stage", () => {
     assert.doesNotMatch(openPr.prompt, /turned down/);
     const brief = h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt;
     assert.match(brief, /## Your last attempt failed\n\n- The Product Owner turned down your feature change request\. Keep empty orders refused\./);
+  });
+
+  // PBI 562: a pr-review attempt a red main stopped resumes as pr-review, so its addresser carries on from the work.
+  test("a claim resuming a stopped pr-review tells pr-review's addresser its work is on the branch, and open-pr's agent nothing", async () => {
+    const answers = [() => '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1',
+      (p: string) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`];
+    const h = harness({ nextStage: "open-pr", ctx: { resume: { stageId: "pr-review", attempt: 1 } },
+      script: async (a, stage) => {
+        if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "fixed\n"); return; }
+        return reviewer(answers)(a, stage);
+      } });
+    assert.equal(await h.run(), "done");
+    assert.doesNotMatch(h.agentCalls.find((a) => a.stage === "open-pr")!.prompt, /Carry on from the earlier work/);
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt, /already on the branch[\s\S]*carry on/i);
   });
 
   test("a claim resumed after an earlier claim's round 1 posts round 2, and the PR body states 2 rounds (PBI 318)", async () => {

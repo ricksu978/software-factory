@@ -29,13 +29,15 @@
 import { After, AfterAll, AfterStep, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
+import { inNestedSlot } from "../support/nested-runs.ts";
 import { moved, onFakeClocks } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
@@ -148,13 +150,18 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
     env.PBI376_PRACTICE_DIR = opts.practiceDir;
   }
   if (opts.fault) env[FAULT_ENV] = opts.fault;
-  const child = spawn("npm", ["run", "--silent", "bdd:repeat", "--", ...args], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
-  const out: string[] = [];
-  for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
-  const promise = new Promise<Result>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (code, signal) => resolve({ code, signal, out: out.join("") }));
-  });
+  const start = () => {
+    const child = spawn("npm", ["run", "--silent", "bdd:repeat", "--", ...args], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+    const out: string[] = [];
+    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
+    return new Promise<Result>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code, signal) => resolve({ code, signal, out: out.join("") }));
+    });
+  };
+  // A run of the repo's own scenarios loads the whole suite, so it takes one of the suite's few nested-run slots
+  // (features/support/nested-runs.ts). A practice project's run is small and doesn't.
+  const promise = opts.practiceDir ? start() : inNestedSlot(start);
   promise.catch(() => {});
   return promise;
 }
@@ -163,32 +170,59 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // whole 30 seconds before it fails, so the three one after another would take over 5 minutes of the 15 a cell gives
 // `npm run bdd`. The faults don't touch each other: every inner run starts its own Postgres and its own workers. So
 // the first of them starts the script for every fault with the same arguments, and each scenario reads the run made
-// with its own fault. Each script still runs its scenario back to back; only the three scripts overlap. A run no
-// scenario reads, as when only one of them is selected, is waited for once the suite ends. It isn't killed, because
-// the Postgres server each inner run starts outlives a killed run.
-const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
-/** The runs started ahead that no scenario has read yet, by fault and arguments. */
-const ahead = new Map<string, Run>();
-/** The arguments the runs for every fault have been started with, so a later scenario doesn't start them again. */
-const startedAhead = new Set<string>();
-const aheadKey = (fault: Fault, args: string[]) => JSON.stringify([fault, args]);
+// with its own fault, so the other two scenarios find theirs done or under way. A run no scenario reads, as when only
+// one of them is selected, is waited for once the suite ends. It isn't killed, because the Postgres server each inner
+// run starts outlives a killed run.
+// cucumber-js runs its workers as threads of one process, each with its own module state, so "the first of them" is
+// the first across every worker: the worker that makes the arguments' directory under AHEAD starts the runs, and
+// writes each one's result there as it ends, and a scenario on any worker reads its fault's result from there. The
+// three scripts run one after another, not at once. Each inner run loads the whole suite, and three of them beside
+// the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
+// "first-keeps-working" is left out until #571: its scenario is @local, so CI would run it ahead with nothing to read
+// it. Its scenario still runs it first, through `order` below. Put it back when #571 removes the tag.
+const FAULTS: Fault[] = ["never", "late"];
+/** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
+const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
+/** The runs this worker started ahead, which it waits for once the suite ends. */
+const startedHere: Promise<void>[] = [];
 
 function faultRun(fault: Fault, args: string[]): Run {
-  const argsKey = JSON.stringify(args);
-  if (!startedAhead.has(argsKey)) {
-    startedAhead.add(argsKey);
-    for (const f of FAULTS) ahead.set(aheadKey(f, args), startRepeat(args, { fault: f }));
+  const dir = join(AHEAD, createHash("sha256").update(JSON.stringify(args)).digest("hex").slice(0, 16));
+  mkdirSync(AHEAD, { recursive: true });
+  try {
+    mkdirSync(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    return readAhead(join(dir, `${fault}.json`));
   }
-  const key = aheadKey(fault, args);
-  const run = ahead.get(key) ?? startRepeat(args, { fault });
-  ahead.delete(key);
-  return run;
+  // The scenario's own fault first, then the others.
+  const order = [fault, ...FAULTS.filter((f) => f !== fault)];
+  const all = (async () => {
+    for (const f of order) {
+      // A script that couldn't start leaves its error as its output, so the scenario that reads it fails on it.
+      const r = await startRepeat(args, { fault: f }).catch((e: unknown): Result => ({ code: null, signal: null, out: String(e) }));
+      writeFileSync(join(dir, `${f}.json.tmp`), JSON.stringify(r));
+      renameSync(join(dir, `${f}.json.tmp`), join(dir, `${f}.json`));
+    }
+  })();
+  startedHere.push(all);
+  return readAhead(join(dir, `${fault}.json`));
+}
+
+/** The result a run started ahead writes to `file`, once it's there. */
+async function readAhead(file: string): Promise<Result> {
+  const until = Date.now() + REPEAT_TIMEOUT_MS;
+  while (!existsSync(file)) {
+    if (Date.now() > until) throw new Error(`no run started ahead wrote ${file}`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const result = JSON.parse(readFileSync(file, "utf8")) as Result;
+  rmSync(file, { force: true });
+  return result;
 }
 
 AfterAll({ timeout: REPEAT_TIMEOUT_MS }, async function () {
-  const left = [...ahead.values()];
-  ahead.clear();
-  await Promise.allSettled(left);
+  await Promise.allSettled(startedHere.splice(0));
 });
 
 async function repeat(world: object, args: string[]): Promise<void> {
@@ -414,8 +448,11 @@ After({ tags: "@pbi-157 or @pbi-435" }, async function () {
 
 // "first-keeps-working": the first worker's lock client swallows its own error and end, and answers queries once dead.
 // The worker also asks Postgres through its pool whether its lock session still holds the lock (PBI 435), so the first
-// worker's pool clients answer that question for a dead lock session as Postgres would were the session still alive:
+// worker's pool clients answer that question for the lock session as Postgres would were the session still alive:
 // it holds the lock. Without that, the worker hears of its lost lock from the pool and stops, and the fault is gone.
+// The lock session is known by its pid from its first lock query, not from its error or end: those reach the client
+// late (PBI 435), and a pool check in between would hear the truth. Any lock-client query that fails is swallowed the
+// same way and marks the client dead, as when the timed check's `select 1` is under way when Postgres ends the session.
 type Patched = { query: pg.Client["query"]; emit: pg.Client["emit"] };
 let patched: Patched | undefined;
 
@@ -427,28 +464,36 @@ Before({ tags: "@pbi-157" }, function () {
   const original = patched;
   const lockClients = new WeakSet<object>();
   const dead = new WeakSet<object>();
-  const deadPids = new Set<number>();
+  const lockPids = new Set<number>();
   const firstApp = () => p157(world).workers.find((w) => w.name === "first")?.app;
+  const deadAnswer = { rows: [{ locked: false }], rowCount: 1 };
   proto.query = function (this: pg.Client, ...args: unknown[]) {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
-    if (app && app === firstApp() && text.includes("pg_try_advisory_lock")) lockClients.add(this);
-    if (dead.has(this)) return Promise.resolve({ rows: [{ locked: false }], rowCount: 1 });
+    if (app && app === firstApp() && text.includes("pg_try_advisory_lock")) {
+      lockClients.add(this);
+      const own = (this as unknown as { processID?: number | null }).processID;
+      if (own) lockPids.add(own);
+    }
+    if (dead.has(this)) return Promise.resolve(deadAnswer);
     const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
     const pid = Number(values?.[0]);
-    if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && deadPids.has(pid)) {
+    if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && lockPids.has(pid)) {
       const held = { rows: [{ "?column?": 1 }], rowCount: 1 };
       const cb = args.find((a) => typeof a === "function") as ((e: Error | null, r: unknown) => void) | undefined;
       if (cb) return void setImmediate(() => cb(null, held));
       return Promise.resolve(held);
     }
-    return (original.query as (...a: unknown[]) => unknown).apply(this, args);
+    const out = (original.query as (...a: unknown[]) => unknown).apply(this, args);
+    if (!lockClients.has(this) || !(out instanceof Promise)) return out;
+    return out.catch(() => {
+      dead.add(this);
+      return deadAnswer;
+    });
   } as pg.Client["query"];
   proto.emit = function (this: pg.Client, event: string | symbol, ...args: unknown[]) {
     if (lockClients.has(this) && (event === "error" || event === "end")) {
       dead.add(this);
-      const pid = (this as unknown as { processID?: number | null }).processID;
-      if (pid) deadPids.add(pid);
       return true;
     }
     return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
