@@ -7,6 +7,7 @@ import type { SplitDeps } from "../../src/gate/split.ts";
 import type { Judge as GateJudge } from "./pbi-13.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { resumesFrom as cellResumesFrom } from "./pbi-18.steps.ts";
+import { itemPrClosed, pbi520 } from "./pbi-520.steps.ts";
 
 // Shares PBI 4's database. Each scenario starts with empty item, source, repo and user tables, a fake board, a fake
 // repo host holding one repo with valid readiness files, and a judge whose answer the steps set. The poller loads
@@ -315,6 +316,8 @@ Then("the board item has no comment", async function () {
 });
 
 Then("the item's PR is closed", function () {
+  // PBI 520 holds its items on PBI 470's stand-in for GitHub.
+  if (pbi520(this)) return itemPrClosed(this);
   const c = ctx(this);
   polled(c);
   assert.equal(pr(c).open, false);

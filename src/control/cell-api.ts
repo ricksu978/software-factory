@@ -14,7 +14,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, LEASE_RAN_OUT, renewLease, transitionItem } from "../store/items.ts";
+import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, renewLease, transitionItem } from "../store/items.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -255,7 +255,14 @@ function baseFailure(v: unknown): { sha: string; tests: string[]; base?: string 
 /** What's set over a running cell when it renews its lease: a pause of the factory or of its backlog, the kill switch, a restart being prepared, a drain, an operator's stop on its run. */
 export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; stopRun: boolean;
   /** The factory drains (PBI 379). It ends the cell's claim at the next stage boundary, as a restart being prepared does. */
-  drain?: boolean };
+  drain?: boolean;
+  /**
+   * PBI 562: a break on main stands and the cell isn't a standing break's bug item's. It ends the cell's claim at the
+   * next stage boundary, as a drain does, Specify's end before the sign-off included. `atCiStage` is the cell's open
+   * attempt being Open PR's, address's or PR review's, each of which waits on CI that runs against the red main, so a
+   * break stops it now instead.
+   */
+  mainRed?: boolean; atCiStage?: boolean };
 
 /**
  * What a lease renewal tells a running cell. `stop` cuts the cell's stage short now: a pause, the kill switch or an
@@ -263,13 +270,18 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
  * stage it's in, start no further stage and end its claim at that stage boundary. Nor does a drain, which gives the
  * cell the same word (PBI 379). A stop outranks both.
  */
-export function leaseAnswer(set: LeaseOverrides): { stop: boolean; restarting: boolean } {
-  const stop = set.kill || set.pause || set.stopRun;
-  return { stop, restarting: (set.restart || set.drain === true) && !stop };
+export function leaseAnswer(set: LeaseOverrides): { stop: boolean; restarting: boolean; mainRed: boolean } {
+  const mainRed = set.mainRed === true;
+  const stop = set.kill || set.pause || set.stopRun || (mainRed && set.atCiStage === true);
+  return { stop, restarting: (set.restart || set.drain === true || mainRed) && !stop, mainRed: mainRed && !stop };
 }
 
-/** The lease route's reply. It names `restarting` only while a restart is being prepared or the factory drains, so it's `{ ok, stop }` otherwise. */
-const leaseReply = (a: { stop: boolean; restarting: boolean }) => ({ ok: true, stop: a.stop, ...(a.restarting ? { restarting: true } : {}) });
+/**
+ * The lease route's reply. It names `restarting` only while a restart is being prepared, the factory drains or main is
+ * red, and `mainRed` only for the last, so it's `{ ok, stop }` otherwise.
+ */
+const leaseReply = (a: { stop: boolean; restarting: boolean; mainRed: boolean }) =>
+  ({ ok: true, stop: a.stop, ...(a.restarting ? { restarting: true } : {}), ...(a.mainRed ? { mainRed: true } : {}) });
 
 /**
  * Ends the claim of a cell that stopped under a restart being prepared (PBI 140), or that ended at a stage boundary
@@ -279,18 +291,32 @@ const leaseReply = (a: { stop: boolean; restarting: boolean }) => ({ ok: true, s
  * a restart is being prepared, which a later claim reads to resume a stopped attempt, and `drain: true` under a drain.
  */
 async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary: boolean): Promise<boolean> {
-  const set = await c.query<{ restart: boolean; drain: boolean }>(
-    `with o as (select kind from override where cleared_at is null and scope = 'factory' and (expires_at is null or expires_at > $1))
-     select exists (select from o where kind = 'restart') as restart, exists (select from o where kind = 'drain') as drain`,
-    [now],
+  const set = await c.query<{ restart: boolean; drain: boolean; stop_run: boolean }>(
+    `with o as (select scope, kind, target_id from override where cleared_at is null and (expires_at is null or expires_at > $1))
+     select exists (select from o where scope = 'factory' and kind = 'restart') as restart,
+            exists (select from o where scope = 'factory' and kind = 'drain') as drain,
+            exists (select from o where scope = 'item' and target_id = $2 and kind = 'stop_run') as stop_run`,
+    [now, run.item_id],
   );
-  const { restart, drain } = set.rows[0];
-  if (!restart && !(boundary && drain)) return false;
+  const { restart, drain, stop_run } = set.rows[0];
+  // PBI 562: while main is red, a cell other than the bug item's ends its claim at a stage boundary, or once it
+  // stopped at Open PR, address or PR review and pushed its work in progress. An operator's stop on its run keeps the claim, as above.
+  const red = !stop_run && (await redFor(c, run.item_id));
+  if (!restart && !(boundary && drain) && !red) return false;
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : "drain", ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : "main_red", ...(drain ? { drain: true } : {}) });
   return true;
+}
+
+/** PBI 562: a draining break on main stands and the item isn't the bug item of a standing break. */
+async function redFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
+  return (await c.query<{ red: boolean }>(
+    `select exists (select from main_break b where ${DRAINING_BREAK})
+       and not exists (select from main_break where cleared_at is null and bug_item_id = $1) as red`,
+    [itemId],
+  )).rows[0].red;
 }
 
 /** What's set over a running cell now: the overrides a lease renewal answers with, and that a release reads too. */
@@ -307,7 +333,10 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
     [run.item_id, run.source_id, now],
   );
   const set = r.rows[0];
-  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run };
+  const mainRed = await redFor(c, run.item_id);
+  const atCiStage = mainRed && (await c.query(
+    "select 1 from stage_run where run_id = $1 and stage_id in ('open-pr', 'address', 'pr-review') and status = 'started' limit 1", [run.run_id])).rowCount === 1;
+  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage };
 }
 
 const routes: Record<string, Route> = {
@@ -375,7 +404,7 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the 60-minute cap runs from then.
-    const last = await c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null } | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
@@ -388,15 +417,23 @@ const routes: Record<string, Route> = {
          exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_superseded'
                    and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as superseded
        from stage_run s where s.run_id = $1 and s.stage_id = $2 order by s.attempt desc limit 1`,
-      [run.run_id, run.next_stage, run.item_id],
+      [run.run_id, stageId, run.item_id],
     );
-    const l = last.rows[0];
+    const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
+      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (x.message !== LEASE_RAN_OUT || x.restarted);
+    const l = (await lastAt(run.next_stage)).rows[0];
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes.
     const ciWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}) } : null;
-    const stopped = l?.status === "stopped" && !l.superseded && !ciWait && l.message !== UNLOCK_STOPPED
-      && (l.message !== LEASE_RAN_OUT || l.restarted);
-    const resume = stopped ? { stageId: run.next_stage, attempt: l.attempt } : null;
+    let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
+    // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
+    // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
+    if (!resume && !ciWait && (run.next_stage === "open-pr" || run.next_stage === "address")) {
+      const newest = await c.query<{ stage_id: string }>(
+        "select stage_id from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1", [run.run_id]);
+      const p = newest.rows[0]?.stage_id === "pr-review" ? (await lastAt("pr-review")).rows[0] : undefined;
+      if (resumable(p)) resume = { stageId: "pr-review", attempt: p!.attempt };
+    }
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
     // attempt with that attempt's findings, as a retry within one claim would.

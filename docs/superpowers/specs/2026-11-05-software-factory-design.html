@@ -568,6 +568,24 @@ flowchart LR
 
       A change made on the board while a poll runs reaches the item by the end of the next poll.
 
+      Being left out of that read withdraws nothing (PBI 520).
+
+      An item the factory holds that the read leaves out has its own issue read,
+
+      and is withdrawn only if that issue is closed or has lost the opt-in label.
+
+      If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
+
+      A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
+
+      before anything is withdrawn or closed,
+
+      so the next poll reads the board again.
+
+      The source keeps each read's count, a short one's included,
+
+      so a board that really shrank is read in full by the next poll and held to that count.
+
       Each backlog system gets its own adapter,
 
       described below.
@@ -2253,6 +2271,18 @@ stateDiagram-v2
       CI still pending 60 minutes after the cell began waiting on a commit goes to Needs input,
 
       with a question naming each check still pending.
+
+      While a break on main stands, as Red main in §10 describes,
+
+      a cell in Open PR, address or PR review doesn't wait for CI:
+
+      its lease renewal tells it to stop,
+
+      it pushes its work in progress,
+
+      and its next claim resumes the stage from that commit once main passes (PBI 562).
+
+      The bug item's own cell waits as usual.
 
       A timeout isn't a CI failure,
 
@@ -6983,6 +7013,46 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the factory fixes <code>main</code> before it builds anything more.
 
+    While the break stands,
+
+    the bug item gets a slot even when the running count is at current WIP,
+
+    and the scheduler claims no other item, however many slots are free (PBI 562).
+
+    A break whose bug item isn't filed yet lets nothing be claimed.
+
+    Every running cell but the bug item's drains.
+
+    Its lease renewals tell it to carry on and end its claim at its next stage boundary,
+
+    as a drain does,
+
+    and once Specify passes it ends its claim before it asks for sign-off.
+
+    The item waits in Queued at sign-off,
+
+    and its next claim asks for the sign-off from the scenarios already on the branch.
+
+    A cell in Open PR, address or PR review is told to stop instead,
+
+    since the CI it waits for runs against the red main.
+
+    It pushes its work in progress,
+
+    and on its next claim the item resumes that stage from that commit.
+
+    The bug item's own cell carries on and keeps its claim across stage boundaries.
+
+    Once CI passes on a later <code>main</code> commit the break clears,
+
+    and the scheduler claims items under the WIP limit again,
+
+    the bug item's cell counting as running.
+
+    A break recorded with no item charged gets no bug item,
+
+    so it drains nothing.
+
     When the first parent failed the same checks,
 
     <code>main</code> was already red and the merge isn't to blame.
@@ -9692,7 +9762,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       which is Failed when main is still red after its merge.
 
-      Decided 2026-11-14 with PBI 255</td>
+      Decided 2026-11-14 with PBI 255.
+
+      While the break stands its bug item gets a slot over the WIP limit,
+
+      nothing else is claimed,
+
+      and every other cell ends its claim at its next stage boundary,
+
+      or stops at once in Open PR.
+
+      Decided 2026-12-07 with PBI 562</td>
 
       <td>§6,
 

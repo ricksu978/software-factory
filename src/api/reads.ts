@@ -13,7 +13,7 @@ import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow,
 import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { issueRepos } from "../store/issues.ts";
-import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, nextUp } from "../store/items.ts";
+import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, mainIsRed, nextUp } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -145,7 +145,9 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
   // claimable, as the scheduler skips them, and their rows say they wait on CI.
   const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date());
-  const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS, { resumeOnly: waitingCount >= capacity, skip: onCi });
+  // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
+  const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS,
+    (await mainIsRed(pool)) ? { bugOnly: true, skip: onCi } : { resumeOnly: waitingCount >= capacity, skip: onCi });
   // PBI 320: each item's priority and group, an item in the group through a dependent included.
   const keys = await claimKeys(pool);
   // PBI 369: each item that failed its Definition of Done on main, since its move to Failed, and when the factory

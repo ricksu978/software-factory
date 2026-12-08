@@ -360,6 +360,43 @@ describe("scheduler", dbTest, () => {
     assert.equal(backlog.filed.length, 0);
   });
 
+  // PBI 562: while a break stands, its bug item gets a slot over the WIP limit, and nothing else is claimed.
+  // The break is charged to item 480, whose merge broke main. `charged` false records main red with no item to charge.
+  const standingBreak = async (bugItemId: string | null, charged = true) =>
+    db.pool.query("insert into main_break (repo_id, branch, merge_sha, failed_checks, bug_item_id, at, item_id) values ($1, 'main', 'm1', '[]', $2, $3, $4)",
+      [repoId, bugItemId, NOW, charged ? await item("480", "Failed") : null]);
+
+  test("while main is red, the bug item is claimed over the WIP limit and past the brake, and nothing else (PBI 562)", async () => {
+    await item("1", "InProgress", `lease_owner = 'c', lease_expires = '${new Date(NOW.getTime() + 60_000).toISOString()}'`);
+    await db.pool.query("update wip_policy set review_capacity = 0");
+    const other = await item("2", "Queued", "issue_created_at = '2026-09-01'");
+    const bug = await item("3", "Queued", "issue_created_at = '2026-09-02'");
+    await standingBreak(bug);
+    await run();
+    assert.equal((await state(bug)).state, "InProgress");
+    assert.equal((await state(other)).state, "Queued");
+    await db.pool.query("update wip_policy set current_wip = 5");
+    await run();
+    assert.equal(started.length, 1);
+    assert.equal((await state(other)).state, "Queued");
+  });
+
+  test("while main is red with its bug item not yet filed, nothing is claimed (PBI 562)", async () => {
+    const other = await item("2", "Queued");
+    await standingBreak(null);
+    await db.pool.query("update wip_policy set current_wip = 3");
+    await run();
+    assert.deepEqual(started, []);
+    assert.equal((await state(other)).state, "Queued");
+  });
+
+  test("a break with no item charged, which gets no bug item, holds no claim back (PBI 562)", async () => {
+    const other = await item("2", "Queued");
+    await standingBreak(null, false);
+    await run();
+    assert.equal((await state(other)).state, "InProgress");
+  });
+
   test("a bug item stops coming first once main is green again (PBI 255)", async () => {
     const charged = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
     await run();

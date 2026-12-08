@@ -11,7 +11,7 @@ import type { ItemEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
-import { claimNext, expireLeases, overrideItem, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { claimNext, expireLeases, mainIsRed, overrideItem, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -702,7 +702,7 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
 }
 
 /**
- * Starts a cell for each free slot under the WIP limit, so a live raise of current WIP fills the new slots in one tick
+ * While main is red, claims only the bug item of a standing break, over the WIP limit (PBI 562). Otherwise starts a cell for each free slot under the WIP limit, so a live raise of current WIP fills the new slots in one tick
  * (PBI 177). With the running count at or over the limit, a lowered one, it starts nothing and stops nothing (spec §7,
  * Damping). Nothing starts while usage is paused or any run waits for its usage reset, as spec §7 requires. While the
  * waiting count is at review_capacity, only work already in flight starts. A pin failure or a failed start ends the
@@ -724,6 +724,16 @@ async function startNext(d: TickDeps, result: TickResult) {
   )).rows[0];
   if (counts.resuming) return;
 
+  // PBI 562: while a break on main stands, its bug item is claimed even with the running count at current WIP, and past
+  // the waiting-count brake, and no other item is claimed. Once the bug item is running, nothing is claimable, so it's
+  // claimed once. A break whose bug item isn't filed yet claims nothing. The slot over the limit is the bug item's alone:
+  // its cell counts as running, so once main passes, items are claimed only under the limit again.
+  // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other.
+  if (await mainIsRed(d.pool)) {
+    const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+    while (await startOne(d, { bugOnly: true, skip }, result));
+    return;
+  }
   const resumeOnly = counts.waiting >= policy.review_capacity;
   let free = policy.current_wip - counts.running;
   if (free <= 0) return;
@@ -734,6 +744,10 @@ async function startNext(d: TickDeps, result: TickResult) {
     if (!(await startOne(d, { resumeOnly, skip }, result))) return;
   }
 }
+
+/** The waiting-count brake, main-red bug-only claims (PBI 562), and the items passed over while CI on their stage's
+ * commit still runs (PBI 515). */
+type ClaimOpts = { resumeOnly?: boolean; bugOnly?: boolean; skip: Set<string> };
 
 /** Claims and starts one cell. False when nothing more should start this tick. */
 async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<boolean> {
@@ -790,9 +804,6 @@ async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | nul
   await d.pool.query("update run set execution_name = $2 where id = $1", [claim.runId, name]);
   return name;
 }
-
-/** The waiting-count brake, and the items passed over while CI on their stage's commit still runs (PBI 515). */
-type ClaimOpts = { resumeOnly: boolean; skip: Set<string> };
 
 async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
   return withTx(d.pool, async (c) => {
