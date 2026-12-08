@@ -318,7 +318,9 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
     const itemId = typeof b.itemId === "string" && b.itemId ? b.itemId : null;
     const reason = text(b.reason);
     const known = itemId ? ITEM_KINDS.includes(kind) : FACTORY_KINDS.includes(kind);
-    if (!known || !reason || (itemId !== null && !UUID.test(itemId))) throw new Refused(400, "an override needs a kind that fits its scope and a reason");
+    if (!known || !reason) throw new Refused(400, "an override needs a kind that fits its scope and a reason");
+    // PBI 461: an item id that isn't a uuid names no item, so it's answered as an unknown one and never reaches Postgres.
+    if (itemId !== null && !UUID.test(itemId)) throw new Refused(404, "no such item");
     if (kind === "wip" && !(Number.isInteger(b.value) && (b.value as number) >= 1)) throw new Refused(400, "a WIP pin's value is a whole number of at least 1");
     if (itemId) {
       const state = (await d.pool.query<{ state: string }>("select state from item where id = $1", [itemId])).rows[0]?.state;
