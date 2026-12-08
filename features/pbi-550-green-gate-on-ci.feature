@@ -94,7 +94,7 @@ Feature: Green's gate lets CI run the full suite on its pushed commit, so the ce
       And the item doesn't move to Failed
       And the item doesn't move to NeedsInput
 
-    @ac-2 @db
+    @ac-2 @db @regression
     Scenario: The WIP slot Green freed starts the next item
       Given the control plane is running with a fake board
       And the factory has 1 WIP slot
@@ -106,7 +106,7 @@ Feature: Green's gate lets CI run the full suite on its pushed commit, so the ce
       And item "B" is "InProgress"
       And a cell has started for item "B"
 
-    @ac-2 @db
+    @ac-2 @db @regression
     Scenario: An item at Green whose pushed commit still has CI running is passed over, even first in line
       Given the control plane is running with a fake board
       And an operator "octo" is signed in
@@ -187,7 +187,7 @@ Feature: Green's gate lets CI run the full suite on its pushed commit, so the ce
     Background:
       Given the repo's Definition of Done line 1 is "Tests pass. `run: npm test` `ci: ci`"
 
-    @ac-5 @db
+    @ac-5 @db @regression
     Scenario: An item at Green whose CI is still running is passed over at 59 minutes and claimed at 60
       Given the control plane is running with a fake board
       And the factory has 2 WIP slots

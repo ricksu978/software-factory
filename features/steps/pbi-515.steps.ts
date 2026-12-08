@@ -48,6 +48,7 @@ import { ctx as pr128, raise, review, type Ctx as ReviewCtx } from "./pbi-128.st
 import { checksNow, install as install233 } from "./pbi-233.steps.ts";
 import { addRule, checksAt, ctx as ci292, install as install292, keyOf, settled, shaOf } from "./pbi-292.steps.ts";
 import { install as install423, nextClaim, pushWhileWaiting, runNextClaim } from "./pbi-423.steps.ts";
+import { pbi550 } from "./pbi-550.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -402,6 +403,8 @@ function assertEndedOnRunningCi(world: object, calls: Call[], claim: number, lab
 }
 
 Then("the cell ended its claim while CI on {string} was still running", function (label: string) {
+  // PBI 550's Green ends its claim on running CI on a commit its own steps label.
+  if (pbi550.active(this)) return pbi550.endedOnRunningCi(this, label);
   const run = cell(this);
   settled(run);
   assertEndedOnRunningCi(this, run.calls, mine(this).claim, label);
@@ -541,6 +544,7 @@ Then("the next claim's first stages, in order, were:", function (table: DataTabl
 });
 
 Then("in the next claim the cell waited on CI for {string} no more than {int} minute", function (label: string, n: number) {
+  if (pbi550.active(this)) return pbi550.waitedNoMoreThan(this, label, n);
   const calls = nextClaim(this).calls;
   const sha = shaOf(this, label);
   const reads = mine(this).answers.filter((a) => a.claim === 2 && a.sha === sha);
