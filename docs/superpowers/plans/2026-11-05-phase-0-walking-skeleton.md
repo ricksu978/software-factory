@@ -889,7 +889,8 @@ A task that touches one of them follows this section and does not restate it.
       so `startTestDb` can start a server in the command (PBI 22,
       Global Constraints).
       It is passed only when the image sets it.
-      `BDD_WORKERS` is passed only when the image sets it, too.
+      `BDD_WORKERS` is passed only when the image sets it, too,
+      so the gates' `npm run bdd` runs in the cell's 2 workers (PBI 559).
       `cell/Dockerfile` sets it to 2,
       so a full `npm run bdd` fits under the cell's 4 GiB memory cap (PBI 519):
       #548 measured a 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed.
@@ -1397,7 +1398,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   the report Task 10 reads.
   PBI 390 runs it through `scripts/bdd.ts` (`src/bdd/run.ts`),
   which starts cucumber-js with `--parallel` and the count `BDD_WORKERS` sets,
-  4 when it's unset (the cell image sets 2, PBI 519),
+  4 when it's unset
+  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 4 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
