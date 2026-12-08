@@ -35,6 +35,10 @@ export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "req
       }
       return out;
     },
+    async openIssues() {
+      // PBI 547: not built yet.
+      return [];
+    },
     async fileIssue(repo, { title, body, labels }) {
       const { data } = await (await client()).request("POST /repos/{owner}/{repo}/issues", { ...parts(repo), title, body, labels });
       return data.number as number;

@@ -102,6 +102,9 @@ describe("filing a Retro", dbTest, () => {
       async issuesWithLabel(repo, label) {
         return t.issues.filter((i) => i.repo === repo && i.labels.includes(label));
       },
+      async openIssues(repo) {
+        return t.issues.filter((i) => i.repo === repo && i.open);
+      },
       async fileIssue(repo, p) {
         if (t.refuse > 0 && t.refuse--) throw new Error("502");
         const number = 1000 + t.issues.length;

@@ -46,6 +46,8 @@ export type RepoLabel = { name: string; color: string; description: string };
 export interface RetroTracker {
   /** Every issue in `repo` carrying `label`, open and closed. */
   issuesWithLabel(repo: string, label: string): Promise<RetroIssue[]>;
+  /** PBI 547: every open issue in `repo`, whatever its labels. */
+  openIssues(repo: string): Promise<RetroIssue[]>;
   /** Files an issue in `repo` with these labels, and answers its number. Throws when the repo refuses it. */
   fileIssue(repo: string, p: { title: string; body: string; labels: string[] }): Promise<number>;
   /** Adds a comment to issue `number` in `repo`. */
