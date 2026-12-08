@@ -7130,6 +7130,12 @@ from spec §6 rows 1 to 7:
   answering 403 when it's forbidden and 409 when it's ignored.
   `POST /v1/overrides` is for operators and `POST /v1/users` for owners,
   who name a user by an http or https issuer and a subject.
+  Every route that names an item,
+  in its path or as an override's `itemId`,
+  answers an id that isn't a uuid with 404 "no such item",
+  as it answers an unknown item,
+  before it sends any query (PBI 461).
+  An override with a kind that doesn't fit its scope or no reason is still 400 first.
   An override may be a factory WIP pin,
   kind `wip` with the limit as its value,
   which clears the pin before it.

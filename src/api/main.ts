@@ -286,7 +286,9 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
     const id = c.req.param("id");
     const rewriteId = text((await body(c)).rewrite);
     if (!UUID.test(id)) throw new Refused(404, "no such item");
-    if (!UUID.test(rewriteId)) throw new Refused(400, "name the proposed rewrite to accept");
+    if (!rewriteId) throw new Refused(400, "name the proposed rewrite to accept");
+    // PBI 461: a rewrite id that isn't a uuid names no proposal, so it's answered as an unknown one.
+    if (!UUID.test(rewriteId)) throw new Refused(404, "no such proposed rewrite");
     if (!d.rewrites) throw new Refused(503, "the API can't edit the board, so no rewrite can be accepted");
     const out = await acceptProposedRewrite(d.pool, d.rewrites, { itemId: id, rewriteId, userId: user.id, login: user.github_login ?? undefined, at: now() });
     if (out.outcome === "refused") throw new Refused(out.status, out.text);
@@ -318,7 +320,9 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
     const itemId = typeof b.itemId === "string" && b.itemId ? b.itemId : null;
     const reason = text(b.reason);
     const known = itemId ? ITEM_KINDS.includes(kind) : FACTORY_KINDS.includes(kind);
-    if (!known || !reason || (itemId !== null && !UUID.test(itemId))) throw new Refused(400, "an override needs a kind that fits its scope and a reason");
+    if (!known || !reason) throw new Refused(400, "an override needs a kind that fits its scope and a reason");
+    // PBI 461: an item id that isn't a uuid names no item, so it's answered as an unknown one and never reaches Postgres.
+    if (itemId !== null && !UUID.test(itemId)) throw new Refused(404, "no such item");
     if (kind === "wip" && !(Number.isInteger(b.value) && (b.value as number) >= 1)) throw new Refused(400, "a WIP pin's value is a whole number of at least 1");
     if (itemId) {
       const state = (await d.pool.query<{ state: string }>("select state from item where id = $1", [itemId])).rows[0]?.state;
