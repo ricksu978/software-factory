@@ -162,6 +162,8 @@ export function prepare(world: object, nextStage: string, base: string): void {
     return baseAgent(a);
   };
   writePlan(world);
+  const later = (world as { pbi215Later?: [string, string][] }).pbi215Later ?? [];
+  for (const [ref, label] of later) labelCommit(world, ref, label);
 }
 
 // ---- the cell's Givens ----
@@ -174,13 +176,20 @@ Given("an item {int} in review on base {string} whose run resumes at address", f
   prepare(this, "address", base);
 });
 
-Given("{string} is at commit {string}", function (ref: string, label: string) {
-  const c = cell(this);
-  const m = mine(this);
+function labelCommit(world: object, ref: string, label: string): void {
+  const c = cell(world);
+  const m = mine(world);
   const s = git(c.dir, "rev-parse", ref);
   m.labels.set(label, s);
   m.plan.baseSha = s;
-  writePlan(this);
+  writePlan(world);
+}
+
+// PBI 564 says it in a Background before any run is set up, so it's kept and given once prepare sets one up.
+Given("{string} is at commit {string}", function (ref: string, label: string) {
+  const w = this as { pbi18?: unknown; pbi215?: unknown; pbi215Later?: [string, string][] };
+  if (!w.pbi18 || !w.pbi215) { (w.pbi215Later ??= []).push([ref, label]); return; }
+  labelCommit(this, ref, label);
 });
 
 Given(/^on the item's branch the command (fails the tests? .+)$/, function (said: string) {

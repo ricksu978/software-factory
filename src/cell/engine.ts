@@ -75,6 +75,12 @@ export type CellContext = {
    * Absent or null otherwise.
    */
   retry?: RetryCarry | null;
+  /**
+   * PBI 564: a break stands on the run's base, and this run's item is that break's bug item (PBI 255, PBI 562). The
+   * base fails the tests because main is red, and making them pass is the item's job, so the base check is skipped: a
+   * failure the base shares is charged to the item and its stage retries. Absent or false for any other run.
+   */
+  fixesBreak?: boolean;
 };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
