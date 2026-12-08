@@ -901,6 +901,35 @@ describe("runCell", () => {
     assert.ok(!h.started().includes("green"));
   });
 
+  // `/checks` answers failure as soon as one check fails, while others may still run.
+  const failedWhileRunning = (h: ReturnType<typeof harness>) => {
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "failure", failedChecks: [{ name: "lint", url: "https://ci/lint", log: "boom" }] });
+    h.deps.api.ciChecks = async () => [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }, { name: "ci", conclusion: "pending", url: "https://ci/ci" }];
+    h.deps.api.pendingChecks = async () => ["ci"];
+    h.deps.api.rerunFailedChecks = async () => { throw new Error("no check may be re-run while one still runs"); };
+  };
+
+  test("a failed check beside one still running ends the claim as CI still running, re-running nothing (PBI 515)", async () => {
+    const since = new Date(Date.now() - 30 * 60_000).toISOString();
+    const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
+    failedWhileRunning(h);
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since });
+    assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
+    assert.ok(!h.started().includes("green"));
+  });
+
+  test("a failed check beside one still running 60 minutes after the stage began waiting asks the pending-CI question at once (PBI 515)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
+    failedWhileRunning(h);
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.match(blocked.question.body, /stayed pending for 60 minutes[\s\S]*"ci"/);
+    assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "the cap runs from when the stage began waiting");
+    assert.ok(!h.started().includes("green"));
+  });
+
   test("pr-review's next claim reads CI on the addresser's fix, and a failure goes back to Green without the reviewer or the addresser (PBI 515)", async () => {
     const h = harness({ nextStage: "pr-review", ctx: { ciWait: { stageId: "pr-review", sha: "f1x0001", since: new Date().toISOString() } } });
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }),
@@ -1630,10 +1659,11 @@ describe("runCell", () => {
     assert.doesNotMatch(openPr.body.message, /CI failed on|failed again/);
   });
 
+  // Without holdClaimOnPendingCi such CI ends the claim as still running (PBI 515); a claim that holds waits it out.
   test("CI failing while other checks still run waits for them to finish, then re-runs every check that failed", async () => {
     let reads = 0;
     let rerun = false;
-    const h = harness({});
+    const h = harness({ deps: { holdClaimOnPendingCi: true } });
     const reruns: string[][] = [];
     // "unit" fails at once while "e2e" still runs; "e2e" fails too on the third read. Both pass on the re-run.
     h.deps.api.checks = async () => (rerun ? { status: "success", failedChecks: [] } : { status: "failure", failedChecks: [] });

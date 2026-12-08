@@ -67,7 +67,7 @@ export function tokenBanner(env: Record<string, string | undefined>, now = Date.
   return days <= 30 ? `The Claude token expires in ${Math.max(days, 0)} days. Make a new one with claude setup-token and update the secret.` : null;
 }
 
-export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha">; now?: Date } = {}) {
+export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">; now?: Date } = {}) {
   // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3). The
   // question shown is that oldest one's.
   const asked = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date; question: string }>(

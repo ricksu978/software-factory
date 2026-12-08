@@ -1357,8 +1357,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // past as pending, under the same cap, for a re-run or a push.
   // PBI 515: `first` is the first wait on a commit a stage pushed. Its `since` is when the stage began waiting on the
   // commit, in this claim or an earlier one, and the cap counts from then. With `endClaim`, CI still running there ends
-  // the claim with CiRunning instead of waiting, until the cap is up.
-  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean }): Promise<CheckAnswer> => {
+  // the claim with CiRunning instead of waiting, until the cap is up. Its `running`, when given, says a failure CI
+  // answered is still running: `/checks` answers failure as soon as one check fails while others run on, and that
+  // counts as CI still running, so it ends the claim too, under the cap from `since`.
+  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean> }): Promise<CheckAnswer> => {
     const began = (first?.since ?? d.now()).getTime();
     for (;;) {
       const s = await api.checks(sha).catch(async (e: unknown) => {
@@ -1375,14 +1377,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (!state.open) throw new ClosedUnmerged(`PR #${n} for \`${ctx.branch}\` was closed without a merge while the factory waited for CI on ${sha}, so the stage stops here.`);
         throw e;
       });
+      let running = s.status === "pending";
       if (s.status === "cancelled") {
         const now = await git.branchHead({ signal: fence.signal });
         if (now && now !== sha) throw new Superseded(sha, now);
-      } else if (s.status !== "pending" && !(stale && await stale())) return s;
+      } else if (!running) {
+        running = s.status === "failure" && !!first?.running && await first.running();
+        if (!running && !(stale && await stale())) return s;
+      }
       const waited = d.now().getTime() - began;
       const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited);
       if (question) throw new Blocked(question);
-      if (first?.endClaim && s.status === "pending") throw new CiRunning(sha, new Date(began));
+      if (first?.endClaim && running) throw new CiRunning(sha, new Date(began));
       await sleep(CHECKS_POLL_MS);
       if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
     }
@@ -1413,12 +1419,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // when the stage began waiting on it, which an earlier claim's ciWait names. A re-run's CI is waited on in the claim.
   const readCi = async (sha: string, since?: string): Promise<CheckAnswer> => {
     if (failedHeads.has(sha)) throw new Blocked(askAboutCi());
-    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim: !d.holdClaimOnPendingCi });
+    // A failure while other checks still run is CI still running, as the re-run waits for every check to finish first.
+    const running = api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha)
+      ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
+    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim: !d.holdClaimOnPendingCi, running });
     if (ci.status === "failure") ci = await rerunOnce(sha, ci);
     if (ci.status === "failure") failedLogs.set(sha, ci.failedChecks);
     return ci;
   };
   const rerunShas = new Set<string>();
+  const stillRunning = (checks: CiCheck[] | null) => !!checks && checks.some((c) => c.conclusion === "pending");
   // A re-run check shows its re-run once it reads at a new URL, or has finished again after its old run finished.
   const rerunShown = (old: CiCheck, now: CiCheck) =>
     (!!old.url && now.url !== old.url) ||
@@ -1438,7 +1448,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // `/checks` answers failure as soon as one check fails, while others may still run. GitHub won't re-run a job
     // until its workflow run has finished, and a check that fails later must be re-run too, so the failed set is read
     // only once no check on the commit is still pending, under the same cap.
-    const stillRunning = (checks: CiCheck[] | null) => !!checks && checks.some((c) => c.conclusion === "pending");
     let before = await orNull(api.ciChecks(sha));
     if (stillRunning(before)) {
       ci = await waitForChecks(sha, async () => stillRunning(before = await orNull(api.ciChecks!(sha))));

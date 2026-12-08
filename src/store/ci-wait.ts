@@ -30,8 +30,10 @@ export async function ciWaits(c: pg.Pool | pg.PoolClient, now: Date): Promise<Ci
  * was cancelled lets the item be claimed, and its claim reads the answer. No checks on the commit yet holds the item for
  * NONE_AFTER_MS from when its stage began waiting, as the cell API reads them as pending that long. A host that can't
  * answer doesn't hold the item back: its claim reads CI itself, and ends again if CI still runs.
+ * A failure while other checks on the commit still run is CI still running too: the host answers failure as soon as
+ * one check fails, and the claim waits for every check to finish before it re-runs the failed ones.
  */
-export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: Pick<RepoHost, "checksOnSha"> | undefined, now: Date): Promise<Set<string>> {
+export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> | undefined, now: Date): Promise<Set<string>> {
   const out = new Set<string>();
   if (!repoHost) return out;
   for (const w of await ciWaits(c, now)) {
@@ -40,6 +42,13 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: Pick<Rep
       return null;
     });
     if (status === "pending" || (status === "none" && now.getTime() - w.since.getTime() < NONE_AFTER_MS)) out.add(w.itemId);
+    else if (status === "failure") {
+      const checks = await repoHost.ciChecksOnSha(w.repo, w.sha).catch((e: unknown) => {
+        console.error(`reading the checks on ${w.sha} for item ${w.itemId} failed, so the item isn't held back for them:`, e);
+        return null;
+      });
+      if (checks?.some((x) => x.conclusion === "pending")) out.add(w.itemId);
+    }
   }
   return out;
 }

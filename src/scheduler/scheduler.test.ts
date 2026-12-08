@@ -104,6 +104,17 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, waiting]);
   });
 
+  test("an item whose CI failed while another check still runs is passed over until that check finishes (PBI 515)", async () => {
+    const waiting = await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 5 * 60_000));
+    repoHost.checks.set(`${REPO}@c0ffee1`, "failure");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }, { name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+    await run();
+    assert.equal(started.length, 0, "a failed check beside a running one is CI still running");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }, { name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
+
   test("an item whose CI still runs 60 minutes after its stage began waiting is claimed, so its claim asks about it (PBI 515)", async () => {
     const since = new Date(NOW.getTime() - 60 * 60_000 + 1);
     const waiting = await waitingOnCi("1", "c0ffee1", since);

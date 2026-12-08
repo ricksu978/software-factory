@@ -680,15 +680,18 @@ const routes: Record<string, Route> = {
     // through ci_pending, which names the commit and when the stage began waiting on it. The run resumes at that stage,
     // pr-review included, which no passed stage moves it to. The scheduler claims the item again once that CI finishes,
     // and the next claim's context hands the cell the wait, so the stage goes on from its CI read.
+    // The ci_pending record comes before a restart's or a red main's wrap-up, which would end the claim the same way but
+    // through lease_expired, so the next claim would find no wait and run the stage's agent again on a pushed commit.
     const supersededBy = status === "stopped" && body.supersededBy !== undefined ? str(body.supersededBy, "supersededBy") : null;
-    if (status === "stopped" && !(await endClaimForWrapUp(c, run, now, false)) && (supersededBy !== null || ciPending !== null)
-      && !(await overridesOver(deps, c, run, now)).stopRun) {
-      await closeStartedAttempts(c, run.item_id, now);
-      if (supersededBy !== null) {
-        await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
-      } else {
+    if (status === "stopped") {
+      const ciStop = (supersededBy !== null || ciPending !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
+      if (ciStop && supersededBy === null) {
+        await closeStartedAttempts(c, run.item_id, now);
         await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
         await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending! });
+      } else if (!(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
+        await closeStartedAttempts(c, run.item_id, now);
+        await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
       }
     }
     const usage = body.usage as { utilization?: unknown; resetsAt?: unknown } | undefined;
