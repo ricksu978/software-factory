@@ -238,8 +238,9 @@ const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} 
 // main before it builds anything else (PBI 255). None of the overrides above gets an item past a hold, an open blocker
 // or the readiness gate: they only order the items that are claimable anyway.
 // A priority-1 item, its own or inherited, gets past the brake (PBI 320), though never past a hold or a blocker.
+// $2 is `bugOnly` (PBI 562): while main is red, only the bug item of a break that still stands is claimable.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
-     where not i.held and cardinality(i.blocked_by) = 0
+     where not i.held and cardinality(i.blocked_by) = 0 and (not $2 or ${MAIN_BREAK_BUG})
        and ((i.state = 'Queued'
            and (not $1 or k.p = 1 or exists (select from run r join stage_run s on s.run_id = r.id where r.item_id = i.id and r.ended_at is null)))
          or ${ANSWERED})
@@ -433,9 +434,25 @@ function decMid(a: string, b: string): string {
 
 /** The first `limit` items claimNext would pick with the same `resumeOnly`, in order, without claiming or locking. */
 export async function nextUp(
-  c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean } = {},
+  c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean; bugOnly?: boolean } = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $2`, [opts.resumeOnly ?? false, limit])).rows;
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $3`, [opts.resumeOnly ?? false, opts.bugOnly ?? false, limit])).rows;
+}
+
+/**
+ * PBI 562: a break that drains the factory. It still stands and a merge of the factory's broke main, so it has, or
+ * will have, a bug item to fix it. One whose bug item isn't filed yet drains all the same. One recorded with no item
+ * charged, where main went red by a push or a PR the factory doesn't hold, gets no bug item, so nothing the factory
+ * claims could clear it, and it drains nothing. `b` is the main_break row.
+ */
+export const DRAINING_BREAK = "b.cleared_at is null and b.item_id is not null";
+
+/**
+ * Whether a draining break stands, in any repo (PBI 562). While one does, the scheduler claims only the bug item of a
+ * standing break, and every other cell ends its claim at its next stage boundary.
+ */
+export async function mainIsRed(c: pg.Pool | pg.PoolClient): Promise<boolean> {
+  return (await c.query<{ red: boolean }>(`select exists (select from main_break b where ${DRAINING_BREAK}) as red`)).rows[0].red;
 }
 
 /**
@@ -462,14 +479,14 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * 514). Held items and
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
- * With `resumeOnly`, the waiting-count brake is on, so a Queued item counts only when its open run already has a
+ * With `bugOnly`, only the bug item of a standing break is claimed (PBI 562). With `resumeOnly`, the waiting-count brake is on, so a Queued item counts only when its open run already has a
  * stage behind it, such as one back from changes_requested. Answered items always count (Run contract 3), and so does
  * a Queued item at claim priority 1 (PBI 320).
  */
 export async function claimNext(
-  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean } = {},
+  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean; bugOnly?: boolean } = {},
 ): Promise<{ itemId: string; runId: string; generation: number } | null> {
-  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, [opts.resumeOnly ?? false]);
+  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, [opts.resumeOnly ?? false, opts.bugOnly ?? false]);
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
   await transitionItem(c, itemId, "claimed", system(owner));
