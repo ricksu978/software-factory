@@ -164,6 +164,7 @@ export function prepare(world: object, nextStage: string, base: string): void {
   writePlan(world);
   const later = (world as { pbi215Later?: [string, string][] }).pbi215Later ?? [];
   for (const [ref, label] of later) labelCommit(world, ref, label);
+  (world as { pbi215Later?: [string, string][] }).pbi215Later = [];
 }
 
 // ---- the cell's Givens ----
@@ -383,6 +384,12 @@ const pool = () => need().pool;
 Before({ tags: "@pbi-215 and @db", ...long }, async function () {
   const d = await testDb();
   if (d) await d.pool.query('truncate item, event, backlog_source, repo, "user" cascade');
+});
+
+// A kept "is at commit" that no run ever took would otherwise pass having checked nothing.
+After(function () {
+  const left = (this as { pbi215Later?: [string, string][] }).pbi215Later ?? [];
+  assert.equal(left.length, 0, `"${left[0]?.[0]}" is at commit "${left[0]?.[1]}" was said, but no run was set up`);
 });
 
 After({ tags: "@pbi-215 and @db", ...long }, async function () {
