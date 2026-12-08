@@ -2338,6 +2338,22 @@ stateDiagram-v2
 
       The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
 
+      CI reports a failure as soon as one check fails while others still run,
+
+      and the factory re-runs failed checks only once every check has finished,
+
+      so a failure while another check on the commit still runs counts as CI still running:
+
+      the stage ends its claim the same way, re-running nothing,
+
+      and the scheduler passes the item over until that check finishes.
+
+      A stage that ends its claim this way while a restart is being prepared, the factory drains or <code>main</code> is red
+
+      still goes back to Queued through <code>ci_pending</code>,
+
+      so its next claim reads CI rather than run the stage's agent again on a commit already pushed.
+
       The 60 minutes run from when the stage began waiting on the commit, across claims,
 
       so CI still running then makes the item claimable,

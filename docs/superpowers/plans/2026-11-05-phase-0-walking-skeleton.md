@@ -550,6 +550,16 @@ A task that touches one of them follows this section and does not restate it.
    leaving open one with more comments than that.
    The 60 minutes count from `since`,
    so CI still pending then is `blocked` as above.
+   `/checks` answers `failure` as soon as one check fails while others still run,
+   and the re-run waits for every check to finish before it re-runs the failed ones.
+   So when that first read answers `failure`,
+   the engine reads the commit's checks with `ciChecks`,
+   and a check still `pending` there counts as CI still running:
+   the stage ends its claim with `ciPending` as above,
+   re-running nothing,
+   and once 60 minutes have passed since `since` it's `blocked` with the pending-CI question.
+   This holds only where the cell can re-run checks,
+   and not on a commit whose failed checks it has already re-run.
    A re-run's CI is still waited on inside the claim.
    `CellDeps.holdClaimOnPendingCi` keeps the wait inside the claim, for PBI 234's scenarios,
    and no cell sets it.
@@ -4820,6 +4830,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since each waits on CI that runs against the red `main`.
     Its stopped report ends the claim,
     the lease_expired recording `reason: "main_red"`,
+    unless the report carries `ciPending`, which ends it through `ci_pending` instead (PBI 515),
     and the next claim resumes that stage from the work-in-progress commit, its brief saying so.
     Pr-review runs while the run is still at open-pr or address,
     so when a stopped pr-review attempt is the run's last one, the base merge aside,
@@ -5021,10 +5032,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,
     each string to 500 characters.
+    The ci_pending record comes before the wrap-up of a restart being prepared,
+    a drain or a red `main`,
+    which would otherwise end the claim through `lease_expired`,
+    so the next claim finds no wait and runs the open-pr agent or the PR addresser again on a commit already pushed.
+    So a `stopped` report with `ciPending` ends the claim through `ci_pending` under any of those too,
+    unless a stop-run override is on the item.
     The scheduler's claim skips a Queued item whose last transition is `ci_pending`,
     while 60 minutes haven't passed since `since` and `checksOnSha` on that commit answers `pending`,
     or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
     as `GET checks` reads no checks yet as pending that long.
+    It skips one whose `checksOnSha` answers `failure` too,
+    when `ciChecksOnSha` on the commit still has a check `pending`,
+    since the item's claim would count that as CI still running.
     and Floor's "Production Line" reads such an item as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
   - `POST /release` takes `{}`.
