@@ -549,7 +549,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
-    const since = "2026-12-06T09:00:00.000Z";
+    const since = "2026-11-06T09:55:00.000Z";
     assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since }, message: "CI on f1x0001 is still running" })).status, 200);
     assert.equal((await item(cell.itemId)).state, "Queued");
     assert.equal((await runRow(cell.runId)).next_stage, "pr-review");
@@ -570,7 +570,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("address");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
-    const since = "2026-12-06T09:00:00.000Z";
+    const since = "2026-11-06T09:55:00.000Z";
     const fixed = { PRRT_kwDOabc: 2 };
     assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, fixed }, message: "CI on f1x0001 is still running" })).status, 200);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
@@ -583,7 +583,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
-    const since = "2026-12-06T09:00:00.000Z";
+    const since = "2026-11-06T09:55:00.000Z";
     const pr = { summary: "The summary.", tier: "Medium", reasons: ["a reason"], selfReviewRounds: 2, scenarios: [["A scenario", null, "passed"]] };
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, pr }, message: "CI on f1x0001 is still running" })).status, 200);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
@@ -604,6 +604,17 @@ describe("cell API", dbTest, () => {
     assert.equal((await item(cell.itemId)).state, "InProgress");
   });
 
+  // A future `since`, from a steered cell or a skewed clock, would hold the item past the 60-minute cap.
+  test("a ciPending whose since is later than now is taken as now (PBI 515)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2999-01-01T00:00:00Z" } })).status, 200);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'ci_pending'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => r.payload.since), [clock.toISOString()]);
+  });
+
   test("a stopped attempt a later push superseded, reported while a restart is being prepared, ends the claim once, for the restart", async () => {
     const cell = await claimed("open-pr");
     await db.pool.query("insert into override (scope, kind, reason) values ('factory', 'restart', 'upgrading Docker')");
@@ -621,7 +632,7 @@ describe("cell API", dbTest, () => {
       else { await charged(); await standingBreak(null); }
       const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
       assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
-      const since = "2026-12-06T09:00:00.000Z";
+      const since = "2026-11-06T09:55:00.000Z";
       assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since }, message: "CI on f1x0001 is still running" })).status, 200);
       assert.equal((await item(cell.itemId)).state, "Queued");
       assert.equal((await runRow(cell.runId)).next_stage, "pr-review");

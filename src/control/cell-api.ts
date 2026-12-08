@@ -72,13 +72,17 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
  * them once CI passes on the fix (PBI 258). At most 100 are kept. `pr` is what the claim that opened the PR wrote its
  * body from, which the next claim writes it again from: its summary, cut to 60,000 characters, its tier and reasons,
  * its self-review rounds and at most 500 scenarios, each string cut to 500 characters.
+ * A `since` later than the control plane's `now` is taken as `now`: the cell is untrusted and its clock may be skewed,
+ * and a wait that began in the future would hold the item past the 60-minute cap (PBI 234) and never ask the pending-CI
+ * question. An earlier `since` stays as given, since a wait carried over from an earlier claim began before this attempt.
  */
-export function ciPendingOf(v: unknown): { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr } {
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr } {
   const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; pr?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
   }
+  if (since > now) since.setTime(now.getTime());
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   if (r.fixed === undefined) return { sha: r.sha, since: since.toISOString(), ...pr };
   const f = r.fixed as Record<string, unknown> | null;
@@ -638,7 +642,7 @@ const routes: Record<string, Route> = {
     // PBI 393: a failed attempt that ends its claim at the attempt boundary hands the next claim its tries and findings.
     const retryCarry = body.retryCarry === undefined || status !== "failed" ? null : JSON.stringify(retryCarryOf(body.retryCarry));
     // PBI 515: read before anything is written, so a malformed one changes nothing.
-    const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending) : null;
+    const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
