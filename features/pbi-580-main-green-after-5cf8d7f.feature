@@ -40,7 +40,7 @@ Feature: main passes CI again after commit 5cf8d7f turned it red
 
   Rule: The standby launches the item's cell within 30 seconds of the lock loss every time
 
-    @ac-1 @db @regression
+    @ac-1 @db
     Scenario: PBI 157's takeover scenario passes on each of 3 runs back to back on a slow database
       Given each query of the second worker reaches the database 150 milliseconds late, as on a loaded CI runner
       When the owner runs `npm run bdd:repeat -- --times 3 --name "When the working worker loses its lock connection, the standby takes over within 30 seconds"`
