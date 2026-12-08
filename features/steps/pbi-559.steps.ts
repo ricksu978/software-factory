@@ -80,11 +80,15 @@ function readDockerfile(world: object): [string, string][] {
 }
 
 Given("the cell image's recipe, `cell\\/Dockerfile`", function () {
-  ctx(this).dockerfile = readFileSync(join(process.cwd(), DOCKERFILE), "utf8");
+  const text = readFileSync(join(process.cwd(), DOCKERFILE), "utf8");
+  ctx(this).dockerfile = text;
+  assert.ok(instructions(text).length > 0, `${DOCKERFILE} holds no instruction`);
 });
 
 When("its ENV lines are read", function () {
-  ctx(this).envs = readDockerfile(this);
+  const envs = readDockerfile(this);
+  ctx(this).envs = envs;
+  assert.ok(envs.length > 0, `found no ENV setting in ${DOCKERFILE}`);
 });
 
 Then("one of them sets BDD_WORKERS to {int}", function (n: number) {
@@ -103,8 +107,9 @@ Then("no ENV line in it sets BDD_WORKERS to anything other than {int}", function
 
 Given("the worker count setting is what the cell image's ENV lines set it to", function () {
   const sets = readDockerfile(this).filter(([k]) => k === SETTING);
-  // The last ENV line that sets it wins, as in the built image. None sets it: it's not set.
-  pbi390(this).workers = sets.length ? sets[sets.length - 1]![1] : null;
+  assert.ok(sets.length > 0, `no ENV line in ${DOCKERFILE} sets ${SETTING}`);
+  // The last ENV line that sets it wins, as in the built image.
+  pbi390(this).workers = sets[sets.length - 1]![1];
 });
 
 When("`npm run bdd` builds cucumber-js's arguments", function () {
