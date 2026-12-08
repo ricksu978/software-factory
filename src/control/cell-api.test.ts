@@ -405,6 +405,7 @@ describe("cell API", dbTest, () => {
       effort: "medium",
       resume: null,
       retry: null,
+      fixesBreak: false,
     });
   });
 
@@ -748,6 +749,20 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await lease(), { ok: true, stop: false });
     await db.pool.query("update main_break set cleared_at = $1, bug_item_id = null", [at]);
     assert.deepEqual(await lease(), { ok: true, stop: false });
+  });
+
+  // PBI 564: the cell skips the base check only for the bug item of a break that still stands.
+  test("context says the run fixes the break only for a standing break's bug item", async () => {
+    const cell = await claimed("green");
+    const fixesBreak = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.fixesBreak;
+    assert.equal(await fixesBreak(), false);
+    await charged();
+    await standingBreak(null);
+    assert.equal(await fixesBreak(), false);
+    await db.pool.query("update main_break set bug_item_id = $1", [cell.itemId]);
+    assert.equal(await fixesBreak(), true);
+    await db.pool.query("update main_break set cleared_at = $1", [at]);
+    assert.equal(await fixesBreak(), false);
   });
 
   test("a break with no item charged, which gets no bug item, drains nothing", async () => {
