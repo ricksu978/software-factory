@@ -158,9 +158,10 @@ function upstream(url: string): net.NetConnectOpts {
 
 /**
  * A TCP proxy to the test database whose connections a step can cut, as a lost network would. A `tap` sees each
- * connection's bytes, as PBI 396's steps count a worker's queries.
+ * connection's bytes, as PBI 396's steps count a worker's queries. With `delayMs`, what the worker sends reaches
+ * Postgres that many milliseconds late, as on a loaded CI runner (PBI 580).
  */
-export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
+export async function startProxy(url: string, tap?: Tap, delayMs = 0): Promise<Proxy> {
   const pairs = new Set<[net.Socket, net.Socket]>();
   let refusing = false;
   const server = net.createServer((client) => {
@@ -185,7 +186,12 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
       s.on("error", close);
       s.on("close", close);
     }
-    client.pipe(up);
+    if (delayMs > 0) {
+      // Each message from the worker reaches Postgres delayMs late. Timers of one delay fire in the order they were
+      // set, so the bytes keep their order.
+      client.on("data", (b: Buffer) => void setTimeout(() => { if (!up.destroyed) up.write(b); }, delayMs));
+      client.on("end", () => void setTimeout(() => up.end(), delayMs));
+    } else client.pipe(up);
     up.pipe(client);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -234,12 +240,18 @@ export function logger(name: string, now?: () => Date): Log {
   return { lines, at, sink: { log: line("log"), warn: line("warn"), error: line("error") } };
 }
 
+/**
+ * How late, in milliseconds, each query of a worker reaches the database, by the worker's name. PBI 580's hook sets it
+ * for "second" in a run of bdd:repeat, and clears it once the scenario ends.
+ */
+export const slowQueries = new Map<string, number>();
+
 export async function ownPool(name: string): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
   const url = await dbUrl();
   const app = `pbi157-${name.replaceAll(" ", "-")}-${crypto.randomUUID().slice(0, 8)}`;
   // Read before the proxy listens, so a URL this file can't read leaves no proxy behind.
   parts(url);
-  const proxy = await startProxy(url);
+  const proxy = await startProxy(url, undefined, slowQueries.get(name) ?? 0);
   return { app, pool: createPool(proxied(url, proxy.port, app)), proxy };
 }
 

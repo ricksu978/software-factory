@@ -380,7 +380,7 @@ Then("each run failed because the second worker launched no cell for item {strin
 // ---- PBI 157's faults, read in the inner run ----
 
 /** The environment other features' scenarios hand the script's runs, which a run of the script doesn't inherit unless set. */
-const EXTRA_ENV = ["PBI435_LATE_NOTICE_S"];
+const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI580_SLOW_QUERY_MS"];
 
 /** The fault of the run: PBI376_FAULT in a run of the script, or the PBI 435 scenario's own. */
 const fault = (world: object, tags: readonly { name: string }[] = []) =>
