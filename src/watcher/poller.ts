@@ -69,6 +69,8 @@ type Row = {
   id: string; external_id: string; state: ItemState; held: boolean; criteria_hash: string | null;
   readiness_policy_sha: string | null; readiness_item_hash: string | null;
   run_id: string | null; branch: string | null; pr_number: number | null; reviews_seen_at: Date | null; run_repo_url: string | null;
+  /** The issue's repo as the item stores it, `owner/name`. */
+  repo: string | null;
 };
 
 type Readiness = {
@@ -144,7 +146,7 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
 
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
   const r = await pool.query<Row>(
-    `select i.id, i.external_id, i.state, i.held, i.criteria_hash, i.readiness_policy_sha, i.readiness_item_hash,
+    `select i.id, i.external_id, i.state, i.held, i.criteria_hash, i.readiness_policy_sha, i.readiness_item_hash, i.repo,
             r.id as run_id, r.branch, r.pr_number, r.reviews_seen_at, rp.url as run_repo_url
      from item i
      left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
@@ -272,8 +274,8 @@ export async function pollOnce(deps: PollDeps): Promise<{ seen: number; cursor: 
 async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Promise<{ seen: number; cursor: string }> {
   const { pool, adapter, repoHost, judge, sourceId, split } = deps;
   w.step("reading the board");
-  const src = (await pool.query<{ url: string; cursor: string | null; paused: boolean; label: string | null }>(
-    "select url, cursor, paused, field_map->>'optInLabel' as label from backlog_source where id = $1", [sourceId],
+  const src = (await pool.query<{ url: string; cursor: string | null; paused: boolean; label: string | null; board_count: number | null }>(
+    "select url, cursor, paused, field_map->>'optInLabel' as label, board_count from backlog_source where id = $1", [sourceId],
   )).rows[0];
   if (!src) throw new Error(`no backlog source ${sourceId}`);
   board.name = src.url;
@@ -288,6 +290,15 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
   let onBoard: Map<string, FactoryItem> | undefined;
   if (listed.board) {
+    // A read holding fewer than 90% of the items the last one held is short, a page GitHub never served for example,
+    // so the poll ends here, before anything is withdrawn or closed, and the next poll reads the board again (PBI 520).
+    // Its count is kept all the same, so a board that really shrank is read in full by that next poll and held to it.
+    const held = listed.board.length;
+    const last = src.board_count;
+    await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
+    if (last !== null && held * 10 < last * 9) {
+      throw new Error(`${board.name}: the board read held ${held} items where the last read held ${last}, under 90% of them, so the poll withdrew and closed nothing and the next poll reads the board again`);
+    }
     onBoard = new Map();
     for (const fi of listed.board) if (!onBoard.has(fi.externalId)) onBoard.set(fi.externalId, fi);
   }
@@ -307,6 +318,22 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       }
     }
     return fetched.get(ext)!;
+  };
+
+  // An item the factory holds that the board read left out may only be missing from that read, so its own issue is read
+  // to tell whether it's withdrawn: closed, or without the opt-in label, the two grounds spec §5 names (PBI 520). A
+  // failed read throws, so the item stays put and the next poll looks again.
+  const leftOut = (ext: string): boolean => onBoard !== undefined && !onBoard.has(ext);
+  const withdrawnIssue = async (row: Row): Promise<boolean> => {
+    const repo = row.repo ?? repoFromUrl(row.run_repo_url);
+    try {
+      const issue = adapter.readIssue ? await adapter.readIssue(row.external_id, repo) : await adapter.getItem(row.external_id);
+      // No answer is no ground to withdraw: GitHub says 404 for an issue the App can't see as well as a missing one.
+      if (!issue) throw new Error("the issue wasn't found");
+      return issue.closed || !issue.labels.includes(label);
+    } catch (e) {
+      throw new Error(`reading issue ${row.external_id}${repo ? ` in ${repo}` : ""} directly failed: ${(e as Error)?.message ?? e}`, { cause: e });
+    }
   };
 
   w.step("moving split parents out of Abandoned");
@@ -402,8 +429,16 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // 3. Items the factory holds. listEligible can't see one that lost its label or closed, so each is read back.
   //    A PR closes before its item moves, so a failed close is retried by the next poll. An Eligible or NotReady item
   //    is only withdrawn, before step 4 can gate it (PBI 168).
+  //    One the board read left out is withdrawn only if its own issue says so, and otherwise waits for a read that holds
+  //    it (PBI 520).
   await each(await items(pool, sourceId, [...GATING, ...ACTIVE]), (row) => `checking item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
+    if (leftOut(row.external_id)) {
+      if (!(await withdrawnIssue(row))) return;
+      await closeOpenPr(repoHost, row.repo ?? repoFromUrl(row.run_repo_url), row, "This PR's item was withdrawn from the backlog.");
+      await move(pool, row.id, "withdrawn");
+      return;
+    }
     if (!eligible(fi)) {
       await closeOpenPr(repoHost, fi?.repo ?? repoFromUrl(row.run_repo_url), row, "This PR's item was withdrawn from the backlog.");
       await move(pool, row.id, "withdrawn");

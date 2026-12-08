@@ -84,7 +84,8 @@ describe("pollOnce", dbTest, () => {
     const list = fake.adapter.listEligible.bind(fake.adapter);
     const board = async () => (await Promise.all([queued.ext, review.ext, fresh].map((e) => fake.adapter.getItem(e)))).filter((i) => i !== null);
     const onBoard = await board();
-    // Item `gone` was taken off the board, so the read neither lists it nor finds it.
+    // Item `gone` was closed and taken off the board, so the read neither lists it nor finds it, and its issue says closed.
+    await fake.adapter.close(gone.ext);
     fake.adapter.listEligible = async (cursor) => {
       const l = await list(cursor);
       return { ...l, items: l.items.filter((i) => i.externalId !== gone.ext), board: onBoard };
@@ -145,6 +146,114 @@ describe("pollOnce", dbTest, () => {
     assert.equal(r.repo, first.repo);
     assert.equal(r.bug_label, first.labels.includes("bug"));
     assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
+  /** The board as the fake holds it, every item read back, so a test can hand the poll a read that leaves some out. */
+  const wholeBoard = async (exts: string[]) => (await Promise.all(exts.map((e) => fake.adapter.getItem(e)))).filter((i) => i !== null);
+  /** The poll's next board reads hand back `read()`, and the listing holds only what that read holds. */
+  function boardReads(read: () => Promise<FactoryItem[]>) {
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    fake.adapter.listEligible = async (cursor) => {
+      const onBoard = await read();
+      const l = await list(cursor);
+      const kept = new Set(onBoard.map((i) => i.externalId));
+      return { ...l, items: l.items.filter((i) => kept.has(i.externalId)), board: onBoard };
+    };
+  }
+
+  test("an item a board read leaves out, its issue open and labelled, stays put with its PR open, read directly (PBI 520)", async () => {
+    const review = await held("InReview", { pr: true });
+    const eligible = await held("Eligible");
+    const others = await Promise.all([1, 2, 3].map(() => seed()));
+    const read: string[] = [];
+    const readIssue = fake.adapter.readIssue!.bind(fake.adapter);
+    fake.adapter.readIssue = async (ext, repo) => {
+      read.push(`${repo}#${ext}`);
+      return readIssue(ext, repo);
+    };
+    await db.pool.query("update item set repo = $1", [REPO]);
+    boardReads(() => wholeBoard(others));
+    await poll();
+    assert.equal((await row(review.ext)).state, "InReview");
+    assert.equal(host.prs.find((p) => p.number === review.pr)!.open, true);
+    assert.equal((await row(eligible.ext)).state, "Eligible");
+    assert.deepEqual(read.sort(), [`${REPO}#${review.ext}`, `${REPO}#${eligible.ext}`].sort());
+  });
+
+  test("an item a board read leaves out is withdrawn when its issue is closed or lost the opt-in label (PBI 520)", async () => {
+    const closed = await held("InProgress", { pr: true });
+    const unlabelled = await held("Queued");
+    const kept = await seed();
+    await fake.adapter.close(closed.ext);
+    await seed({ externalId: unlabelled.ext, labels: [] });
+    await db.pool.query("update item set repo = $1", [REPO]);
+    boardReads(() => wholeBoard([kept]));
+    await poll();
+    assert.equal((await row(closed.ext)).state, "Abandoned");
+    assert.equal(host.prs.find((p) => p.number === closed.pr)!.open, false);
+    assert.equal((await row(unlabelled.ext)).state, "Abandoned");
+  });
+
+  test("an item a board read leaves out whose issue can't be read stays put, and the poll logs the failed read (PBI 520)", async () => {
+    const item = await held("InProgress", { pr: true });
+    const kept = await seed();
+    fake.adapter.readIssue = async (ext) => {
+      throw new Error(`GitHub failed: 502 on issue ${ext}`);
+    };
+    boardReads(() => wholeBoard([kept]));
+    const logged: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    try {
+      await poll();
+    } finally {
+      console.error = error;
+    }
+    assert.equal((await row(item.ext)).state, "InProgress");
+    assert.equal(host.prs.find((p) => p.number === item.pr)!.open, true);
+    assert.ok(logged.some((l) => l.includes(`reading issue ${item.ext} directly failed`)), JSON.stringify(logged));
+  });
+
+  test("a board read holding fewer than 90% of the last read's items fails the poll naming both counts, and moves nothing (PBI 520)", async () => {
+    const item = await held("InProgress", { pr: true });
+    await fake.adapter.close(item.ext);
+    const rest = await Promise.all(Array.from({ length: 9 }, () => seed()));
+    let onBoard = [item.ext, ...rest];
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    assert.equal((await row(item.ext)).state, "Abandoned", "a closed item on the board is withdrawn as before");
+
+    const other = await held("InReview", { pr: true });
+    await fake.adapter.close(other.ext);
+    onBoard = [...rest, other.ext];
+    await poll();
+    assert.equal((await row(other.ext)).state, "Abandoned");
+
+    // 10 items last read. 8 is short, 9 isn't.
+    const third = await held("InReview", { pr: true });
+    await fake.adapter.close(third.ext);
+    onBoard = rest.slice(0, 8);
+    const cursor = (await db.pool.query("select cursor from backlog_source where id = $1", [sourceId])).rows[0].cursor;
+    await assert.rejects(poll(), /the board read held 8 items where the last read held 10/);
+    assert.equal((await row(third.ext)).state, "InReview");
+    assert.equal(host.prs.find((p) => p.number === third.pr)!.open, true);
+    assert.equal((await db.pool.query("select cursor from backlog_source where id = $1", [sourceId])).rows[0].cursor, cursor);
+
+    // The next read is read afresh, and held against the short one.
+    onBoard = [...rest];
+    await db.pool.query("update item set repo = $1", [REPO]);
+    await poll();
+    assert.equal((await row(third.ext)).state, "Abandoned");
+    assert.equal(host.prs.find((p) => p.number === third.pr)!.open, false);
+  });
+
+  test("a board read holding exactly 90% of the last read's items isn't short (PBI 520)", async () => {
+    const rest = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    let onBoard = rest;
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    onBoard = rest.slice(0, 9);
+    await poll();
   });
 
   test("an item that passes the gate is Queued, with its results and readiness sha stored", async () => {
