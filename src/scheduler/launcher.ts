@@ -25,8 +25,9 @@ const LABEL = "factory.egress.config";
 export const CELL_LABEL = "factory.cell";
 /**
  * PBI 519: each local cell's caps, the same for every cell, fresh or resumed. 4 GiB is a cell's memory in Azure
- * (infra/main.bicep), and a full `npm run bdd` fits in it. Swap is capped at the memory cap, so a cell can't swap past
- * it. The process cap leaves room for the suite's worker threads, its Postgres servers and nested runs.
+ * (infra/main.bicep). A full `npm run bdd` fits in it at 2 BDD workers, 2,607 MiB anon peak by #548's measurement,
+ * and 4 workers don't, so the cell image sets BDD_WORKERS=2 (cell/Dockerfile). Swap is capped at the memory cap, so a
+ * cell can't swap past it. The process cap leaves room for the suite's worker threads, its Postgres servers and nested runs.
  */
 export const CELL_CAPS = { memory: "4g", pids: 4096 } as const;
 const capArgs = ["--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
