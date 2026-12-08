@@ -20,6 +20,9 @@ export function judgedFields(fi: Pick<FactoryItem, "fields" | "orderOnly">): Rec
   return Object.fromEntries(Object.entries(fi.fields).filter(([k]) => !skip.has(k)));
 }
 
+/** What an item's own issue says about its place in the backlog (PBI 520). */
+export type IssueStanding = { closed: boolean; labels: string[] };
+
 export type FactoryWebhookEvent =
   | { kind: "item_changed"; externalId: string }
   | { kind: "pr_merged"; prNumber: number; repo: string; mergeSha: string }
@@ -37,6 +40,12 @@ export interface BacklogAdapter {
    */
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>;
   getItem(externalId: string): Promise<FactoryItem | null>;
+  /**
+   * The item's own issue, read directly rather than found on the board: whether it's closed and the labels it carries
+   * (PBI 520). The poll reads an item it holds that a board read left out, and withdraws it only on what this says.
+   * `repo` is the issue's repo where the factory knows it. A failed read throws, so the item stays put that poll.
+   */
+  readIssue?(externalId: string, repo: string | null): Promise<IssueStanding>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;

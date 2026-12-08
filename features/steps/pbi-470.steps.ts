@@ -21,7 +21,7 @@ import { boardPriority, carriesBug } from "../../src/watcher/poller.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { baseFiles, ctx as pollCtx, poll, polled, setup, type Ctx as PollCtx } from "./pbi-12.steps.ts";
 
-const PAGE = 100;
+export const PAGE = 100;
 const LABEL = "factory";
 const START = Date.parse("2026-11-01T00:00:00Z");
 const LEVELS: Record<string, number> = { High: 1, Medium: 3, Low: 5 };
@@ -36,7 +36,7 @@ const fieldMap: FieldMap = {
 };
 
 type Blocker = { number: number; state: "open" | "closed" };
-type Issue = {
+export type Issue = {
   ext: string; repo: string; title: string; body: string; labels: string[]; priority: number | null; closed: boolean;
   updatedAt: string; blockers: Blocker[];
 };
@@ -52,6 +52,25 @@ export type Board = {
   depsAsked: string[];
   /** The page GitHub answers with no project node. */
   noProject?: NoProject;
+  /**
+   * PBI 520: how GitHub answers each of the next board reads, first to last. Each takes the board's issues and gives
+   * back the ones the read holds, which GitHub then pages through as though they were the whole board.
+   */
+  reads: ((all: Issue[]) => Issue[])[];
+  /** PBI 520: the issues the board read that's under way holds, once a step shaped it. Unset, it's the whole board. */
+  serving?: Issue[];
+  /** PBI 520: issues a person took off the board, which GitHub still answers a read of. */
+  offBoard: Issue[];
+  /** PBI 520: each issue read directly since the poll started, as `owner/name#n`. */
+  issueReads: string[];
+  /** PBI 520: how many of the next direct reads of each issue, by number, GitHub fails. */
+  failReads: Map<string, number>;
+  /** PBI 520: each issue closed through GitHub since the poll started, as `owner/name#n`. */
+  closedIssues: string[];
+  /** PBI 520: the comments on each issue, by number. */
+  comments: Map<string, string[]>;
+  /** PBI 520: the error of the poll before "the poller runs once more", if it failed. */
+  earlierError?: unknown;
   /** A person's change on the board, made once a poll has been served its first page. */
   duringPoll?: () => void;
   /** The repos the factory serves, each with its row's id. */
@@ -81,7 +100,7 @@ Before({ tags: "@pbi-470 and @db", ...long }, async function () {
   if (d) await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-BeforeStep({ tags: "@pbi-470" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-470 or @pbi-520" }, function ({ pickleStep }) {
   const b = standIn(this);
   if (b) b.stepType = pickleStep.type;
   (this as { pbi470StepType?: string }).pbi470StepType = pickleStep.type;
@@ -108,14 +127,20 @@ function client(b: Board) {
   const page = (after: string | null) => {
     const n = after === null ? 1 : Number(after.replace(/^cursor-/, "")) + 1;
     b.asks.set(n, (b.asks.get(n) ?? 0) + 1);
+    // A read starts at its first page. A read a step shaped holds only the issues it chose (PBI 520).
+    if (n === 1) {
+      const shape = b.reads.shift();
+      b.serving = shape ? shape(b.issues) : undefined;
+    }
+    const all = b.serving ?? b.issues;
     const np = b.noProject;
     let answer: unknown;
     if (np && np.page === n) {
       if (np.once) b.noProject = undefined;
       answer = np.how === "null" ? { node: null } : {};
     } else {
-      const nodes = b.issues.slice((n - 1) * PAGE, n * PAGE).map(rawItem);
-      const more = n * PAGE < b.issues.length;
+      const nodes = all.slice((n - 1) * PAGE, n * PAGE).map(rawItem);
+      const more = n * PAGE < all.length;
       answer = { node: { items: { pageInfo: { hasNextPage: more, endCursor: more ? `cursor-${n}` : null }, nodes } } };
     }
     // The person's change lands once this page's answer is made, while the rest of the poll still runs.
@@ -151,10 +176,54 @@ function client(b: Board) {
         const issue = b.issues.find((i) => i.ext === String(params.issue_number) && i.repo === repo);
         return { data: (issue?.blockers ?? []).map((x) => ({ id: x.number, number: x.number, state: x.state })) };
       }
-      if (route.startsWith("GET") && route.endsWith("/comments")) return { data: [] };
+      // PBI 520: an issue is read from the issue itself, on the board or not, and its comments and close are kept.
+      const known = () => {
+        const repo = `${params.owner}/${params.repo}`;
+        const found = [...b.issues, ...b.offBoard].find((i) => i.ext === String(params.issue_number) && i.repo === repo);
+        return { repo, found, name: `${repo}#${params.issue_number}` };
+      };
+      if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") {
+        const { repo, found, name } = known();
+        b.issueReads.push(name);
+        const fails = b.failReads.get(String(params.issue_number)) ?? 0;
+        if (fails > 0) {
+          b.failReads.set(String(params.issue_number), fails - 1);
+          throw Object.assign(new Error(`GitHub fails this read of issue ${params.issue_number}: 502 Bad Gateway`), { status: 502 });
+        }
+        if (!found) throw Object.assign(new Error(`Not Found: ${name}`), { status: 404 });
+        return { data: restIssue(found, repo) };
+      }
+      if (route === "PATCH /repos/{owner}/{repo}/issues/{issue_number}") {
+        const { found, name } = known();
+        if (params.state === "closed") {
+          b.closedIssues.push(name);
+          if (found) found.closed = true;
+        }
+        if (found && typeof params.body === "string") found.body = params.body;
+        return { data: found ? restIssue(found, found.repo) : {} };
+      }
+      if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}/comments") {
+        const list = b.comments.get(String(params.issue_number)) ?? [];
+        return { data: list.map((body, k) => ({ id: k + 1, body, user: { type: "Bot", login: "factory[bot]" } })) };
+      }
+      if (route === "POST /repos/{owner}/{repo}/issues/{issue_number}/comments") {
+        const ext = String(params.issue_number);
+        b.comments.set(ext, [...(b.comments.get(ext) ?? []), String(params.body)]);
+        return { data: { id: (b.comments.get(ext) ?? []).length } };
+      }
       if (route.startsWith("GET")) return { data: [] };
       return { data: {} };
     },
+  };
+}
+
+/** GitHub's REST answer for one issue. */
+function restIssue(i: Issue, repo: string) {
+  return {
+    id: Number(i.ext), node_id: `I_${i.ext}`, number: Number(i.ext), title: i.title, body: i.body, state: i.closed ? "closed" : "open",
+    labels: i.labels.map((name) => ({ name })), html_url: `https://github.com/${repo}/issues/${i.ext}`,
+    repository_url: `https://api.github.com/repos/${repo}`, created_at: new Date(START).toISOString(), updated_at: i.updatedAt,
+    user: { login: "owner", type: "User" },
   };
 }
 
@@ -173,12 +242,12 @@ async function serve(b: Board, fullName: string): Promise<string> {
 }
 
 /** The board `login` project `number`, holding `count` issues numbered from 1, each labelled for the factory. */
-async function standUp(world: object, login: string, number: number, count: number): Promise<Board> {
+export async function standUp(world: object, login: string, number: number, count: number): Promise<Board> {
   assert.equal(standIn(world), undefined, "the scenario stood up a board already");
   const c = pollCtx(world);
   assert.ok(await setup(c), "the poller's fakes or the test database aren't there");
   const b: Board = {
-    login, number, issues: [], asks: new Map(), depsAsked: [], repos: new Map(), held: new Map(), clock: START, c,
+    login, number, issues: [], asks: new Map(), depsAsked: [], reads: [], offBoard: [], issueReads: [], failReads: new Map(), closedIssues: [], comments: new Map(), repos: new Map(), held: new Map(), clock: START, c,
     stepType: (world as { pbi470StepType?: string }).pbi470StepType,
     adapter: undefined as unknown as BacklogAdapter,
   };
@@ -201,6 +270,8 @@ async function standUp(world: object, login: string, number: number, count: numb
   c.beforePoll = async () => {
     b.asks.clear();
     b.depsAsked.length = 0;
+    b.issueReads.length = 0;
+    b.closedIssues.length = 0;
   };
   return b;
 }
@@ -213,7 +284,7 @@ function issueFor(b: Board, ext: string): Issue {
 }
 
 /** The board's issue `ext`, put on the board if it isn't there. */
-function issue(b: Board, ext: string): Issue {
+export function issue(b: Board, ext: string): Issue {
   let found = b.issues.find((i) => i.ext === ext);
   if (!found) b.issues.push((found = issueFor(b, ext)));
   return found;
@@ -230,7 +301,7 @@ function level(name: string): number {
 }
 
 /** A person's edit to an issue on the board, which moves its updatedAt on, as GitHub's does. */
-function edit(b: Board, ext: string, change: (i: Issue) => void): void {
+export function edit(b: Board, ext: string, change: (i: Issue) => void): void {
   const i = b.issues.find((x) => x.ext === ext);
   assert.ok(i, `issue ${ext} isn't on the board`);
   change(i);
@@ -239,9 +310,9 @@ function edit(b: Board, ext: string, change: (i: Issue) => void): void {
 
 // ---- the items the factory holds ----
 
-type Hold = { repo?: string | null; priority?: number | null; bug?: boolean; blockedBy?: string[]; pr?: number | true };
+export type Hold = { repo?: string | null; priority?: number | null; bug?: boolean; blockedBy?: string[]; pr?: number | true };
 
-async function hold(b: Board, ext: string, state: string, h: Hold = {}): Promise<string> {
+export async function hold(b: Board, ext: string, state: string, h: Hold = {}): Promise<string> {
   const i = issue(b, ext);
   await serve(b, i.repo);
   const repo = h.repo === undefined ? i.repo : h.repo;
@@ -271,7 +342,7 @@ async function hold(b: Board, ext: string, state: string, h: Hold = {}): Promise
   return id;
 }
 
-async function row(b: Board, ext: string) {
+export async function row(b: Board, ext: string) {
   const r = await pool().query<{ state: string; repo: string | null; board_priority: number | null; bug_label: boolean; blocked_by: string[] }>(
     "select state, repo, board_priority, bug_label, blocked_by from item where source_id = $1 and external_id = $2", [b.c.sourceId, ext],
   );
@@ -285,7 +356,8 @@ export async function heldInState(b: Board, ext: string, state: string): Promise
     await hold(b, ext, state);
     return;
   }
-  polled(b.c);
+  // A poll the scenario expects to fail, such as PBI 520's on a short board read, leaves the state it left to read.
+  if (!(b.c.failureExpected && b.c.error !== undefined)) polled(b.c);
   assert.equal((await row(b, ext)).state, state);
 }
 
@@ -409,7 +481,8 @@ When("a person removes issue {string} from the board", async function (ext: stri
   const b = await board(this);
   const at = b.issues.findIndex((i) => i.ext === ext);
   assert.ok(at >= 0, `issue ${ext} isn't on the board`);
-  b.issues.splice(at, 1);
+  // Taking an issue off a project deletes no issue: GitHub still answers a read of it (PBI 520).
+  b.offBoard.push(...b.issues.splice(at, 1));
 });
 
 async function pollWhile(world: object, ext: string, change: (i: Issue) => void): Promise<void> {
@@ -435,6 +508,7 @@ When("a person removes the {string} label from issue {string} on the board while
 
 When("the poller runs once more", long, async function () {
   const b = await board(this);
+  b.earlierError = b.c.error;
   b.c.error = undefined;
   b.c.failureExpected = false;
   const before = b.c.polls;

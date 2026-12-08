@@ -15,6 +15,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["NeedsInput", "timed_out", "Abandoned"], ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
+  ["InProgress", "ci_pending", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview"] as const).flatMap((s) => [

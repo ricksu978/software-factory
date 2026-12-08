@@ -408,7 +408,9 @@ Then("the pause is still active", long, async function () {
 // ---- the cell API ----
 
 When("cell {string} renews its lease", long, async function (cell: string) {
-  await renew(this, cell);
+  const answer = await renew(this, cell);
+  // PBI 562's scenarios play the cell's own reaction to the answer, such as wrapping up when told to stop, through `afterRenewal`.
+  await (this as { afterRenewal?: (cell: string, answer: Answer) => Promise<void> }).afterRenewal?.(cell, answer);
 });
 
 When("cell {string} asks for what it needs to push its branch", long, async function (cell: string) {
@@ -660,6 +662,10 @@ export async function newCellContext(world: object, name: string): Promise<Recor
 }
 
 Then("item {string}'s run resumes at {word}", long, async function (name: string, stage: string) {
+  // PBI 562's scenarios read where a stopped item's run resumes before any cell starts for it again, through `resumesAt`.
+  const own = (this as { resumesAt?: (name: string, stage: string) => Promise<void> }).resumesAt;
+  const s = p17(this);
+  if (own && !s.started.some((e) => e.ITEM_ID === s.items[name])) return own(name, stage);
   const env = startedFor(this, name);
   assert.equal(env.RESUME_FROM, stage);
   const context = await newCellContext(this, name);

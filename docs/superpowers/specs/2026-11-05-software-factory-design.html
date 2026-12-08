@@ -568,6 +568,24 @@ flowchart LR
 
       A change made on the board while a poll runs reaches the item by the end of the next poll.
 
+      Being left out of that read withdraws nothing (PBI 520).
+
+      An item the factory holds that the read leaves out has its own issue read,
+
+      and is withdrawn only if that issue is closed or has lost the opt-in label.
+
+      If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
+
+      A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
+
+      before anything is withdrawn or closed,
+
+      so the next poll reads the board again.
+
+      The source keeps each read's count, a short one's included,
+
+      so a board that really shrank is read in full by the next poll and held to that count.
+
       Each backlog system gets its own adapter,
 
       described below.
@@ -831,7 +849,7 @@ stateDiagram-v2
   InProgress --> Failed: retry budget spent
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, a usage limit, or a later push cancelled the CI run a stage waits on
+  InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -1013,31 +1031,37 @@ stateDiagram-v2
 
     The scheduler claims Start now first,
 
-    then the final-stage group,
-
-    then every other item,
-
-    and within each group by priority,
-
-    1 first.
-
-    Within one priority the order is as before:
-
-    answered items first,
-
-    then the factory queue's order,
-
-    which Move up and Move down change.
-
-    An item that carries the board's <code>bug</code> label,
+    then every item that carries the board's <code>bug</code> label,
 
     read on each poll beside the priority,
 
-    comes before the rest within its priority,
+    then every other item (PBI 514).
 
-    in the final-stage group and outside it,
+    Among the bug items,
 
-    ahead of answered items.
+    and among the rest,
+
+    the final-stage group comes first,
+
+    then priority,
+
+    1 first.
+
+    Within one bug label,
+
+    group and priority,
+
+    answered items come first,
+
+    then the item whose GitHub issue was created first,
+
+    whatever the board's order,
+
+    as the factory queue's order,
+
+    which Move up and Move down change.
+
+    The board's own order of its items plays no part in the claim order.
 
     Only the item's own label counts:
 
@@ -1045,7 +1069,21 @@ stateDiagram-v2
 
     and Floor and Run detail mark only the item that carries it (PBI 378).
 
-    Floor's "Production Line" marks each waiting bug item as coming first as a bug item (PBI 491).
+    Floor's "Production Line" lists the items in this order,
+
+    and marks each waiting bug item as coming first as a bug item (PBI 491).
+
+    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over,
+
+    and the next item in line is claimed instead,
+
+    until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
+
+    The control plane takes a start of waiting later than its own clock as its own clock,
+
+    since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
+
+    "Production Line" shows such an item as waiting on CI (PBI 515).
 
     An item that a final-stage item depends on,
 
@@ -1635,6 +1673,40 @@ stateDiagram-v2
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Retro on the item page.</b>
+
+    An item's Run detail has a Retro section (PBI 453).
+
+    Until the item's Retro has run, the section says the Retro is pending,
+
+    while the item is still open, while its Retro waits to be called, and while a failed call waits to be tried again.
+
+    Once the Retro is recorded, the section lists what went well,
+
+    and what can be improved, each with its kind, its stage and its record,
+
+    or says there is nothing to improve.
+
+    Beside each improvement is a link to the PBI the Retro filed for it, marked as filed,
+
+    or to the open retro PBI it commented on, marked as commented on.
+
+    An improvement whose filing hasn't been done yet says so and has no link until a later try files it.
+
+    An improvement with no link that no later try will file says it wasn't filed:
+
+    its Retro's filing is done without it, as for a code improvement of an item with no repo or a Retro recorded before filing began,
+
+    or was given up after its tries ran out.
+
+    Each PBI is linked once, however often the Retro is handled.
+
+    A Retro given up after its calls kept failing says so,
+
+    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Assignment.</b>
 
     While an item is in the factory,
@@ -2192,6 +2264,16 @@ stateDiagram-v2
 
       and never sends the item to Green (PBI 292).
 
+      The bug item of a break on main that still stands is the exception:
+
+      the base's failures are the ones it exists to fix,
+
+      so its CI failures go back to Green,
+
+      counted against its retries,
+
+      with no base question (PBI 564).
+
       A summary that doesn't start with <code>## Problem</code>,
 
       or an agent call that fails,
@@ -2204,11 +2286,95 @@ stateDiagram-v2
 
       with a question naming each check still pending.
 
+      While a break on main stands, as Red main in §10 describes,
+
+      a cell in Open PR, address or PR review doesn't wait for CI:
+
+      its lease renewal tells it to stop,
+
+      it pushes its work in progress,
+
+      and its next claim resumes the stage from that commit once main passes (PBI 562).
+
+      The bug item's own cell waits as usual.
+
       A timeout isn't a CI failure,
 
       so it never goes back to stage 5 or uses up a retry,
 
-      and each commit gets its own 60 minutes (PBI 234)</td></tr>
+      and each commit gets its own 60 minutes (PBI 234).
+
+      A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
+
+      Its first read of CI on the commit answers running,
+
+      so the stage ends its claim,
+
+      reporting its attempt stopped with the commit and when it began waiting on it.
+
+      The attempt counts against no retries,
+
+      the item goes back to Queued at that stage through the event <code>ci_pending</code>,
+
+      pr-review included,
+
+      and the freed WIP slot starts the next item.
+
+      The scheduler passes the item over while CI on that commit is still running,
+
+      and claims it in its own place in the claim order once that run finishes.
+
+      Its next claim goes on from that CI read,
+
+      without the stage's agent running again:
+
+      a pass moves on as above,
+
+      address's resolving the threads its addresser marked fixed, unless a reviewer replied in one since,
+
+      and a failure goes back to stage 5.
+
+      A pass holds for that commit alone:
+
+      when the claim's merge of the base moved the head on from it,
+
+      the stage pushes the merged head and reads CI on it,
+
+      so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds,
+
+      and CI still running on that head ends the claim again.
+
+      Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.
+
+      The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
+
+      and records that tier without classifying the change again.
+
+      The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
+
+      CI reports a failure as soon as one check fails while others still run,
+
+      and the factory re-runs failed checks only once every check has finished,
+
+      so a failure while another check on the commit still runs counts as CI still running:
+
+      the stage ends its claim the same way, re-running nothing,
+
+      and the scheduler passes the item over until that check finishes.
+
+      A stage that ends its claim this way while a restart is being prepared, the factory drains or <code>main</code> is red
+
+      still goes back to Queued through <code>ci_pending</code>,
+
+      so its next claim reads CI rather than run the stage's agent again on a commit already pushed.
+
+      The 60 minutes run from when the stage began waiting on the commit, across claims,
+
+      so CI still running then makes the item claimable,
+
+      and its claim asks the pending-CI question.
+
+      A re-run's CI is still waited on inside the claim</td></tr>
 
       <tr><td class="num">8</td>
 
@@ -3154,6 +3320,10 @@ Feature: Export invoices to CSV
 
     Unset, it is 4.
 
+    The cell image sets it to 2,
+
+    so a cell's run fits in the cell's 4 GiB memory cap (PBI 519).
+
     A count that isn't a whole number above zero is refused before anything runs.
 
     A scenario that can't share the machine with another carries <code>@serial</code>, on itself or its feature.
@@ -3696,9 +3866,17 @@ Feature: Export invoices to CSV
 
     the proxy variables,
 
-    and <code>FACTORY_PG_BIN</code> when the image sets it,
+    <code>FACTORY_PG_BIN</code> when the image sets it,
 
-    so a test can start its own Postgres.
+    so a test can start its own Postgres,
+
+    and <code>BDD_WORKERS</code> when the image sets it,
+
+    so the gates' own <code>npm run bdd</code> runs in the cell's worker count (PBI 559).
+
+    The cell image sets it to 2,
+
+    so a full <code>npm run bdd</code> fits under the cell's 4 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
 
     The line passes only when the command exits 0.
 
@@ -3765,6 +3943,12 @@ Feature: Export invoices to CSV
     A failure only the item's branch has is handled as before,
 
     with retries (PBI 215).
+
+    The bug item of a break on main that still stands, as "Red main" in §10 describes, skips this check:
+
+    the base's failing tests are the ones it exists to fix,
+
+    so the failure is charged and retried as for any item (PBI 564).
 
     Once CI passes on a newer commit of the base branch,
 
@@ -5849,6 +6033,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>One item's full trail.
 
+      Its Retro section shows the item's Retro, or that it is pending, with a link to each PBI the Retro filed or commented on (PBI 453).
+
       A Split parent shows under its state a "Split into" list of the children its split filed,
 
       in order,
@@ -6321,33 +6507,23 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and move it one place among the items it's ordered with,
 
-      which share its group and priority (PBI 320),
+      which share its bug label,
 
-      and whether the item comes first as a bug item (PBI 378).
+      group and priority (PBI 514).
 
-      A move is kept relative to the item's own board position,
+      A move keeps the issue creation time it lands at,
 
-      so a board reorder that shifts the item and its neighbours alike leaves the moved order as it was.
+      so it holds when the board is reordered or a newer issue joins the queue (PBI 514).
 
       A move also holds the item ahead of,
 
       or behind,
 
-      the item it passed for as long as the board keeps those two in the order they had when the move was made,
+      the item it passed,
 
-      whatever else changes on the board,
+      whatever changes on the board,
 
       a new issue landing between them included.
-
-      When a person puts the two in the other order on the board itself,
-
-      the board wins:
-
-      the move ends,
-
-      the item follows the board,
-
-      and Run detail says a change to the board's order ended it (PBI 311).
 
       None of the three gets an item past the readiness gate,
 
@@ -6902,6 +7078,46 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
+
+    While the break stands,
+
+    the bug item gets a slot even when the running count is at current WIP,
+
+    and the scheduler claims no other item, however many slots are free (PBI 562).
+
+    A break whose bug item isn't filed yet lets nothing be claimed.
+
+    Every running cell but the bug item's drains.
+
+    Its lease renewals tell it to carry on and end its claim at its next stage boundary,
+
+    as a drain does,
+
+    and once Specify passes it ends its claim before it asks for sign-off.
+
+    The item waits in Queued at sign-off,
+
+    and its next claim asks for the sign-off from the scenarios already on the branch.
+
+    A cell in Open PR, address or PR review is told to stop instead,
+
+    since the CI it waits for runs against the red main.
+
+    It pushes its work in progress,
+
+    and on its next claim the item resumes that stage from that commit.
+
+    The bug item's own cell carries on and keeps its claim across stage boundaries.
+
+    Once CI passes on a later <code>main</code> commit the break clears,
+
+    and the scheduler claims items under the WIP limit again,
+
+    the bug item's cell counting as running.
+
+    A break recorded with no item charged gets no bug item,
+
+    so it drains nothing.
 
     When the first parent failed the same checks,
 
@@ -7778,6 +7994,42 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     which Claude Code supports (<a href="https://code.claude.com/docs/en/network-config" target="_blank" rel="noopener">Claude Code</a>).
 
     The SDK sandbox stays off locally.
+
+    Every cell runs in the same Docker VM as Postgres,
+
+    Keycloak,
+
+    the egress proxy and the other cells,
+
+    so each starts with a memory cap and a process cap (PBI 519).
+
+    Its memory cap is 4 GiB,
+
+    a cell's memory in Azure,
+
+    with no swap past it,
+
+    and its process cap is 4096,
+
+    the same for every cell.
+
+    A full run of the suite fits under both
+
+    in the 2 BDD workers the cell image sets (#548's measurement).
+
+    A cell that hits its memory cap is stopped and nothing else is,
+
+    and its item's claim ends as any lost cell's does,
+
+    when its lease runs out.
+
+    A cell at its process cap can't start another process.
+
+    The worker watches the cells,
+
+    through <code>docker events</code> for an OOM kill and each cell's process count against its cap,
+
+    and logs the item whose cell hit a cap and which cap it was.
 
     A cell has no Docker daemon,
 
@@ -9612,7 +9864,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       which is Failed when main is still red after its merge.
 
-      Decided 2026-11-14 with PBI 255</td>
+      Decided 2026-11-14 with PBI 255.
+
+      While the break stands its bug item gets a slot over the WIP limit,
+
+      nothing else is claimed,
+
+      and every other cell ends its claim at its next stage boundary,
+
+      or stops at once in Open PR.
+
+      Decided 2026-12-07 with PBI 562</td>
 
       <td>§6,
 

@@ -442,6 +442,10 @@ A task that touches one of them follows this section and does not restate it.
      of any stage,
      oldest first,
      so a later claim on the same run knows each head CI already failed on (PBI 315);
+   - `fixesBreak`,
+     true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
+     and false otherwise,
+     so the cell skips the base check of PBI 215 and PBI 292 for a standing break's bug item (PBI 564);
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
@@ -517,6 +521,55 @@ A task that touches one of them follows this section and does not restate it.
    from `GET /internal/cells/:runId/pending-checks?sha=<sha>`.
    Pending CI isn't failed CI,
    so a timeout never goes back to green or counts against a retry (PBI 234).
+   Since PBI 515 the first read of CI on a commit open-pr,
+   pr-review or address pushed doesn't wait while it answers `pending`.
+   The stage ends its claim,
+   reporting its attempt `stopped` with `ciPending: { sha, since }`,
+   the commit and when the stage began waiting on it.
+   The next claim's `GET /context` hands it back as `ciWait: { stageId, sha, since }`,
+   and the stage goes on from that read without its agent running again:
+   open-pr opens no PR,
+   pr-review reads CI on the addresser's fix before the PR reviewer runs,
+   and address posts no reply,
+   since the claim that pushed posted them before it ended.
+   CI on the waited commit is read first,
+   so a failure there goes back to green as it would have in the claim that pushed it.
+   A pass holds for that commit alone:
+   when the claim's base merge moved the head on from it,
+   the stage pushes the merged head,
+   as every other claim's stage pushes it,
+   and reads CI on that head,
+   so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
+   CI still running on the merged head ends this claim too,
+   with `ciPending` naming that commit.
+   Open-pr's `ciPending` also carries `pr: { summary, tier, reasons, selfReviewRounds, scenarios }`,
+   what the claim that opened the PR wrote its body from,
+   `scenarios` holding each scenario's name, its red result or null, and its green result.
+   The claim that hands the PR over writes the body again from it,
+   with the PR review's rounds and the DoD sha it checked,
+   and records that tier on `pr_opened` without classifying the change again.
+   Address's `ciPending` also names `fixed: { threadId: commentCount }`,
+   each thread its addresser marked fixed and the thread's comment count then,
+   and the next claim resolves those once CI passes,
+   leaving open one with more comments than that.
+   The 60 minutes count from `since`,
+   so CI still pending then is `blocked` as above.
+   The control plane takes a `since` later than its own clock as its own clock,
+   since a cell is untrusted and its clock may be skewed,
+   and a wait that began in the future would hold the item past the 60 minutes and never ask the pending-CI question.
+   `/checks` answers `failure` as soon as one check fails while others still run,
+   and the re-run waits for every check to finish before it re-runs the failed ones.
+   So when that first read answers `failure`,
+   the engine reads the commit's checks with `ciChecks`,
+   and a check still `pending` there counts as CI still running:
+   the stage ends its claim with `ciPending` as above,
+   re-running nothing,
+   and once 60 minutes have passed since `since` it's `blocked` with the pending-CI question.
+   This holds only where the cell can re-run checks,
+   and not on a commit whose failed checks it has already re-run.
+   A re-run's CI is still waited on inside the claim.
+   `CellDeps.holdClaimOnPendingCi` keeps the wait inside the claim, for PBI 234's scenarios,
+   and no cell sets it.
    `cancelled` neither failed nor passed (PBI 423).
    On it the engine reads the run's branch on origin with `git.branchHead`,
    an `ls-remote` that fetches nothing.
@@ -827,7 +880,7 @@ A task that touches one of them follows this section and does not restate it.
       `loadPolicy` rejects it in any other file with `PolicyError`.
       The cell runs `dod.md` commands at the end of green,
       in the checkout,
-      as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, ...proxy }`,
+      as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, BDD_WORKERS, ...proxy }`,
       where `proxy` is the four proxy variables and `NO_PROXY` in both cases when the cell has them (Run contract 5),
       in a process group of its own,
       stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399),
@@ -836,6 +889,11 @@ A task that touches one of them follows this section and does not restate it.
       so `startTestDb` can start a server in the command (PBI 22,
       Global Constraints).
       It is passed only when the image sets it.
+      `BDD_WORKERS` is passed only when the image sets it, too,
+      so the gates' `npm run bdd` runs in the cell's 2 workers (PBI 559).
+      `cell/Dockerfile` sets it to 2,
+      so a full `npm run bdd` fits under the cell's 4 GiB memory cap (PBI 519):
+      #548 measured a 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed.
       Without the proxy variables a command that needs the network,
       such as `npm ci`,
       fails locally.
@@ -993,6 +1051,12 @@ A task that touches one of them follows this section and does not restate it.
       such as a missing `origin/<base>` or a worktree that can't be added:
       the engine logs the error and treats the base as sharing no failing test,
       so the cell carries on instead of ending.
+      A run whose `ctx.fixesBreak` is true runs nothing on the base (PBI 564):
+      `onRunFailed` returns at once,
+      so a failed `run:` line counts against the item and the stage retries.
+      Its item is the bug item of a break that still stands on main,
+      and the base fails those tests because main is red,
+      so making them pass is the item's job.
     - **CI failures go back to Green (PBI 292).**
       `src/cell/ci-failure.ts` holds the pieces.
       When CI fails on a head open-pr,
@@ -1011,6 +1075,9 @@ A task that touches one of them follows this section and does not restate it.
       the stage throws `BaseFails` with the checks as lines,
       so `baseQuestion` names each check with its URL,
       and Green never runs.
+      A run whose `ctx.fixesBreak` is true reads no CI on the base (PBI 564),
+      so its CI failure goes back to Green as its own,
+      counted against Green's retries.
       Address takes its head before the addresser's call.
       When CI fails on a fix the addresser committed,
       address retries with the findings,
@@ -1331,7 +1398,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   the report Task 10 reads.
   PBI 390 runs it through `scripts/bdd.ts` (`src/bdd/run.ts`),
   which starts cucumber-js with `--parallel` and the count `BDD_WORKERS` sets,
-  4 when it's unset,
+  4 when it's unset
+  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 4 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
@@ -1362,6 +1430,16 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.
+  PBI 396's step "the owner runs PBI <n>'s scenario <name>" runs that one scenario in cucumber-js with `--parallel 0`,
+  so with no worker threads.
+  With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
+  and in a cell's 4 GiB the kernel killed one of them.
+  A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
+  Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
+  and waits for one when both are taken:
+  PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
+  The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
+  With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
@@ -1375,7 +1453,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so it ends once cucumber-js has reported rather than sit out the 10 seconds an idle pg pool client keeps a process alive.
   A cell then killed `npm run bdd` after 15 minutes, before PBI 399 let a repo set `command_timeout_minutes`,
   and PBI 376's @ac-4 scenarios each wait out the takeover's 30 seconds on every run,
-  so the first of them starts the script for all three faults at once and each scenario reads its own fault's run.
+  so the first of them starts the script for all three faults, one after another, and each scenario reads its own fault's run.
+  The first across all of cucumber-js's worker threads starts them, and each run leaves its result in a temp directory of the process's own, where a scenario on any worker reads it.
+  When each worker started its own three at once, beside the @ac-2 and @ac-3 runs, a cell ran out of its 4 GiB.
   The flake it found in PBI 157's takeover scenario was in the harness.
   When the first worker noticed its lost lock late,
   its board poll could take in a copy of the item PBI 17's steps had just queued.
@@ -1904,7 +1984,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -1948,6 +2028,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["NeedsInput", "timed_out", "Abandoned"], ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
+  ["InProgress", "ci_pending", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -2461,6 +2542,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and `repo.installation_id` with a unique `url`,
     which `migrate-cli.ts` upserts from the sources file.
     `backlog_source.cursor` holds Task 8's poll cursor.
+    `backlog_source.board_count`,
+    added by `029_board_count.sql`,
+    holds how many items Task 8's last board read held (PBI 520).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -2536,31 +2620,32 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   Write failing tests:**
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
+    With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item with an active `start_now` override,
-    then the final-stage group,
-    then the rest,
-    and within each group by claim priority,
+    then every item whose own `bug_label` is set,
+    then the rest (PBI 514).
+    Among the bug items,
+    and among the rest,
+    it picks the final-stage group first,
+    then by claim priority,
     1 first (PBI 320).
-    Within one claim priority,
-    at every priority and in the final-stage group or out of it,
-    it picks an item whose own `bug_label` is set first (PBI 378, PBI 491).
-    Then it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
-    Then it picks highest `priority`,
-    then lowest queue rank:
-    the `rank` in `value` of the item's latest active `move_up` or `move_down` override,
-    or else `backlog_rank` (PBI 265).
+    Within one bug label,
+    group and claim priority,
+    it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
+    Then it picks the lowest queue key:
+    the `at`, `rank` and `tie` in `value` of the item's latest active `move_up` or `move_down` override,
+    or else `issue_created_at` in seconds since 1970,
+    `backlog_rank` and the id (PBI 265, PBI 514).
+    The item `priority` column no longer counts.
     A move's `value` also names the item it passed,
-    as `passed`,
-    and which side of it the board had the moved item on when the move was made,
-    as `boardSide` (`ahead` or `behind`).
+    as `passed`.
     Once each poll has read the board,
-    `keepMovesInPlace` resets the key of a moved item that a board change left on the wrong side of the item it passed,
-    so it lands just beside that item again.
-    Where the board itself now has the two the other way round from `boardSide`,
-    it ends the move instead,
-    with every other active `move_up` and `move_down` on the item,
-    so no earlier move takes its place:
-    it sets each override's `cleared_at` and `cleared_cause = 'board_order'` (migration 016) and logs a `move_ended` event for each (PBI 311).
+    `keepMovesInPlace` resets the key of a moved item that a change left on the wrong side of the item it passed,
+    such as an older issue joining between them,
+    so it lands just beside that item again (PBI 311).
+    No board change ends a move (PBI 514).
+    A move that PBI 311's board check ended earlier keeps `cleared_cause = 'board_order'` (migration 016),
+    and Run detail still says so.
     It skips `held` items and items with an open dependency,
     which is any item whose `blocked_by` isn't empty.
     An answered item with a newer open question isn't claimable.
@@ -2648,6 +2733,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[] }>; // the issue itself, read directly (PBI 520)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -2793,6 +2879,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `listEligible` hands back every item it found as `board`,
       so the poller reads the board once a poll.
       `openDependencies` given the item's repo asks GitHub about that one issue and pages through no board.
+      `readIssue` reads one issue over REST,
+      `GET /repos/{owner}/{repo}/issues/{issue_number}`,
+      and answers whether it's closed and which labels it carries (PBI 520).
+      Any failed read throws, a 404 too, since GitHub answers 404 for a repo the App can no longer see.
+      With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -3071,7 +3162,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     not through `getItem`,
     and passes `openDependencies` the item's repo from it.
     An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
-    An item missing from that read is off the board.
+    An item missing from that read isn't withdrawn on that alone (PBI 520):
+    step 3 reads its issue through `readIssue`,
+    with the repo the item stores,
+    and withdraws it only if the issue is closed or has lost the opt-in label.
+    A read that fails or finds no issue leaves the item put, and the poll logs it.
+    A read that holds fewer than 90% of the items in `backlog_source.board_count`,
+    the count the last read held,
+    throws an error naming both counts before step 0,
+    so nothing is withdrawn or closed and the cursor stays put.
+    Every read's count is kept in `board_count`,
+    a short one's included,
+    so a board that really shrank is held to its new count by the next poll.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
   - reads `prState` for every InReview item,
@@ -3084,7 +3186,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     SignOff,
     NeedsInput,
     InReview or FeatureChangeRequest,
-    because `listEligible` can't see an item that lost its label or closed;
+    because `listEligible` can't see an item that lost its label or closed.
+    An item the poll's read left out is looked up by `readIssue` instead,
+    and one whose issue can't be read stays put until the next poll (PBI 520).
+    A Split parent's child therefore closes only on its own issue's word;
   - writes `openDependencies` into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,
@@ -4738,8 +4843,25 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     it adds `restarting: true` instead,
     so the cell finishes its stage and ends its claim at the stage boundary (PBI 301).
     A factory `drain` adds `restarting: true` the same way (PBI 379).
+    So does a red `main` (PBI 562):
+    while a `main_break` charged to an item still stands,
+    a cell that isn't a standing break's bug item's gets `restarting: true` and `mainRed: true`,
+    and the engine also ends its claim once Specify passes,
+    before it posts `scenarios_written`.
+    One whose open attempt is open-pr's, address's or pr-review's gets `stop: true` instead,
+    since each waits on CI that runs against the red `main`.
+    Its stopped report ends the claim,
+    the lease_expired recording `reason: "main_red"`,
+    unless the report carries `ciPending`, which ends it through `ci_pending` instead (PBI 515),
+    and the next claim resumes that stage from the work-in-progress commit, its brief saying so.
+    Pr-review runs while the run is still at open-pr or address,
+    so when a stopped pr-review attempt is the run's last one, the base merge aside,
+    `/context` hands `resume` for pr-review,
+    and only pr-review's addresser is briefed to carry on from the work.
+    A release under a red `main` ends the claim too,
+    unless a stop-run override is on the item.
     With `stop` true,
-    `restarting` is left out.
+    `restarting` and `mainRed` are left out.
     The kill switch is either half of Task 13's definition:
     `FACTORY_KILL=1` or a `kill` override.
   - `POST /github-token` returns `{ token, expiresAt }`.
@@ -4916,6 +5038,41 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     with `run.next_stage` where it was.
     `GET /context` offers no `resume` for such an attempt,
     so the next claim starts the stage afresh from the branch's newest commit.
+    A `stopped` report with `ciPending: { sha, since }` comes from a stage that pushed `sha` and found CI on it still running (PBI 515).
+    It ends the claim as `supersededBy` does,
+    through `ci_pending`,
+    whose payload names the stage,
+    the attempt,
+    the commit and `since`,
+    and sets `run.next_stage` to the stage,
+    pr-review included.
+    `GET /context` offers no `resume` for such an attempt either,
+    but `ciWait: { stageId, sha, since }`,
+    with address's `fixed` too when its report named one,
+    and open-pr's `pr` when its report carried one.
+    `ciPendingOf` takes a `since` later than the control plane's `now` as `now`,
+    so a cell with a skewed clock can't hold the item past the 60 minutes,
+    and keeps an earlier `since` as given,
+    since a wait carried over from an earlier claim began before this attempt.
+    It keeps at most 100 `fixed` threads,
+    and cuts `pr`'s summary to 60,000 characters,
+    its reasons to 20 and its scenarios to 500,
+    each string to 500 characters.
+    The ci_pending record comes before the wrap-up of a restart being prepared,
+    a drain or a red `main`,
+    which would otherwise end the claim through `lease_expired`,
+    so the next claim finds no wait and runs the open-pr agent or the PR addresser again on a commit already pushed.
+    So a `stopped` report with `ciPending` ends the claim through `ci_pending` under any of those too,
+    unless a stop-run override is on the item.
+    The scheduler's claim skips a Queued item whose last transition is `ci_pending`,
+    while 60 minutes haven't passed since `since` and `checksOnSha` on that commit answers `pending`,
+    or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
+    as `GET checks` reads no checks yet as pending that long.
+    It skips one whose `checksOnSha` answers `failure` too,
+    when `ciChecksOnSha` on the commit still has a check `pending`,
+    since the item's claim would count that as CI still running.
+    and Floor's "Production Line" reads such an item as "Waiting on CI".
+    A host that can't answer doesn't hold the item back.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
     so it sends this instead before it exits (PBI 140).
@@ -5350,6 +5507,37 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       the egress variables below,
       no bare `-e CLAUDE_CODE_OAUTH_TOKEN`,
       and no argv word containing the owner's token or any other control plane secret.
+    - **Caps (PBI 519).**
+      Each cell starts with `--label factory.cell=1`,
+      `--memory 4g`,
+      `--memory-swap 4g` and `--pids-limit 4096`,
+      from `CELL_CAPS` in `src/scheduler/launcher.ts`,
+      the same for a fresh cell and a resumed one.
+      4 GiB is a cell's memory in Azure,
+      and with swap equal to it a cell can't swap past its memory cap.
+      A full `npm run bdd` fits under it in 2 BDD workers,
+      which `cell/Dockerfile` sets with `ENV BDD_WORKERS=2`
+      and `commandEnv` passes to the `dod.md` commands
+      (#548 measured a 2,607 MiB peak at 2 workers; 4 workers were OOM-killed).
+      The kernel stops a cell at its memory cap,
+      and no other container.
+      Its item's claim ends when its lease runs out,
+      as any lost cell's does.
+      `cellCapWatch` in `src/worker/cell-caps.ts` takes events about the cells,
+      finds each cell's item by its run's execution name,
+      and logs a line naming the item and the cap it hit:
+      `oom` for the memory cap,
+      and `pids-max` for the process cap.
+      Exits, `docker stop` and the kill switch log nothing,
+      even with exit code 137.
+      `dockerCellEvents` is its real source.
+      It reads `docker events` filtered to the cell label and `oom`,
+      and every 5 seconds compares each labelled cell's process count from `docker stats` with its `PidsLimit`.
+      It reports `pids-max` once when a cell reaches its cap,
+      and again only after the count has dropped below it.
+      Docker has no event for a refused fork.
+      The worker's jobs run the watch while it holds the worker lock,
+      through `WorkerDeps.cellEvents`.
     - **Egress.**
       The owner chose this on 2026-11-06,
       because bubblewrap can't start in a local cell (Task 2 Step 8).
@@ -5577,27 +5765,36 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The override stays active until the item's end,
     so Floor and Run detail show the item's override badge.
   - `moveInQueue(c, itemId, "up" | "down", { reason, createdBy })` in `src/store/items.ts` logs a `move_up` or `move_down` override whose `value` is the item's new queue key:
-    `{ offset, tie }` when the item has a `backlog_rank`,
+    `{ at, offset, tie }` when the item has a `backlog_rank`,
     the rank kept as an offset from it so a board reorder that shifts the item and its neighbours alike carries the move with it,
-    or `{ rank, tie }` with an absolute rank when it has none.
+    or `{ at, rank, tie }` with an absolute rank when it has none.
+    `at` is an absolute issue creation time in seconds since 1970,
+    or null among items with none,
+    so neither a board reorder nor a newer issue changes the moved order (PBI 514).
+    A move stored before PBI 514 has no `at` and keeps the item's own.
     The queue is every Queued or answered item in the claim order,
     held and blocked ones included,
     so a held item keeps its new place once released.
     A move stays among the items with the same Start now,
+    bug label (PBI 514),
     final-stage group,
     claim priority,
-    bug-first standing (PBI 378),
-    Queued or answered,
-    and `priority`.
-    The claim order sorts by queue rank (nulls last),
+    and Queued or answered.
+    The claim order sorts by queue issue time,
+    then queue rank,
+    each nulls last,
     then tie:
-    an unmoved item's rank is its `backlog_rank` and its tie is its id read as a 128-bit number,
+    an unmoved item's issue time is its `issue_created_at`,
+    its rank is its `backlog_rank` and its tie is its id read as a 128-bit number,
     so no two keys are equal even when two backlog sources both rank from 1.
     A move's key lies strictly between the two items it lands between,
     worked out with exact decimals:
-    the midpoint rank where their ranks differ,
-    or the same rank and the midpoint tie where they're equal.
-    At an end it's one past the end neighbour.
+    the midpoint of the first part where their keys differ,
+    with no rank and the item's own tie after it,
+    or the same issue time and rank and the midpoint tie where only the ties differ.
+    At an end it's one second,
+    or one rank,
+    past the end neighbour.
     An item already at that end is logged and stays put.
     The board's order is never changed.
     An item not in the queue throws.
@@ -5634,7 +5831,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since `stageAfter` leaves the pointer at `address`,
     or Queued or InProgress with `next_stage` at `green`,
     `self-review` or `open-pr` and an `address` attempt in its `stage_run`s,
-    passed or failed (PBI 494).
+    passed or failed (PBI 494),
+    or with `next_stage = 'pr-review'` and such an attempt,
+    the pr-review after address whose claim ended while CI on the addresser's fix ran (PBI 515).
     That's the green,
     self-review or open-pr that address runs again after a CI failure on its commit sends the run back to Green,
     whether the claim is still running them or ended at a boundary after one passed.
@@ -5715,6 +5914,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the item waits in Queued at its run's next stage,
     with no attempt stopped and no work-in-progress commit,
     and once the drain is cleared it's claimed again from that stage (PBI 379).
+    A red `main` drains the running cells the same way (PBI 562),
+    and the scheduler claims only the bug item of a standing `main_break` charged to an item,
+    even with the running count at current WIP and past the brake,
+    and nothing else until the break clears.
+    A run that ended its claim after Specify passes waits at `sign-off`,
+    and the cell its next claim starts asks for the sign-off from the branch and runs no agent.
     An attempt that fails with retries left ends the claim at that attempt boundary,
     so the item waits in Queued at the same stage,
     and once the drain is cleared it's claimed again there,
@@ -6165,6 +6370,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
+  fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
@@ -8518,6 +8724,20 @@ from spec §6 rows 1 to 7:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts` and `features/pbi-452-retro-files-or-comments.feature`.
+
+**The item page's Retro section (PBI 453).**
+`retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.
+- An item with no final stage, or whose latest Retro isn't recorded or given up, is `pending`,
+  except that an item in `Split` or `Abandoned` with no final stage gets no Retro (a split parent, or an item abandoned from `NotReady` or `Eligible`, for which `finalOfMove` returns null) and is `none`.
+  A given-up Retro is `given up` with its tries, and a closed item with no Retro row, such as one closed before Retros ran, is `none`.
+- A recorded Retro answers its two sections, and each improvement carries the `retro_filing` row for its place as `pbi`: the repo, the issue number, `filed` or `commented`, and its `issueUrl`.
+  An improvement not handled yet has a null `pbi`, and the primary key on `retro_filing` keeps each to one link.
+- A recorded Retro also answers `filing` from its `filed_at` and `filing_given_up_at`: `done` once `filed_at` is set, `given up` once `filing_given_up_at` is set, else `due`.
+  A null `pbi` under `done` or `given up` gets no later try: a code improvement of an item with no repo, a Retro migration 028 marked filed, or a filing given up after `MAX_TRIES`.
+- The SPA's `RetroSection` in `web/src/pages/RunDetail.tsx` draws it under a "Retro" heading.
+  It shows "The Retro is pending" until the Retro has run, then "What went well" and "What can be improved" as lists, each improvement with its kind, stage and record, then "Filed as" or "Commented on" and the link, or, with no link, "Not filed yet" while `filing` is `due` and "Not filed" once it is `done` or `given up`.
+  A Retro with no improvements says "Nothing to improve".
+- Tests: `src/control/retro-filing.test.ts`, `web/src/page.test.ts` and `features/pbi-453-item-page-retro-section.feature`.
 
 ---
 

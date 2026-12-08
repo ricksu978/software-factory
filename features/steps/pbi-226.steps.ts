@@ -22,6 +22,7 @@ import { ctx as ctx225, moves, pollMore, show } from "./pbi-225.steps.ts";
 import { heldIn as pbi237HeldIn } from "./pbi-237.steps.ts";
 import { heldIn as pbi444HeldIn, realPolled as pbi444Real } from "./pbi-444.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { childInState as pbi520ChildIn, pbi520 } from "./pbi-520.steps.ts";
 
 const HEADING = "Acceptance criteria";
 
@@ -181,6 +182,7 @@ Given("the factory holds child {string} in state {string} with PR {int} open", l
 
 Given("the factory holds child {string} in state {string}", long, async function (title: string, state: ItemState) {
   if ((this as { pbi237?: unknown }).pbi237) return pbi237HeldIn(this, title, state);
+  if (pbi520(this)) return pbi520ChildIn(this, title, state);
   if (pbi444Real(this)) return pbi444HeldIn(this, title, state);
   await hold(this, title, state);
 });

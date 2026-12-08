@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { cucumberArgs, DEFAULT_WORKERS, workerCount } from "./run.ts";
 
@@ -6,6 +8,18 @@ test("with no worker count set, or an empty one, the suite runs in the default, 
   assert.ok(DEFAULT_WORKERS > 1);
   assert.deepEqual(workerCount({}), { workers: DEFAULT_WORKERS });
   assert.deepEqual(workerCount({ BDD_WORKERS: "" }), { workers: DEFAULT_WORKERS });
+});
+
+// PBI 559: a machine that sets no count, such as CI, still runs in 4; the cell image sets its own 2.
+test("the default worker count is 4", () => {
+  assert.equal(DEFAULT_WORKERS, 4);
+});
+
+test("the cell image sets the worker count to 2, so a run fits in the cell's 4 GiB", () => {
+  const dockerfile = readFileSync(join(import.meta.dirname, "..", "..", "cell", "Dockerfile"), "utf8");
+  const sets = [...dockerfile.matchAll(/^ENV\s+BDD_WORKERS=(\S+)\s*$/gm)].map((m) => m[1]);
+  assert.deepEqual(sets, ["2"]);
+  assert.deepEqual(workerCount({ BDD_WORKERS: sets[0] }), { workers: 2 });
 });
 
 test("BDD_WORKERS sets the worker count", () => {

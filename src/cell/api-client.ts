@@ -8,6 +8,7 @@ import type { Verdict } from "../policy/policy.ts";
 import type { CellContext } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
+import type { CarriedPr } from "../core/ci-wait.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -50,6 +51,13 @@ export type StageReport = {
    * Queued at the same stage, whose next claim starts from that commit.
    */
   supersededBy?: string;
+  /**
+   * PBI 515: set on a stopped attempt that ends its claim because CI on the commit it pushed is still running: that
+   * commit, and when the stage began waiting on it. The report ends the claim without charging the attempt, and the
+   * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,
+   * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
+   */
+  ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
 };
 /** PBI 292: a CI failure on a commit a stage pushed, as Green gets it back to fix. */
 export type { CiFailure };
@@ -66,8 +74,10 @@ export type PolicyResults = { file: "pr-review" | "dod"; source: "repo" | "defau
 /**
  * A lease renewal's answer. `stop` cuts the stage short now (PBI 140). `restarting` says a restart is being prepared, so
  * the cell finishes the stage it's in, starts no further stage and ends its claim at that stage boundary (PBI 301).
+ * `mainRed` says a break on main stands and this isn't its bug item's cell (PBI 562): it comes with `restarting`, and
+ * also ends the claim once Specify passes, before the cell asks for sign-off.
  */
-export type LeaseAnswer = { stop: boolean; restarting?: boolean };
+export type LeaseAnswer = { stop: boolean; restarting?: boolean; mainRed?: boolean };
 
 export type CellApi = {
   /**
@@ -146,7 +156,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
   return {
     lease: async (opts) => {
       const a = await call("POST", "/lease", { generation: cfg.generation }, opts);
-      return { stop: a.stop === true, ...(a.restarting === true ? { restarting: true } : {}) };
+      return { stop: a.stop === true, ...(a.restarting === true ? { restarting: true } : {}), ...(a.mainRed === true ? { mainRed: true } : {}) };
     },
     context: () => call("GET", "/context"),
     githubToken: async () => (await call("POST", "/github-token", {})).token,

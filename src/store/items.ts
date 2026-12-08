@@ -106,14 +106,18 @@ const activeOn = (kinds: string) =>
 // Start now (PBI 265, spec §8) puts an item ahead of every other claimable item, answered ones included.
 const START_NOW = `exists (select from override o where ${activeOn("'start_now'")})`;
 // Move up and Move down (PBI 265) give an item a place in the factory queue, its latest move's key, in place of its
-// board one. The board's own order is never touched. A board poll holds the move on its side of the item it passed, or ends it
-// when the board itself puts the two the other way round (PBI 311, keepMovesInPlace). A key is a rank and a
-// tie: an unmoved item's rank is its board rank and its tie is its id read as a 128-bit number, so no two items' keys
-// are equal, even when two backlog sources both rank from 1. A move stores a key strictly between the two items it
-// lands between, its rank null when it lands among items with no board rank, which sort last. A moved item that has a
-// board rank keeps its rank as an offset from that board rank, so when a board change shifts it and the items around
-// it alike, it moves with them and keeps its moved place. One with no board rank keeps an absolute rank.
+// own one. The board's own order is never touched. A board poll holds the move on its side of the item it passed (PBI
+// 311, keepMovesInPlace). A key is an issue time, a rank and a tie, each compared in turn, nulls last (PBI 514): an
+// unmoved item's issue time is when its GitHub issue was created, in seconds since 1970, its rank is its board rank and
+// its tie is its id read as a 128-bit number, so no two items' keys are equal, even when two backlog sources both rank
+// from 1. Since every poll reads an issue's creation time, the board's order only counts among items the factory has
+// no creation time for yet. A move stores a key strictly between the two items it lands between. Its issue time is
+// absolute, so a board reorder or a newer issue leaves the move as it was. A moved item that has a board rank keeps its
+// rank as an offset from that board rank, so when a board change shifts it and the items around it alike, it moves
+// with them and keeps its moved place. One with no board rank keeps an absolute rank. A move stored before PBI 514 has
+// no issue time and keeps the item's own.
 const LATEST_MOVE = `(select o.value from override o where ${activeOn("'move_up', 'move_down'")} order by o.created_at desc, o.id desc limit 1)`;
+const QUEUE_AT = `(case when ${LATEST_MOVE} ? 'at' then (${LATEST_MOVE}->>'at')::numeric else extract(epoch from i.issue_created_at)::numeric end)`;
 const ID_NUM = `((('x' || substr(replace(i.id::text, '-', ''), 1, 16))::bit(64)::bigint::numeric + 9223372036854775808) * 18446744073709551616
        + (('x' || substr(replace(i.id::text, '-', ''), 17, 16))::bit(64)::bigint::numeric + 9223372036854775808))`;
 const QUEUE_RANK = `(case when ${LATEST_MOVE} is null then i.backlog_rank
@@ -138,10 +142,13 @@ const MAIN_BREAK_BUG = `exists (select from main_break b where b.bug_item_id = i
 // records pr_number before it passes, and open-pr's or the first pr-review's findings send that claim back to green
 // with the PR open, but nobody has reviewed it yet. The attempt needn't have passed: address ends it failed when CI
 // fails on a commit it didn't change. Before its PR first opened the run has no pr_number, so an item isn't either.
+// PBI 515: the pr-review after address ends its claim while CI on its fix runs, leaving the item Queued at pr-review.
+// With an address attempt on the run it stays final-stage, as it was while it waited InProgress; a first claim's
+// pr-review after open-pr has none, so it stays outside the group.
 const OWN_FINAL_STAGE = `exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null
          and (i.state = 'InReview'
            or (i.state in ('Queued', 'InProgress') and r.next_stage = 'address')
-           or (i.state in ('Queued', 'InProgress') and r.next_stage in ('green', 'self-review', 'open-pr')
+           or (i.state in ('Queued', 'InProgress') and r.next_stage in ('green', 'self-review', 'open-pr', 'pr-review')
              and exists (select from stage_run s where s.run_id = r.id and s.stage_id = 'address'))))`;
 // The factory's live states, among which Move up and Move down find an item's neighbours.
 const LIVE = `i.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview')`;
@@ -220,21 +227,24 @@ export async function claimKeys(c: pg.Pool | pg.PoolClient, ids?: string[]): Pro
   }]));
 }
 
-// PBI 378, PBI 491: an item that carries the "bug" label itself comes first within its claim priority, at every
-// priority from 1 to 5, in the final-stage group and outside it alike. It never comes from another item.
+// PBI 514: an item that carries the "bug" label itself comes before every item that doesn't, whatever its group or
+// priority. It never comes from another item.
 const BUG_FIRST = `k.bug`;
-// PBI 320: the final-stage group comes after Start now and before everything else, then the claim priority, 1 first.
-// Within one priority, the bug items first (PBI 378, PBI 491), then today's order holds: answered
-// items, the older priority column, then the queue rank.
-const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, k.fs desc, k.p asc, ${BUG_FIRST} desc, i.state = 'Queued', i.priority desc, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
+// PBI 514: after a standing break's bug item and Start now, the bug items come first. Among them, and among the rest,
+// the final-stage group (PBI 320) comes first, then the claim priority, 1 first. Within one bug label, group and
+// priority, answered items come first, then the queue key: the oldest issue first, unless a move says otherwise.
+const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} desc, k.fs desc, k.p asc, i.state = 'Queued',
+     ${QUEUE_AT} asc nulls last, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
 
 // The claim order, shared by claimNext and Floor's "Production Line", so the preview can't drift from what's claimed.
 // $1 is `resumeOnly`, the waiting-count brake. The bug item of a break that still stands comes first, so the factory fixes
 // main before it builds anything else (PBI 255). None of the overrides above gets an item past a hold, an open blocker
 // or the readiness gate: they only order the items that are claimable anyway.
 // A priority-1 item, its own or inherited, gets past the brake (PBI 320), though never past a hold or a blocker.
+// $2 is the items passed over while CI on their stage's commit still runs (PBI 515), which the claim's order skips.
+// $3 is `bugOnly` (PBI 562): while main is red, only the bug item of a break that still stands is claimable.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
-     where not i.held and cardinality(i.blocked_by) = 0
+     where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($2::uuid[])) and (not $3 or ${MAIN_BREAK_BUG})
        and ((i.state = 'Queued'
            and (not $1 or k.p = 1 or exists (select from run r join stage_run s on s.run_id = r.id where r.item_id = i.id and r.ended_at is null)))
          or ${ANSWERED})
@@ -244,12 +254,13 @@ const CLAIMABLE = `from item i join claim_key k on k.id = i.id
  * Moves an item one place up or down the factory queue (PBI 265) and logs it as a move_up or move_down override with
  * the person and the reason. The queue here is every Queued or answered item in the claim order, held and blocked ones
  * included, so a held item keeps the place it was moved to once it's released. A move stays among the items it's
- * ordered with: those that match it on being a standing break's bug item, Start now, the final-stage group, the claim
- * priority (PBI 320), coming first as a bug item (PBI 378), Queued or answered, and the older priority column.
- * The item's new queue key, strictly between the two items it lands between even when their board ranks tie, is kept
- * on the override, so it ends when the override does. Its rank is kept as an offset from the item's board rank where it
- * has one, so a board reorder that shifts the item and its neighbours alike leaves the moved order as it was. An item
- * already at that end is logged all the same and stays put. One that isn't in the queue throws.
+ * ordered with: those that match it on being a standing break's bug item, Start now, the "bug" label (PBI 514), the
+ * final-stage group, the claim priority (PBI 320), and Queued or answered.
+ * The item's new queue key, strictly between the two items it lands between even when their issue times and board
+ * ranks tie, is kept on the override, so it ends when the override does. Its issue time is absolute, so neither a board
+ * reorder nor a newer issue changes the moved order (PBI 514). Its rank is kept as an offset from the item's board rank
+ * where it has one, for items with no issue time yet. An item already at that end is logged all the same and stays
+ * put. One that isn't in the queue throws.
  */
 export async function moveInQueue(
   c: pg.PoolClient, itemId: string, dir: "up" | "down", o: { reason: string; createdBy: string },
@@ -258,38 +269,36 @@ export async function moveInQueue(
   if (!o.reason.trim()) throw new Error("an override needs a reason");
   // Two moves at once would read the same neighbours, so they take turns.
   await c.query("select pg_advisory_xact_lock(265)");
-  const rows = (await c.query<{ id: string; bug: boolean; first: boolean; fs: boolean; p: number; bug_first: boolean; queued: boolean; priority: number; rank: string | null; tie: string; idnum: string; board: string | null; source_id: string }>(
-    `${CLAIM_KEYS} select i.id, i.source_id, ${MAIN_BREAK_BUG} as bug, ${START_NOW} as first, k.fs, k.p, ${BUG_FIRST} as bug_first, i.state = 'Queued' as queued, i.priority,
-       ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie, ${ID_NUM}::text as idnum, i.backlog_rank::text as board
+  const rows = (await c.query<{ id: string; bug: boolean; first: boolean; fs: boolean; p: number; bug_first: boolean; queued: boolean; at: string | null; rank: string | null; tie: string; idnum: string; board: string | null }>(
+    `${CLAIM_KEYS} select i.id, ${MAIN_BREAK_BUG} as bug, ${START_NOW} as first, k.fs, k.p, ${BUG_FIRST} as bug_first, i.state = 'Queued' as queued,
+       ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie, ${ID_NUM}::text as idnum, i.backlog_rank::text as board
      from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
   )).rows;
   const me = rows.find((r) => r.id === itemId);
   if (!me) throw new Error(`item ${itemId} isn't in the factory queue`);
-  const group = rows.filter((r) => r.bug === me.bug && r.first === me.first && r.fs === me.fs && r.p === me.p && r.bug_first === me.bug_first && r.queued === me.queued && r.priority === me.priority);
+  const group = rows.filter((r) => r.bug === me.bug && r.first === me.first && r.fs === me.fs && r.p === me.p && r.bug_first === me.bug_first && r.queued === me.queued);
   const at = group.indexOf(me);
   const last = group.length - 1;
   // The two items the move lands between, either of them missing at an end of the queue. An item already at the end
   // it's moved towards keeps its own key.
   const [before, after] = dir === "up" ? [group[at - 2], group[at - 1]] : [group[at + 1], group[at + 2]];
   const stays = dir === "up" ? at === 0 : at === last;
-  const key = stays ? { rank: me.rank, tie: me.tie } : keyBetween(before, after, me.idnum);
-  // PBI 311: the item it passed, so a later board poll can hold it on its side of that item (keepMovesInPlace), and
-  // which side of that item the board had it on, so the poll ends the move only when the board flips the two.
+  const key = stays ? { at: me.at, rank: me.rank, tie: me.tie } : keyBetween(before, after, me.idnum);
+  // PBI 311: the item it passed, so a later board poll can hold it on its side of that item (keepMovesInPlace).
   // A press that leaves the item where it is keeps the hold its latest move of the same direction already had, so the
   // new override, now its latest move, doesn't drop it back to an offset only.
   const passedRow = stays ? undefined : group[dir === "up" ? at - 1 : at + 1];
-  let hold: { passed?: string; boardSide?: BoardSide } = {};
+  let hold: { passed?: string } = {};
   if (passedRow) {
-    const boardSide = boardSideOf(me, passedRow);
-    hold = { passed: passedRow.id, ...(boardSide ? { boardSide } : {}) };
+    hold = { passed: passedRow.id };
   } else {
-    const prev = (await c.query<{ kind: string; passed: string | null; board_side: BoardSide | null }>(
-      `select o.kind, o.value->>'passed' as passed, o.value->>'boardSide' as board_side from override o
+    const prev = (await c.query<{ kind: string; passed: string | null }>(
+      `select o.kind, o.value->>'passed' as passed from override o
        where o.scope = 'item' and o.target_id = $1 and o.kind in ('move_up', 'move_down') and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
        order by o.created_at desc, o.id desc limit 1`, [itemId],
     )).rows[0];
     if (prev?.passed && prev.kind === (dir === "up" ? "move_up" : "move_down")) {
-      hold = { passed: prev.passed, ...(prev.board_side ? { boardSide: prev.board_side } : {}) };
+      hold = { passed: prev.passed };
     }
   }
   const value = { ...storedKey(key, me.board), ...hold };
@@ -299,44 +308,36 @@ export async function moveInQueue(
   );
 }
 
-type QueueKey = { rank: string | null; tie: string };
+/** A queue key: the issue time, in seconds since 1970, then the rank, each null last, then the tie (PBI 514). */
+export type QueueKey = { at: string | null; rank: string | null; tie: string };
 
 /** A queue key as a move stores it: its rank as an offset from the item's board rank where it has one, so a board change that shifts it carries the move. */
-function storedKey(key: QueueKey, board: string | null): { offset: string; tie: string } | QueueKey {
-  return key.rank !== null && board !== null ? { offset: decAdd(key.rank, `-${board}`.replace(/^--/, "")), tie: key.tie } : key;
+function storedKey(key: QueueKey, board: string | null): { at: string | null; offset: string; tie: string } | QueueKey {
+  return key.rank !== null && board !== null ? { at: key.at, offset: decAdd(key.rank, `-${board}`.replace(/^--/, "")), tie: key.tie } : key;
 }
 
-/** -1 when `a` comes before `b` in the queue key order, rank (nulls last) then tie, 1 when after, 0 when equal. */
-function keyCmp(a: QueueKey, b: QueueKey): number {
-  if (a.rank !== b.rank) {
-    if (a.rank === null) return 1;
-    if (b.rank === null) return -1;
-    const r = decCmp(a.rank, b.rank);
-    if (r !== 0) return r;
-  }
-  return decCmp(a.tie, b.tie);
+/** -1, 0 or 1 as `a` comes before, level with or after `b`, a null after every number. */
+function nullsLastCmp(a: string | null, b: string | null): number {
+  if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+  return decCmp(a, b);
 }
 
-/** Which side of `passed` the board has `me` on (PBI 311): only for two items of one backlog source, each with a distinct board rank. */
-type BoardSide = "ahead" | "behind";
-function boardSideOf(me: { source_id: string; board: string | null }, passed: { source_id: string; board: string | null }): BoardSide | null {
-  if (me.source_id !== passed.source_id || me.board === null || passed.board === null) return null;
-  const r = decCmp(me.board, passed.board);
-  return r < 0 ? "ahead" : r > 0 ? "behind" : null;
+/** -1 when `a` comes before `b` in the queue key order, issue time then rank (each nulls last) then tie, 1 when after, 0 when equal. */
+export function keyCmp(a: QueueKey, b: QueueKey): number {
+  return nullsLastCmp(a.at, b.at) || nullsLastCmp(a.rank, b.rank) || decCmp(a.tie, b.tie);
 }
 
-/** Why the board ended a Move up or Move down (PBI 311), as `override.cleared_cause` records it. */
+/**
+ * Why the board ended a Move up or Move down (PBI 311), as `override.cleared_cause` records it. Since PBI 514 the
+ * board's order plays no part in the claim order, so nothing ends a move this way now. Run detail still reads it for
+ * moves the board ended before.
+ */
 export const ENDED_BY_BOARD_ORDER = "board_order";
 
 /**
- * Holds every active Move up and Move down on its side of the item it passed (PBI 311). The poller calls it once the
- * board's order is read. Each item's latest move is taken in the order the moves were made:
- * - When the board itself now puts the moved item and the passed item the other way round from the order it had them
- *   in when the move was made (`boardSide` on the move), the board wins: every active Move up and Move down on the item
- *   ends, each recording `ENDED_BY_BOARD_ORDER` and an event, so no earlier move takes the latest one's place and the
- *   item follows the board from then on. Only two items of the same backlog source, each with a board rank, are
- *   compared. A move with no `boardSide` had the two tied or not comparable on the board, so it's never ended this way.
- * - Otherwise, when a board change left the moved item on the wrong side of the passed one, such as a new issue that
+ * Holds every active Move up and Move down on its side of the item it passed (PBI 311), whatever changes on the board
+ * (PBI 514). The poller calls it once the board is read. Each item's latest move is taken in the order the moves were made:
+ * - When a board change left the moved item on the wrong side of the passed one, such as a new issue that
  *   landed between them, its key is set again, just ahead of or just behind the passed item. The neighbour it lands
  *   beside is read among every live item, not only the Queued ones, so an item the gate passes later can't come between.
  * - A move that passed no item, or whose passed item has left the factory's live states, is left as it is. Nor is one
@@ -345,8 +346,8 @@ export const ENDED_BY_BOARD_ORDER = "board_order";
 export async function keepMovesInPlace(c: pg.PoolClient): Promise<void> {
   if (!inTx(c)) throw new Error("keepMovesInPlace needs a client inside withTx");
   await c.query("select pg_advisory_xact_lock(265)");
-  const moves = (await c.query<{ id: string; target_id: string; kind: "move_up" | "move_down"; passed: string | null; board_side: BoardSide | null }>(
-    `select * from (select distinct on (o.target_id) o.id, o.target_id, o.kind, o.value->>'passed' as passed, o.value->>'boardSide' as board_side, o.created_at
+  const moves = (await c.query<{ id: string; target_id: string; kind: "move_up" | "move_down"; passed: string | null }>(
+    `select * from (select distinct on (o.target_id) o.id, o.target_id, o.kind, o.value->>'passed' as passed, o.created_at
        from override o where o.scope = 'item' and o.kind in ('move_up', 'move_down') and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
        order by o.target_id, o.created_at desc, o.id desc) m
      order by m.created_at, m.id`,
@@ -354,26 +355,15 @@ export async function keepMovesInPlace(c: pg.PoolClient): Promise<void> {
   for (const m of moves) {
     if (!m.passed) continue;
     // Read afresh for each move, since setting one item's key can change where the next one stands.
-    const live = (await c.query<{ id: string; source_id: string; board: string | null; rank: string | null; tie: string; idnum: string }>(
-      `select i.id, i.source_id, i.backlog_rank::text as board, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie, ${ID_NUM}::text as idnum
-       from item i where ${LIVE} order by ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`,
+    const live = (await c.query<{ id: string; board: string | null; at: string | null; rank: string | null; tie: string; idnum: string }>(
+      `select i.id, i.backlog_rank::text as board, ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie,
+         ${ID_NUM}::text as idnum
+       from item i where ${LIVE} order by ${QUEUE_AT} asc nulls last, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`,
     )).rows;
     const me = live.find((r) => r.id === m.target_id);
     const passed = live.find((r) => r.id === m.passed);
     if (!me || !passed) continue;
     const up = m.kind === "move_up";
-    const now = boardSideOf(me, passed);
-    if (m.board_side && now && now !== m.board_side) {
-      const ended = (await c.query<{ id: string; kind: "move_up" | "move_down" }>(
-        `update override o set cleared_at = now(), cleared_cause = $2
-         where o.scope = 'item' and o.target_id = $1 and o.kind in ('move_up', 'move_down') and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())
-         returning o.id, o.kind`, [me.id, ENDED_BY_BOARD_ORDER],
-      )).rows;
-      for (const e of ended) {
-        await appendEvent(c, { ...system("poller"), itemId: me.id, kind: "move_ended", payload: { override: e.id, control: e.kind, passed: e.id === m.id ? passed.id : null, cause: ENDED_BY_BOARD_ORDER } });
-      }
-      continue;
-    }
     // Two moves that each passed the other: the newer one settles the pair, so the older isn't set again on every poll.
     const back = moves.findIndex((x) => x.target_id === m.passed && x.passed === m.target_id);
     if (back > moves.indexOf(m)) continue;
@@ -382,24 +372,35 @@ export async function keepMovesInPlace(c: pg.PoolClient): Promise<void> {
     const others = live.filter((r) => r.id !== me.id);
     const at = others.indexOf(passed);
     const key = up ? keyBetween(others[at - 1], passed, me.idnum) : keyBetween(passed, others[at + 1], me.idnum);
-    await c.query("update override set value = $2 where id = $1", [m.id, { ...storedKey(key, me.board), passed: passed.id, ...(m.board_side ? { boardSide: m.board_side } : {}) }]);
+    await c.query("update override set value = $2 where id = $1", [m.id, { ...storedKey(key, me.board), passed: passed.id }]);
   }
 }
 
 /**
- * A queue key strictly after `lo` and strictly before `hi`, in the order rank (nulls last) then tie. Either may be
- * missing, for an end of the queue. Where the ranks differ the new rank goes between them and the tie is the moved
- * item's own id number, so it can't equal another item's; where they're equal the tie goes between the two ties.
+ * A queue key strictly after `lo` and strictly before `hi`, in the order issue time, then rank (each nulls last), then
+ * tie. Either may be missing, for an end of the queue. The first part where the two differ goes between them, a second
+ * either side of an end, and the parts after it are the moved item's own id number for the tie and no rank, so it can't
+ * equal another item's key. Where every part before the tie is equal the tie goes between the two ties.
  */
 export function keyBetween(lo: QueueKey | undefined, hi: QueueKey | undefined, ownTie: string): QueueKey {
   if (!lo && !hi) throw new Error("a move needs an item to pass");
-  if (!lo) return { rank: hi!.rank === null ? "0" : decAdd(hi!.rank, "-1"), tie: ownTie };
-  if (!hi) return lo.rank === null ? { rank: null, tie: decAdd(lo.tie, "1") } : { rank: decAdd(lo.rank, "1"), tie: ownTie };
-  if (lo.rank === hi.rank || (lo.rank !== null && hi.rank !== null && decCmp(lo.rank, hi.rank) === 0)) {
-    return { rank: lo.rank, tie: decMid(lo.tie, hi.tie) };
+  if (!lo) {
+    if (hi!.at !== null) return { at: decAdd(hi!.at, "-1"), rank: null, tie: ownTie };
+    return { at: null, rank: hi!.rank === null ? "0" : decAdd(hi!.rank, "-1"), tie: ownTie };
   }
-  if (lo.rank === null) throw new Error("queue keys out of order");
-  return { rank: hi.rank === null ? decAdd(lo.rank, "1") : decMid(lo.rank, hi.rank), tie: ownTie };
+  if (!hi) {
+    if (lo.at !== null) return { at: decAdd(lo.at, "1"), rank: null, tie: ownTie };
+    return lo.rank === null ? { at: null, rank: null, tie: decAdd(lo.tie, "1") } : { at: null, rank: decAdd(lo.rank, "1"), tie: ownTie };
+  }
+  if (nullsLastCmp(lo.at, hi.at) !== 0) {
+    if (lo.at === null) throw new Error("queue keys out of order");
+    return { at: hi.at === null ? decAdd(lo.at, "1") : decMid(lo.at, hi.at), rank: null, tie: ownTie };
+  }
+  if (nullsLastCmp(lo.rank, hi.rank) !== 0) {
+    if (lo.rank === null) throw new Error("queue keys out of order");
+    return { at: lo.at, rank: hi.rank === null ? decAdd(lo.rank, "1") : decMid(lo.rank, hi.rank), tie: ownTie };
+  }
+  return { at: lo.at, rank: lo.rank, tie: decMid(lo.tie, hi.tie) };
 }
 
 // Exact decimal arithmetic on Postgres numeric text, so halving a gap never runs out of precision as a float would.
@@ -437,9 +438,26 @@ function decMid(a: string, b: string): string {
 
 /** The first `limit` items claimNext would pick with the same `resumeOnly`, in order, without claiming or locking. */
 export async function nextUp(
-  c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean } = {},
+  c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean; bugOnly?: boolean; skip?: Iterable<string> } = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $2`, [opts.resumeOnly ?? false, limit])).rows;
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $4`,
+    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false, limit])).rows;
+}
+
+/**
+ * PBI 562: a break that drains the factory. It still stands and a merge of the factory's broke main, so it has, or
+ * will have, a bug item to fix it. One whose bug item isn't filed yet drains all the same. One recorded with no item
+ * charged, where main went red by a push or a PR the factory doesn't hold, gets no bug item, so nothing the factory
+ * claims could clear it, and it drains nothing. `b` is the main_break row.
+ */
+export const DRAINING_BREAK = "b.cleared_at is null and b.item_id is not null";
+
+/**
+ * Whether a draining break stands, in any repo (PBI 562). While one does, the scheduler claims only the bug item of a
+ * standing break, and every other cell ends its claim at its next stage boundary.
+ */
+export async function mainIsRed(c: pg.Pool | pg.PoolClient): Promise<boolean> {
+  return (await c.query<{ red: boolean }>(`select exists (select from main_break b where ${DRAINING_BREAK}) as red`)).rows[0].red;
 }
 
 /**
@@ -459,20 +477,22 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
 
 /**
  * Claims the next item for `owner` and leases it until now + LEASE_EXPIRY_MS. The bug item of a standing break on main
- * comes first (PBI 255), then an item marked Start now, then the final-stage group, then by claim priority, 1 first
- * (PBI 320, see CLAIM_KEYS), then, within each claim priority, an item carrying the "bug" label itself (PBI 378,
- * PBI 491), then answered SignOff and NeedsInput items before Queued ones, then highest priority
- * column, then lowest queue rank: the latest Move up or Move down's, or else the backlog rank (PBI 265). Held items and
+ * comes first (PBI 255), then an item marked Start now, then the items carrying the "bug" label themselves (PBI 514).
+ * Among those, and among the rest, the final-stage group comes first, then the claim priority, 1 first (PBI 320, see
+ * CLAIM_KEYS), then answered SignOff and NeedsInput items before Queued ones, then the lowest queue key: the latest
+ * Move up or Move down's, or else the oldest issue, then the backlog rank for items with no issue time (PBI 265, PBI
+ * 514). Held items and
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
- * With `resumeOnly`, the waiting-count brake is on, so a Queued item counts only when its open run already has a
+ * With `bugOnly`, only the bug item of a standing break is claimed (PBI 562). With `resumeOnly`, the waiting-count brake is on, so a Queued item counts only when its open run already has a
  * stage behind it, such as one back from changes_requested. Answered items always count (Run contract 3), and so does
  * a Queued item at claim priority 1 (PBI 320).
  */
 export async function claimNext(
-  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean } = {},
+  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean; bugOnly?: boolean; skip?: Iterable<string> } = {},
 ): Promise<{ itemId: string; runId: string; generation: number } | null> {
-  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, [opts.resumeOnly ?? false]);
+  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`,
+    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false]);
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
   await transitionItem(c, itemId, "claimed", system(owner));

@@ -11,6 +11,8 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
   the final-stage group and Start now still come before a bug item. Only an item's own label counts: an item that
   takes its priority from an item that depends on it doesn't take that item's label. Floor's "Production Line" shows
   the new order, and marks each bug item that comes first at its priority as coming first as a bug item.
+  PBI 514 has since put every bug item before every item without the label, whatever its group or priority, so the
+  scenarios here that kept a bug item behind a higher priority or the final-stage group now say so.
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them. The board,
   GitHub and the cells are fakes. The factory has one free WIP slot and a review capacity of 3 unless a scenario
   says otherwise. An item has no dependencies and no labels other than the factory's own unless a scenario gives it
@@ -113,15 +115,15 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
       And the board orders the items "A", "B", "C", "D"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "B", "A", "D", "C" to claim, in that order
+      Then Floor's "Production Line" lists "B", "D", "A", "C" to claim, in that order
       When the scheduler ticks once
-      Then items "B" and "A" are "InProgress"
-      And items "D" and "C" are "Queued"
+      Then items "B" and "D" are "InProgress"
+      And items "A" and "C" are "Queued"
 
-  Rule: A bug item still comes after every item of a higher priority, after the final-stage group and after Start now
+  Rule: Since PBI 514, a bug item comes before every item of a higher priority and the final-stage group, and still after Start now
 
     @ac-3
-    Scenario: A bug item comes after every item of a higher priority, and before the rest of its own
+    Scenario: A bug item comes before every item of a higher priority without the label, and before the rest of its own
       Given item "A" is Queued and has priority 3
       And item "B" is Queued, has priority 3, and carries the "bug" label
       And item "X" is Queued and has priority 2
@@ -129,33 +131,33 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
       And the board orders the items "A", "B", "X", "C"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "C", "X", "B", "A" to claim, in that order
+      Then Floor's "Production Line" lists "B", "C", "X", "A" to claim, in that order
       When the scheduler ticks once
-      Then item "C" is "InProgress"
-      And item "B" is "Queued"
+      Then item "B" is "InProgress"
+      And item "C" is "Queued"
 
     @ac-3
-    Scenario: A bug item at priority 5 comes after a priority-4 item, and before the other priority-5 items
+    Scenario: A bug item at priority 5 comes before a priority-4 item, and before the other priority-5 items
       Given item "A" is Queued and has priority 5
       And item "B" is Queued, has priority 5, and carries the "bug" label
       And item "X" is Queued and has priority 4
       And the board orders the items "A", "B", "X"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "X", "B", "A" to claim, in that order
+      Then Floor's "Production Line" lists "B", "X", "A" to claim, in that order
 
     @ac-3
-    Scenario: A bug item outside the final-stage group comes after the final-stage group, even at a lower priority
+    Scenario: A bug item outside the final-stage group comes before the final-stage items without the label
       Given item "F" has an open PR, is Queued to address requested changes, and has priority 5
       And item "Y" is Queued and has priority 2
       And item "X" is Queued, has priority 2, and carries the "bug" label
       And the board orders the items "Y", "X", "F"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "F", "X", "Y" to claim, in that order
+      Then Floor's "Production Line" lists "X", "F", "Y" to claim, in that order
       When the scheduler ticks once
-      Then item "F" is "InProgress"
-      And item "X" is "Queued"
+      Then item "X" is "InProgress"
+      And item "F" is "Queued"
 
     @ac-3
     Scenario: A bug item comes after a Start now item, even one of a lower priority
@@ -258,7 +260,7 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
       And the board orders the items "A", "B", "C", "D", "E", "G", "J", "K"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "B", "A", "D", "C", "G", "E", "K", "J" to claim, in that order
+      Then Floor's "Production Line" lists "B", "D", "G", "K", "A", "C", "E", "J" to claim, in that order
       And Floor marks items "B", "D", "G" and "K" as coming first as bug items
       When the scheduler ticks once
       Then item "B" is "InProgress"

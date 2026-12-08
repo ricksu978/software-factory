@@ -2,6 +2,7 @@
 // detail src/api/items.ts builds on, the Phase 0 exit report and the activity log. They answer in the shapes of
 // src/api/shapes.ts.
 import type pg from "pg";
+import type { RepoHost } from "../adapters/types.ts";
 import { classify, REGRESSION_TAG } from "../bdd/messages.ts";
 import { itemDurations, type Move, type QuestionSpan, type StageSpan } from "../core/durations.ts";
 import type { ItemState } from "../core/states.ts";
@@ -10,8 +11,9 @@ import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
+import { waitingOnCi } from "../store/ci-wait.ts";
 import { issueRepos } from "../store/issues.ts";
-import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, nextUp } from "../store/items.ts";
+import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, mainIsRed, nextUp } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -65,7 +67,7 @@ export function tokenBanner(env: Record<string, string | undefined>, now = Date.
   return days <= 30 ? `The Claude token expires in ${Math.max(days, 0)} days. Make a new one with claude setup-token and update the secret.` : null;
 }
 
-export async function floor(pool: pg.Pool) {
+export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">; now?: Date } = {}) {
   // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3). The
   // question shown is that oldest one's.
   const asked = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date; question: string }>(
@@ -140,7 +142,12 @@ export async function floor(pool: pg.Pool) {
   // take. It applies the same brake the scheduler does: at capacity, only work already in flight starts.
   const waitingCount = asked.length + featureChanges.length + reviews.length;
   const queue = await factoryQueue(pool);
-  const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS, { resumeOnly: waitingCount >= capacity });
+  // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
+  // claimable, as the scheduler skips them, and their rows say they wait on CI.
+  const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date());
+  // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
+  const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS,
+    (await mainIsRed(pool)) ? { bugOnly: true, skip: onCi } : { resumeOnly: waitingCount >= capacity, skip: onCi });
   // PBI 320: each item's priority and group, an item in the group through a dependent included.
   const keys = await claimKeys(pool);
   // PBI 369: each item that failed its Definition of Done on main, since its move to Failed, and when the factory
@@ -166,6 +173,7 @@ export async function floor(pool: pg.Pool) {
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
     badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
+    ...(onCi.has(r.id) ? { waiting_on_ci: true } : {}),
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({

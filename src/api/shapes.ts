@@ -2,6 +2,7 @@
 // report and the activity log, as src/api/reads.ts builds them and the SPA (web/src/api.ts) shows them.
 import type { ItemDurations } from "../core/durations.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
+import type { RetroView } from "../control/retro-filing.ts";
 import type { RuleChangeRead } from "../gate/rule-changes.ts";
 import type { ClaimKey } from "../store/items.ts";
 import type { StoredReadinessCheck } from "../store/readiness-checks.ts";
@@ -109,6 +110,8 @@ export type RunDetail = {
   canDecideFeatureChange?: boolean;
   /** PBI 365: the latest decision on a feature change request of the item, shown once no request is open. */
   featureChangeDecision?: { kind: "approve" | "changes"; by: string; at: Date } | null;
+  /** PBI 453: the item's Retro, pending until it has run, each improvement with the PBI it was filed as or commented on. */
+  retro?: RetroView;
 };
 
 export type Phase0Row = Issue & { item_id: string; title: string; pr_url: string | null; merged_at: Date | null; cost: number; risk_tier: string | null; tier_reasons: string[] | null };

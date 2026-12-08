@@ -162,6 +162,9 @@ export function prepare(world: object, nextStage: string, base: string): void {
     return baseAgent(a);
   };
   writePlan(world);
+  const later = (world as { pbi215Later?: [string, string][] }).pbi215Later ?? [];
+  for (const [ref, label] of later) labelCommit(world, ref, label);
+  (world as { pbi215Later?: [string, string][] }).pbi215Later = [];
 }
 
 // ---- the cell's Givens ----
@@ -174,13 +177,20 @@ Given("an item {int} in review on base {string} whose run resumes at address", f
   prepare(this, "address", base);
 });
 
-Given("{string} is at commit {string}", function (ref: string, label: string) {
-  const c = cell(this);
-  const m = mine(this);
+function labelCommit(world: object, ref: string, label: string): void {
+  const c = cell(world);
+  const m = mine(world);
   const s = git(c.dir, "rev-parse", ref);
   m.labels.set(label, s);
   m.plan.baseSha = s;
-  writePlan(this);
+  writePlan(world);
+}
+
+// PBI 564 says it in a Background before any run is set up, so it's kept and given once prepare sets one up.
+Given("{string} is at commit {string}", function (ref: string, label: string) {
+  const w = this as { pbi18?: unknown; pbi215?: unknown; pbi215Later?: [string, string][] };
+  if (!w.pbi18 || !w.pbi215) { (w.pbi215Later ??= []).push([ref, label]); return; }
+  labelCommit(this, ref, label);
 });
 
 Given(/^on the item's branch the command (fails the tests? .+)$/, function (said: string) {
@@ -272,8 +282,12 @@ Then("no commit pushed for the item is commit {string}", function (label: string
   assert.notEqual(git(c.root, "--git-dir", c.origin, "rev-parse", BRANCH), s, `the item's branch was pushed at ${label}`);
 });
 
+// PBI 515: a run of more than one claim counts its earlier claims' attempts too, as PBI 315's next claim keeps them.
 Then(/^(Green|address) ran 1 time$/, function (stage: string) {
-  assert.equal(started(cell(this), stage.toLowerCase()), 1);
+  const c = cell(this);
+  settled(c);
+  const all = [...(c.earlierCalls ?? []), ...c.calls].filter((x) => x.route === "/stage" && x.body.status === "started" && x.body.stageId === stage.toLowerCase());
+  assert.equal(all.length, 1, `${stage} ran ${all.length} times in the run`);
 });
 
 Then("address ran more than 1 time", function () {
@@ -374,6 +388,12 @@ const pool = () => need().pool;
 Before({ tags: "@pbi-215 and @db", ...long }, async function () {
   const d = await testDb();
   if (d) await d.pool.query('truncate item, event, backlog_source, repo, "user" cascade');
+});
+
+// A kept "is at commit" that no run ever took would otherwise pass having checked nothing.
+After(function () {
+  const left = (this as { pbi215Later?: [string, string][] }).pbi215Later ?? [];
+  assert.equal(left.length, 0, `"${left[0]?.[0]}" is at commit "${left[0]?.[1]}" was said, but no run was set up`);
 });
 
 After({ tags: "@pbi-215 and @db", ...long }, async function () {

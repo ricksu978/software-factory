@@ -38,3 +38,8 @@ test("the decision words the label: approve as approved, answer as answered", ()
   assert.equal(waitingForCell({ state: "NeedsInput", answered: true, decision: "answer", resumesAt: "green" }), "Answered, waiting for a cell, resumes at green");
   assert.equal(waitingForCell({ state: "SignOff", answered: false, decision: "changes", resumesAt: "specify" }), null);
 });
+
+test("a Queued row the factory passes over while CI still runs reads as waiting on CI, not as Queued (PBI 515)", () => {
+  assert.equal(queuedState({ state: "Queued", resumes_at: "open-pr", waiting_on_ci: true }), "Waiting on CI, resumes at open-pr");
+  assert.equal(queuedState({ state: "Queued", resumes_at: "open-pr", waiting_on_ci: false }), "Queued");
+});

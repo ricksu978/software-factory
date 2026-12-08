@@ -19,23 +19,68 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The whole history, so the next step can diff the branch against main.
+          fetch-depth: 0
+      # A branch that touches only files no test reads skips every step after this one, and the job still passes, so
+      # the required `ci` check reports at once. A workflow-level `paths` filter can't do this: GitHub leaves a required
+      # check of a filtered-out workflow Pending and blocks the merge. The list below is what may skip. Any other path,
+      # a new kind of file included, runs everything. The tests read README.md, the plan, the spikes, the spec and
+      # .factory/, so none of those is on it. One scenario (features/pbi-294) prose-lints every tracked .md, the
+      # listed files included; prose.yml runs that same lint on every push as the required `lint` check, so keep it
+      # running on every path while this list stands. The branch is diffed against its merge base with main, all of its
+      # commits, so a docs-only push on top of a code change still runs everything. main always runs everything: the
+      # factory clears a red main, and marks a merged item Done, on the first green run on main at or after a commit
+      # (greenSince in src/scheduler/scheduler.ts), and a skipped run would vouch for code it never tested.
+      - id: scope
+        run: |
+          skip=false
+          files=""
+          base=""
+          if [ "$GITHUB_REF" != refs/heads/main ]; then base=$(git merge-base origin/main HEAD || true); fi
+          if [ -n "$base" ]; then
+            # --no-renames lists a moved file's old path too, so moving a file a test reads onto the list runs everything.
+            files=$(git diff --no-renames --name-only "$base" HEAD)
+            if [ -n "$files" ]; then
+              skip=true
+              while IFS= read -r f; do
+                case "$f" in
+                  CLAUDE.md|AGENTS.md|.claude/*|docs/superpowers/runbooks/*) ;;
+                  *) skip=false ;;
+                esac
+              done <<< "$files"
+            fi
+          fi
+          echo "Changed since ${base:-main, which always runs everything}:"
+          echo "${files:-none}"
+          echo "docs_only=$skip" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
+        if: steps.scope.outputs.docs_only != 'true'
         with:
           node-version: 26.13.0
           cache: npm
-      - run: npm ci
-      - run: npm run typecheck
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm ci
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run typecheck
       # Runs the build script when package.json has one, so an item can add the SPA's Vite build and type check
       # (redesign step 8) without touching this file, which no factory cell may change. Before the tests, which serve
       # the built files.
-      - run: npm run --if-present build
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run --if-present build
       # The AppHost is its own npm project, and its types come from .aspire/modules, which aspire restore generates and
       # git ignores. The root typecheck never sees it (PBI 303). Keep the CLI at sdk.version in aspire.config.json.
-      - run: npm install -g @microsoft/aspire-cli@13.6.4
-      - run: npm ci
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm install -g @microsoft/aspire-cli@13.6.4
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm ci
         working-directory: aspire-apphost
-      - run: aspire restore --non-interactive
-      - run: npx tsc -p tsconfig.apphost.json --noEmit && npx eslint apphost.mts
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: aspire restore --non-interactive
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npx tsc -p tsconfig.apphost.json --noEmit && npx eslint apphost.mts
         working-directory: aspire-apphost
-      - run: npm test
-      - run: npm run bdd -- --tags "not @local"
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm test
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run bdd -- --tags "not @local"
