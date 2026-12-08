@@ -1,8 +1,9 @@
 // PBI 234: the cap on how long the cell waits for CI on any one commit.
+import { PENDING_CI_CAP_MS } from "../core/ci-wait.ts";
 import { LeaseLost, type CellApi } from "./api-client.ts";
 
-/** How long the cell waits for CI that stays pending on one commit before it asks a person. */
-export const PENDING_CI_CAP_MS = 60 * 60_000;
+/** How long CI may stay pending on one commit before the cell asks a person. The scheduler reads it too (PBI 515). */
+export { PENDING_CI_CAP_MS };
 
 /**
  * Called each time CI answers pending on `sha`, `waitedMs` after the cell began waiting on that commit. Returns null

@@ -178,7 +178,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
     // The outbox rows the worker set aside after their tenth failed attempt (PBI 221), counted beside the heartbeat.
     const setAside = (await d.pool.query<{ n: number }>("select count(*)::int as n from outbox where failed_at is not null")).rows[0].n;
     // The claim keys are a Map in the dashboard's floor, which JSON can't carry, so they go as an object by item id.
-    const f = await floor(d.pool);
+    const f = await floor(d.pool, { repoHost: d.repoHost, now: at });
     return c.json({
       ...f, keys: Object.fromEntries(f.keys), canOperate: requireRole(c.get("user"), "operator"),
       claudeToken, workerHeartbeat: beat ? beat.ticked_at.toISOString() : null, outboxSetAside: setAside,

@@ -23,8 +23,10 @@ export function waitingForCell(i: { state: string; answered: boolean; decision?:
 /**
  * The State cell of a queued row of Floor's "Production Line". A queued SignOff or NeedsInput row is an answered one,
  * since an item still waiting on a person is in "Waiting on you" instead, so it reads as waiting for a cell, worded by
- * its decision.
+ * its decision. A Queued row passed over while CI on its stage's commit still runs reads as waiting on CI (PBI 515).
  */
-export function queuedState(r: { state: string; resumes_at?: string | null; decision?: string | null }): string {
+export function queuedState(r: { state: string; resumes_at?: string | null; decision?: string | null; waiting_on_ci?: boolean }): string {
+  // PBI 515: a Queued item the factory passes over while CI on its stage's commit still runs waits on CI, not a cell.
+  if (r.waiting_on_ci) return `Waiting on CI${r.resumes_at ? `, resumes at ${r.resumes_at}` : ""}`;
   return waitingForCell({ state: r.state, answered: true, decision: r.decision ?? null, resumesAt: r.resumes_at ?? null }) ?? r.state;
 }
