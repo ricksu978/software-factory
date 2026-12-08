@@ -405,6 +405,7 @@ describe("cell API", dbTest, () => {
       effort: "medium",
       resume: null,
       retry: null,
+      fixesBreak: false,
     });
   });
 
