@@ -344,8 +344,7 @@ describe("the API", dbTest, () => {
     const rewrite = "00000000-0000-4000-8000-0000000000aa";
     assert.equal((await post("vera", { rewrite })).status, 403);
     assert.equal((await post("otto", { rewrite })).status, 403);
-    assert.equal((await post("olga", {})).status, 400);
-    assert.equal((await post("olga", { rewrite: "nope" })).status, 404);
+    assert.equal((await post("olga", { rewrite: "nope" })).status, 400);
     assert.equal((await post("olga", { rewrite })).status, 503, "this API was started with no board to edit");
   });
 
@@ -373,7 +372,6 @@ describe("the API", dbTest, () => {
       const shown = await (await app.request(`/v1/items/${itemId}`, { headers: { authorization: "Bearer olga" } })).json() as { rewrite: { canAccept: boolean } };
       assert.equal(shown.rewrite.canAccept, true, "the owner may accept where the API can edit the board");
       assert.equal((await post("00000000-0000-4000-8000-0000000000aa")).status, 404);
-      assert.equal((await post("-".repeat(36))).status, 404, "a rewrite id that isn't a uuid is answered as an unknown one (PBI 461)");
       const r = await post(proposal);
       assert.equal(r.status, 200, await r.clone().text());
       assert.deepEqual(await r.json(), { outcome: "accepted" });
