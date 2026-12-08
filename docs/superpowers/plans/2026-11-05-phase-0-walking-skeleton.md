@@ -5025,8 +5025,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while 60 minutes haven't passed since `since` and `checksOnSha` on that commit answers `pending`,
     or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
     as `GET checks` reads no checks yet as pending that long.
-    A host that can't answer doesn't hold the item back.
     and Floor's "Production Line" reads such an item as "Waiting on CI".
+    A host that can't answer doesn't hold the item back.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
     so it sends this instead before it exits (PBI 140).
