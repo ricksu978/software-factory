@@ -23,7 +23,9 @@ import { join } from "node:path";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { prepare } from "./pbi-215.steps.ts";
-import { addRule, install as install292 } from "./pbi-292.steps.ts";
+import { addRule, ctx as ci292, install as install292, keyOf } from "./pbi-292.steps.ts";
+
+type Role = Parameters<typeof addRule>[1];
 
 type Break = "none" | "stands" | "cleared";
 type Ctx = { break: Break; merge: string | null; bugItem: number | null; labels: Map<number, string[]> };
@@ -126,9 +128,21 @@ Given("Green's fix makes a new commit every time", function () {
 });
 
 Given("CI reports the check {string} failed on every head the cell pushes, failing the test {string}", function (check: string, test: string) {
-  addRule(this, { kind: "head" }, { name: check, conclusion: "failure", url: "https://github.com/acme/widgets/actions/runs/7200", failingTests: [test] });
-  for (let n = 1; n <= 20; n++) {
-    addRule(this, { kind: "fix", n }, { name: check, conclusion: "failure", url: `https://github.com/acme/widgets/actions/runs/${7200 + n}`, failingTests: [test] });
+  assert.ok(check.trim(), "the check has no name");
+  assert.ok(test.trim(), "the failing test has no name");
+  const heads: Role[] = [{ kind: "head" }, ...Array.from({ length: 20 }, (_, i): Role => ({ kind: "fix", n: i + 1 }))];
+  const rules = ci292(this).rules;
+  for (const role of heads) {
+    // A rule an earlier step set on one of these heads would report alongside this one, so the head wouldn't fail as said.
+    assert.ok(!rules.has(keyOf(role)), `an earlier step already says what CI reports on ${keyOf(role)}: ${JSON.stringify(rules.get(keyOf(role)))}`);
+  }
+  heads.forEach((role, i) => {
+    addRule(this, role, { name: check, conclusion: "failure", url: `https://github.com/acme/widgets/actions/runs/${7200 + i}`, failingTests: [test] });
+  });
+  for (const role of heads) {
+    const got = rules.get(keyOf(role)) ?? [];
+    assert.equal(got.length, 1, `CI reports ${got.length} checks on ${keyOf(role)}`);
+    assert.deepEqual([got[0].name, got[0].conclusion, got[0].failingTests], [check, "failure", [test]], `CI reports something else on ${keyOf(role)}`);
   }
 });
 
