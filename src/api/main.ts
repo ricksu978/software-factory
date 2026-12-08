@@ -286,7 +286,9 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
     const id = c.req.param("id");
     const rewriteId = text((await body(c)).rewrite);
     if (!UUID.test(id)) throw new Refused(404, "no such item");
-    if (!UUID.test(rewriteId)) throw new Refused(400, "name the proposed rewrite to accept");
+    if (!rewriteId) throw new Refused(400, "name the proposed rewrite to accept");
+    // PBI 461: a rewrite id that isn't a uuid names no proposal, so it's answered as an unknown one.
+    if (!UUID.test(rewriteId)) throw new Refused(404, "no such proposed rewrite");
     if (!d.rewrites) throw new Refused(503, "the API can't edit the board, so no rewrite can be accepted");
     const out = await acceptProposedRewrite(d.pool, d.rewrites, { itemId: id, rewriteId, userId: user.id, login: user.github_login ?? undefined, at: now() });
     if (out.outcome === "refused") throw new Refused(out.status, out.text);
