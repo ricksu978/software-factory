@@ -680,6 +680,31 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(body.resume, { stageId: "open-pr", attempt: 1 });
   });
 
+  // Address and PR review wait on CI for their push too, and that CI runs against the red main.
+  for (const [stage, nextStage] of [["address", "address"], ["pr-review", "open-pr"], ["pr-review", "address"]]) {
+    test(`while main is red, a cell in ${stage} at ${nextStage} is told to stop, and the next claim resumes ${stage}`, async () => {
+      const cell = await claimed(nextStage);
+      await charged();
+      await standingBreak(null);
+      const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+      if (stage === "pr-review") {
+        assert.equal((await post("/stage", { stageId: nextStage, attempt: 1, status: "started" })).status, 200);
+        assert.equal((await post("/stage", { stageId: nextStage, attempt: 1, status: "passed" })).status, 200);
+        await db.pool.query("update run set next_stage = $2 where id = $1", [cell.runId, nextStage]);
+      }
+      assert.equal((await post("/stage", { stageId: stage, attempt: 1, status: "started" })).status, 200);
+      assert.deepEqual((await post("/lease", { generation: cell.generation })).body, { ok: true, stop: true });
+      assert.equal((await post("/stage", { stageId: stage, attempt: 1, status: "stopped" })).status, 200);
+      assert.equal((await item(cell.itemId)).state, "Queued");
+      assert.equal((await runRow(cell.runId)).next_stage, nextStage);
+      await db.pool.query("update main_break set cleared_at = $1", [at]);
+      const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+      assert.ok(again);
+      const { body } = await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context");
+      assert.deepEqual(body.resume, { stageId: stage, attempt: 1 });
+    });
+  }
+
   test("while main is red, a release at a stage boundary ends the claim, but not the bug item's or under an operator's stop", async () => {
     const cell = await claimed("green");
     await charged();

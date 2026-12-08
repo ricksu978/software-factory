@@ -2246,6 +2246,18 @@ stateDiagram-v2
 
       with a question naming each check still pending.
 
+      While a break on main stands, as Red main in §10 describes,
+
+      a cell in Open PR, address or PR review doesn't wait for CI:
+
+      its lease renewal tells it to stop,
+
+      it pushes its work in progress,
+
+      and its next claim resumes the stage from that commit once main passes (PBI 562).
+
+      The bug item's own cell waits as usual.
+
       A timeout isn't a CI failure,
 
       so it never goes back to stage 5 or uses up a retry,
@@ -6957,11 +6969,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and its next claim asks for the sign-off from the scenarios already on the branch.
 
-    A cell in Open PR is told to stop instead.
+    A cell in Open PR, address or PR review is told to stop instead,
+
+    since the CI it waits for runs against the red main.
 
     It pushes its work in progress,
 
-    and on its next claim the item resumes Open PR from that commit.
+    and on its next claim the item resumes that stage from that commit.
 
     The bug item's own cell carries on and keeps its claim across stage boundaries.
 

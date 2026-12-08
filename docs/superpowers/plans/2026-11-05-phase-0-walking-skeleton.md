@@ -4756,10 +4756,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     a cell that isn't a standing break's bug item's gets `restarting: true` and `mainRed: true`,
     and the engine also ends its claim once Specify passes,
     before it posts `scenarios_written`.
-    One whose open attempt is open-pr's gets `stop: true` instead.
+    One whose open attempt is open-pr's, address's or pr-review's gets `stop: true` instead,
+    since each waits on CI that runs against the red `main`.
     Its stopped report ends the claim,
     the lease_expired recording `reason: "main_red"`,
-    and the next claim resumes open-pr from the work-in-progress commit, its brief saying so.
+    and the next claim resumes that stage from the work-in-progress commit, its brief saying so.
+    Pr-review runs while the run is still at open-pr or address,
+    so when a stopped pr-review attempt is the run's last one, the base merge aside,
+    `/context` hands `resume` for pr-review,
+    and only pr-review's addresser is briefed to carry on from the work.
     A release under a red `main` ends the claim too,
     unless a stop-run override is on the item.
     With `stop` true,

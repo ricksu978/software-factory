@@ -27,23 +27,23 @@ describe("leaseAnswer", () => {
 });
 
 // PBI 562: while a break on main stands, a cell other than the bug item's ends its claim at its next stage boundary,
-// Specify's end included, and one whose open attempt is Open PR's is told to stop now.
+// Specify's end included, and one whose open attempt is Open PR's, address's or PR review's is told to stop now.
 describe("leaseAnswer while main is red", () => {
   const none = { kill: false, pause: false, restart: false, stopRun: false, drain: false };
 
-  test("tells a cell outside Open PR to carry on and end its claim at the next stage boundary", () => {
-    assert.deepEqual(leaseAnswer({ ...none, mainRed: true, atOpenPr: false }), { stop: false, restarting: true, mainRed: true });
+  test("tells a cell outside a CI stage to carry on and end its claim at the next stage boundary", () => {
+    assert.deepEqual(leaseAnswer({ ...none, mainRed: true, atCiStage: false }), { stop: false, restarting: true, mainRed: true });
   });
 
-  test("tells a cell in Open PR to stop", () => {
-    assert.deepEqual(leaseAnswer({ ...none, mainRed: true, atOpenPr: true }), { stop: true, restarting: false, mainRed: false });
+  test("tells a cell in Open PR, address or PR review to stop", () => {
+    assert.deepEqual(leaseAnswer({ ...none, mainRed: true, atCiStage: true }), { stop: true, restarting: false, mainRed: false });
   });
 
   test("tells the bug item's cell, which isn't red-bound, to carry on even in Open PR", () => {
-    assert.deepEqual(leaseAnswer({ ...none, mainRed: false, atOpenPr: true }), { stop: false, restarting: false, mainRed: false });
+    assert.deepEqual(leaseAnswer({ ...none, mainRed: false, atCiStage: true }), { stop: false, restarting: false, mainRed: false });
   });
 
-  test("a pause still stops a cell outside Open PR", () => {
+  test("a pause still stops a cell outside a CI stage", () => {
     assert.deepEqual(leaseAnswer({ ...none, pause: true, mainRed: true }), { stop: true, restarting: false, mainRed: false });
   });
 });

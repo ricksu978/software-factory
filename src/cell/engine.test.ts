@@ -2005,6 +2005,14 @@ describe("runCell", () => {
     assert.match(open[0].prompt, /already on the branch[\s\S]*carry on/i);
   });
 
+  // PBI 562: a cell in address that a red main stopped resumes address from the work in progress it pushed.
+  test("address resumed after a stop tells the addresser its work is on the branch", async () => {
+    const h = harness({ nextStage: "address", ctx: { stageAttempts: { address: 1 }, resume: { stageId: "address", attempt: 1 },
+      trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "rename" }] } });
+    assert.equal(await h.run(), "done");
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt, /already on the branch[\s\S]*carry on/i);
+  });
+
   // PBI 562: while main is red, a cell other than the bug item's ends its claim once Specify passes, before it asks for
   // sign-off. The run records sign-off as its next stage, and the next claim asks for it from the pushed scenarios.
   test("a cell told main is red passes specify, asks for no sign-off and releases its claim", async () => {
@@ -2505,6 +2513,20 @@ describe("the PR review stage", () => {
     assert.doesNotMatch(openPr.prompt, /turned down/);
     const brief = h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt;
     assert.match(brief, /## Your last attempt failed\n\n- The Product Owner turned down your feature change request\. Keep empty orders refused\./);
+  });
+
+  // PBI 562: a pr-review attempt a red main stopped resumes as pr-review, so its addresser carries on from the work.
+  test("a claim resuming a stopped pr-review tells pr-review's addresser its work is on the branch, and open-pr's agent nothing", async () => {
+    const answers = [() => '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1',
+      (p: string) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`];
+    const h = harness({ nextStage: "open-pr", ctx: { resume: { stageId: "pr-review", attempt: 1 } },
+      script: async (a, stage) => {
+        if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "fixed\n"); return; }
+        return reviewer(answers)(a, stage);
+      } });
+    assert.equal(await h.run(), "done");
+    assert.doesNotMatch(h.agentCalls.find((a) => a.stage === "open-pr")!.prompt, /Carry on from the earlier work/);
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt, /already on the branch[\s\S]*carry on/i);
   });
 
   test("a claim resumed after an earlier claim's round 1 posts round 2, and the PR body states 2 rounds (PBI 318)", async () => {
