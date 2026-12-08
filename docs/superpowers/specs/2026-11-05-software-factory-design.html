@@ -3226,11 +3226,9 @@ Feature: Export invoices to CSV
 
     Unset, it is 4.
 
-    The cell image sets it to 2 with an <code>ENV</code> line in <code>cell/Dockerfile</code> (PBI 559),
+    The cell image sets it to 2,
 
-    since 4 workers together need more than the cell's 4 GiB.
-
-    CI and a person's machine set nothing and keep 4.
+    so a cell's run fits in the cell's 4 GiB of memory.
 
     A count that isn't a whole number above zero is refused before anything runs.
 
