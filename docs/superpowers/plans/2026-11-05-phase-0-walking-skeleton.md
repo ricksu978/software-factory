@@ -442,6 +442,10 @@ A task that touches one of them follows this section and does not restate it.
      of any stage,
      oldest first,
      so a later claim on the same run knows each head CI already failed on (PBI 315);
+   - `fixesBreak`,
+     true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
+     and false otherwise,
+     so the cell skips the base check of PBI 215 and PBI 292 for a standing break's bug item (PBI 564);
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
@@ -835,8 +839,12 @@ A task that touches one of them follows this section and does not restate it.
       `FACTORY_PG_BIN` is the image's path to the Postgres binaries,
       so `startTestDb` can start a server in the command (PBI 22,
       Global Constraints).
-      It is passed only when the image sets it,
-      as is `BDD_WORKERS`, so the gates' `npm run bdd` runs in the cell's 2 workers (PBI 559).
+      It is passed only when the image sets it.
+      `BDD_WORKERS` is passed only when the image sets it, too,
+      so the gates' `npm run bdd` runs in the cell's 2 workers (PBI 559).
+      `cell/Dockerfile` sets it to 2,
+      so a full `npm run bdd` fits under the cell's 4 GiB memory cap (PBI 519):
+      #548 measured a 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed.
       Without the proxy variables a command that needs the network,
       such as `npm ci`,
       fails locally.
@@ -994,6 +1002,12 @@ A task that touches one of them follows this section and does not restate it.
       such as a missing `origin/<base>` or a worktree that can't be added:
       the engine logs the error and treats the base as sharing no failing test,
       so the cell carries on instead of ending.
+      A run whose `ctx.fixesBreak` is true runs nothing on the base (PBI 564):
+      `onRunFailed` returns at once,
+      so a failed `run:` line counts against the item and the stage retries.
+      Its item is the bug item of a break that still stands on main,
+      and the base fails those tests because main is red,
+      so making them pass is the item's job.
     - **CI failures go back to Green (PBI 292).**
       `src/cell/ci-failure.ts` holds the pieces.
       When CI fails on a head open-pr,
@@ -1012,6 +1026,9 @@ A task that touches one of them follows this section and does not restate it.
       the stage throws `BaseFails` with the checks as lines,
       so `baseQuestion` names each check with its URL,
       and Green never runs.
+      A run whose `ctx.fixesBreak` is true reads no CI on the base (PBI 564),
+      so its CI failure goes back to Green as its own,
+      counted against Green's retries.
       Address takes its head before the addresser's call.
       When CI fails on a fix the addresser committed,
       address retries with the findings,
@@ -1333,7 +1350,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 390 runs it through `scripts/bdd.ts` (`src/bdd/run.ts`),
   which starts cucumber-js with `--parallel` and the count `BDD_WORKERS` sets,
   4 when it's unset
-  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 559, so a run fits in the cell's 4 GiB; `commandEnv` passes it to the gates' commands),
+  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 4 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
@@ -5404,6 +5421,37 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       the egress variables below,
       no bare `-e CLAUDE_CODE_OAUTH_TOKEN`,
       and no argv word containing the owner's token or any other control plane secret.
+    - **Caps (PBI 519).**
+      Each cell starts with `--label factory.cell=1`,
+      `--memory 4g`,
+      `--memory-swap 4g` and `--pids-limit 4096`,
+      from `CELL_CAPS` in `src/scheduler/launcher.ts`,
+      the same for a fresh cell and a resumed one.
+      4 GiB is a cell's memory in Azure,
+      and with swap equal to it a cell can't swap past its memory cap.
+      A full `npm run bdd` fits under it in 2 BDD workers,
+      which `cell/Dockerfile` sets with `ENV BDD_WORKERS=2`
+      and `commandEnv` passes to the `dod.md` commands
+      (#548 measured a 2,607 MiB peak at 2 workers; 4 workers were OOM-killed).
+      The kernel stops a cell at its memory cap,
+      and no other container.
+      Its item's claim ends when its lease runs out,
+      as any lost cell's does.
+      `cellCapWatch` in `src/worker/cell-caps.ts` takes events about the cells,
+      finds each cell's item by its run's execution name,
+      and logs a line naming the item and the cap it hit:
+      `oom` for the memory cap,
+      and `pids-max` for the process cap.
+      Exits, `docker stop` and the kill switch log nothing,
+      even with exit code 137.
+      `dockerCellEvents` is its real source.
+      It reads `docker events` filtered to the cell label and `oom`,
+      and every 5 seconds compares each labelled cell's process count from `docker stats` with its `PidsLimit`.
+      It reports `pids-max` once when a cell reaches its cap,
+      and again only after the count has dropped below it.
+      Docker has no event for a refused fork.
+      The worker's jobs run the watch while it holds the worker lock,
+      through `WorkerDeps.cellEvents`.
     - **Egress.**
       The owner chose this on 2026-11-06,
       because bubblewrap can't start in a local cell (Task 2 Step 8).
@@ -6234,6 +6282,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
+  fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's

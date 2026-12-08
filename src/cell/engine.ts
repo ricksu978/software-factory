@@ -75,6 +75,12 @@ export type CellContext = {
    * Absent or null otherwise.
    */
   retry?: RetryCarry | null;
+  /**
+   * PBI 564: a break stands on the run's base, and this run's item is that break's bug item (PBI 255, PBI 562). The
+   * base fails the tests because main is red, and making them pass is the item's job, so the base check is skipped: a
+   * failure the base shares is charged to the item and its stage retries. Absent or false for any other run.
+   */
+  fixesBreak?: boolean;
 };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
@@ -199,8 +205,8 @@ class Superseded extends Error {
 /**
  * What a `run:` line, a bdd command or a repo command sees: PATH, HOME, CI, FACTORY_PG_BIN when the image sets it, so
  * `startTestDb` can start its own server (PBI 22), BDD_WORKERS when the image sets it, so the gates' `npm run bdd` runs in
- * the cell's worker count (PBI 559), and the proxy variables, and none of the cell's tokens (Run contract 11). It isn't
- * a sandbox. The command runs as the cell's own user, as the agent does.
+ * the cell's worker count and fits under the cell's memory cap (PBI 519, PBI 559), and the proxy variables, and none of
+ * the cell's tokens (Run contract 11). It isn't a sandbox. The command runs as the cell's own user, as the agent does.
  */
 export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = { CI: "true" };
@@ -1277,7 +1283,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         ));
         return parseAnswers(r.text, { ...dod, criteria: judged });
       },
+      // PBI 564: a standing break's bug item runs nothing on the base. The base fails because main is red, and making
+      // its tests pass is the item's job, so the failure is charged and the stage retries.
       onRunFailed: async (c, r) => {
+        if (ctx.fixesBreak) return undefined;
         const tests = failingTests(r.all);
         const b = await onBase(c.run!);
         if (!sharedWithBase(tests, b.tests)) return undefined;
@@ -1442,14 +1451,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // A CI failure on `sha`, the head a stage pushed: each failed check with its URL and failing tests. When the base
   // commit's CI fails every test the item's checks fail, the base is at fault (PBI 215), and the stage asks about the
-  // base instead.
+  // base instead. A standing break's bug item reads no CI on the base (PBI 564): the failure is its own to fix.
   const ciFailed = async (sha: string): Promise<CiFailure> => {
     const f: CiFailure = ciFailureOf(sha, api.ciChecks ? await orNull(api.ciChecks(sha)) : null);
     // PBI 420: the re-run's notes go with the failure, so a later claim that asks about this commit still names them.
     const said = rerunSaid.get(sha);
     if (said?.length) f.rerunNotes = [...said];
     failedHeads.set(sha, f);
-    if (api.ciChecks && f.checks.some((c) => c.failingTests.length)) {
+    if (api.ciChecks && !ctx.fixesBreak && f.checks.some((c) => c.failingTests.length)) {
       const baseSha = await run("git", ["rev-parse", `origin/${ctx.base}^{commit}`], { cwd: dir }).then((r) => r.stdout.trim(), () => "");
       const shared = baseSha ? sharedCiLines(f, await orNull(api.ciChecks(baseSha, "base"))) : null;
       if (shared) throw new BaseFails(ctx.base, baseSha, shared);

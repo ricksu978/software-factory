@@ -33,8 +33,10 @@ COPY policy ./policy
 COPY cell/claude/agents ./cell/claude/agents
 COPY --chown=factory:factory cell/claude/agents /home/factory/.claude/agents
 ENV FACTORY_POLICY_DIR=/app/policy
-# `npm run bdd` runs the suite in BDD_WORKERS workers, 4 when unset (PBI 390). 4 workers together need more than the
-# cell's 4 GiB, so the cell runs 2 (PBI 559). CI and a person's machine set nothing and keep the default.
+# `npm run bdd` runs the suite in BDD_WORKERS workers, 4 when unset (PBI 390). PBI 519: a cell runs under a 4 GiB
+# memory cap (src/scheduler/launcher.ts). The full suite fits it in 2 BDD workers, 2,607 MiB anon peak (#548's
+# measurement, 2026-12-08), and 4 workers OOM-killed #548's Red, so cells run 2 (PBI 559). CI and a person's machine
+# set nothing and keep the default.
 ENV BDD_WORKERS=2
 USER factory
 CMD ["node", "src/cell/main.ts"]

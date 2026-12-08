@@ -2252,6 +2252,16 @@ stateDiagram-v2
 
       and never sends the item to Green (PBI 292).
 
+      The bug item of a break on main that still stands is the exception:
+
+      the base's failures are the ones it exists to fix,
+
+      so its CI failures go back to Green,
+
+      counted against its retries,
+
+      with no base question (PBI 564).
+
       A summary that doesn't start with <code>## Problem</code>,
 
       or an agent call that fails,
@@ -3228,7 +3238,7 @@ Feature: Export invoices to CSV
 
     The cell image sets it to 2,
 
-    so a cell's run fits in the cell's 4 GiB of memory.
+    so a cell's run fits in the cell's 4 GiB memory cap (PBI 519).
 
     A count that isn't a whole number above zero is refused before anything runs.
 
@@ -3780,6 +3790,10 @@ Feature: Export invoices to CSV
 
     so the gates' own <code>npm run bdd</code> runs in the cell's worker count (PBI 559).
 
+    The cell image sets it to 2,
+
+    so a full <code>npm run bdd</code> fits under the cell's 4 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
+
     The line passes only when the command exits 0.
 
     That env keeps the cell's tokens out of the command's variables,
@@ -3845,6 +3859,12 @@ Feature: Export invoices to CSV
     A failure only the item's branch has is handled as before,
 
     with retries (PBI 215).
+
+    The bug item of a break on main that still stands, as "Red main" in §10 describes, skips this check:
+
+    the base's failing tests are the ones it exists to fix,
+
+    so the failure is charged and retried as for any item (PBI 564).
 
     Once CI passes on a newer commit of the base branch,
 
@@ -7890,6 +7910,42 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     which Claude Code supports (<a href="https://code.claude.com/docs/en/network-config" target="_blank" rel="noopener">Claude Code</a>).
 
     The SDK sandbox stays off locally.
+
+    Every cell runs in the same Docker VM as Postgres,
+
+    Keycloak,
+
+    the egress proxy and the other cells,
+
+    so each starts with a memory cap and a process cap (PBI 519).
+
+    Its memory cap is 4 GiB,
+
+    a cell's memory in Azure,
+
+    with no swap past it,
+
+    and its process cap is 4096,
+
+    the same for every cell.
+
+    A full run of the suite fits under both
+
+    in the 2 BDD workers the cell image sets (#548's measurement).
+
+    A cell that hits its memory cap is stopped and nothing else is,
+
+    and its item's claim ends as any lost cell's does,
+
+    when its lease runs out.
+
+    A cell at its process cap can't start another process.
+
+    The worker watches the cells,
+
+    through <code>docker events</code> for an OOM kill and each cell's process count against its cap,
+
+    and logs the item whose cell hit a cap and which cap it was.
 
     A cell has no Docker daemon,
 

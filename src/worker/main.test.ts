@@ -226,6 +226,21 @@ describe("the worker lock", dbTest, () => {
     }
   });
 
+  // PBI 519: the worker watches its cells' caps while it holds the lock, and stops watching when it stops.
+  test("a worker logs a cell's cap from its cell events, and ends their stream when it stops", async () => {
+    const one = deps("caps");
+    let ended = false;
+    async function* cellEvents(signal: AbortSignal) {
+      yield { Type: "container" as const, Action: "pids-max", Actor: { ID: "unknown-cell", Attributes: {} } };
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      ended = true;
+    }
+    const w = await startWorker({ ...one.d, cellEvents });
+    await until("the worker logs the cap", () => one.lines.some((l) => /unknown-cel.*process cap/.test(l)));
+    await w.stop();
+    assert.ok(ended, "the cell events stream is still open after the worker stopped");
+  });
+
   test("a worker whose egress proxy fails throws and gives the lock back", async () => {
     const one = deps("noegress");
     await assert.rejects(startWorker({ ...one.d, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
