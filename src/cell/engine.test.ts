@@ -188,6 +188,11 @@ describe("commandEnv", () => {
     assert.equal("FACTORY_PG_BIN" in commandEnv({ PATH: "/usr/bin" }), false, "absent when the image doesn't set it");
   });
 
+  test("passes BDD_WORKERS when the image sets it, so a cell's suite runs in the workers that fit its memory cap (PBI 519)", () => {
+    assert.deepEqual(commandEnv({ PATH: "/usr/bin", BDD_WORKERS: "2" }), { CI: "true", PATH: "/usr/bin", BDD_WORKERS: "2" });
+    assert.equal("BDD_WORKERS" in commandEnv({ PATH: "/usr/bin" }), false, "absent when the image doesn't set it");
+  });
+
   test("passes the proxy variables with their loopback exemption, and not NODE_USE_ENV_PROXY", () => {
     const p = "http://factory-egress:3128", lo = "127.0.0.1,localhost";
     const proxy = { HTTPS_PROXY: p, https_proxy: p, HTTP_PROXY: p, http_proxy: p, NO_PROXY: lo, no_proxy: lo };

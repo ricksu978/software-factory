@@ -21,6 +21,16 @@ const defaultRun: Run = (file, args) => execFileAsync(file, args);
 export const CELL_NETWORK = "factory-cells";
 export const EGRESS = "factory-egress";
 const LABEL = "factory.egress.config";
+/** Every cell carries this label, so the worker's cap watch (src/worker/cell-caps.ts) reads only cells' events. */
+export const CELL_LABEL = "factory.cell";
+/**
+ * PBI 519: each local cell's caps, the same for every cell, fresh or resumed. 4 GiB is a cell's memory in Azure
+ * (infra/main.bicep). A full `npm run bdd` fits in it at 2 BDD workers, 2,607 MiB anon peak by #548's measurement,
+ * and 4 workers don't, so the cell image sets BDD_WORKERS=2 (cell/Dockerfile). Swap is capped at the memory cap, so a
+ * cell can't swap past it. The process cap leaves room for the suite's worker threads, its Postgres servers and nested runs.
+ */
+export const CELL_CAPS = { memory: "4g", pids: 4096 } as const;
+const capArgs = ["--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
 const PROXY = `http://${EGRESS}:3128`;
 const cellVars = ["RUN_ID", "ITEM_ID", "GENERATION", "RUN_TOKEN", "CONTROL_URL", "RESUME_FROM"];
 
@@ -49,13 +59,16 @@ function cellEnv(env: Record<string, string>): Record<string, string> {
 
 const stderrOf = (e: unknown) => String((e as { stderr?: unknown }).stderr ?? (e as Error).message ?? e);
 
-/** Phase 0a. `image` is CELL_IMAGE. Each cell runs on the internal network, reaching out only through factory-egress. */
+/**
+ * Phase 0a. `image` is CELL_IMAGE. Each cell runs on the internal network, reaching out only through factory-egress,
+ * under CELL_CAPS.
+ */
 export function dockerLauncher(cfg: { image: string; run?: Run }): Launcher {
   const run = cfg.run ?? defaultRun;
   return {
     async start(env) {
       const vars = Object.entries({ ...cellEnv(env), ...egressEnv }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-      return (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, ...vars, cfg.image])).stdout.trim();
+      return (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...vars, cfg.image])).stdout.trim();
     },
     async stop(id) {
       try {

@@ -204,12 +204,13 @@ class Superseded extends Error {
 
 /**
  * What a `run:` line, a bdd command or a repo command sees: PATH, HOME, CI, FACTORY_PG_BIN when the image sets it, so
- * `startTestDb` can start its own server (PBI 22), and the proxy variables, and none of the cell's tokens (Run contract
+ * `startTestDb` can start its own server (PBI 22), BDD_WORKERS when the image sets it, so the suite fits under the
+ * cell's memory cap (PBI 519), and the proxy variables, and none of the cell's tokens (Run contract
  * 11). It isn't a sandbox. The command runs as the cell's own user, as the agent does.
  */
 export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = { CI: "true" };
-  for (const k of ["PATH", "HOME", "FACTORY_PG_BIN", ...PROXY_VARS]) if (env[k] !== undefined) out[k] = env[k]!;
+  for (const k of ["PATH", "HOME", "FACTORY_PG_BIN", "BDD_WORKERS", ...PROXY_VARS]) if (env[k] !== undefined) out[k] = env[k]!;
   return out;
 }
 

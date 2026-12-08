@@ -3236,6 +3236,8 @@ Feature: Export invoices to CSV
 
     Unset, it is 4.
 
+    The cell image sets it to 2, which fits a cell's 4 GiB memory cap (PBI 519).
+
     A count that isn't a whole number above zero is refused before anything runs.
 
     A scenario that can't share the machine with another carries <code>@serial</code>, on itself or its feature.
@@ -3778,9 +3780,15 @@ Feature: Export invoices to CSV
 
     the proxy variables,
 
-    and <code>FACTORY_PG_BIN</code> when the image sets it,
+    <code>FACTORY_PG_BIN</code> when the image sets it,
 
-    so a test can start its own Postgres.
+    so a test can start its own Postgres,
+
+    and <code>BDD_WORKERS</code> when the image sets it.
+
+    The cell image sets it to 2,
+
+    so a full <code>npm run bdd</code> fits under the cell's 4 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
 
     The line passes only when the command exits 0.
 
@@ -7898,6 +7906,42 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     which Claude Code supports (<a href="https://code.claude.com/docs/en/network-config" target="_blank" rel="noopener">Claude Code</a>).
 
     The SDK sandbox stays off locally.
+
+    Every cell runs in the same Docker VM as Postgres,
+
+    Keycloak,
+
+    the egress proxy and the other cells,
+
+    so each starts with a memory cap and a process cap (PBI 519).
+
+    Its memory cap is 4 GiB,
+
+    a cell's memory in Azure,
+
+    with no swap past it,
+
+    and its process cap is 4096,
+
+    the same for every cell.
+
+    A full run of the suite fits under both
+
+    in the 2 BDD workers the cell image sets (#548's measurement).
+
+    A cell that hits its memory cap is stopped and nothing else is,
+
+    and its item's claim ends as any lost cell's does,
+
+    when its lease runs out.
+
+    A cell at its process cap can't start another process.
+
+    The worker watches the cells,
+
+    through <code>docker events</code> for an OOM kill and each cell's process count against its cap,
+
+    and logs the item whose cell hit a cap and which cap it was.
 
     A cell has no Docker daemon,
 

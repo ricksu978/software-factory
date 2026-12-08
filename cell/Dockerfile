@@ -33,5 +33,8 @@ COPY policy ./policy
 COPY cell/claude/agents ./cell/claude/agents
 COPY --chown=factory:factory cell/claude/agents /home/factory/.claude/agents
 ENV FACTORY_POLICY_DIR=/app/policy
+# PBI 519: a cell runs under a 4 GiB memory cap (src/scheduler/launcher.ts). The full suite fits it in 2 BDD workers,
+# 2,607 MiB anon peak (#548's measurement, 2026-12-08), and 4 workers OOM-killed #548's Red, so cells run 2.
+ENV BDD_WORKERS=2
 USER factory
 CMD ["node", "src/cell/main.ts"]
