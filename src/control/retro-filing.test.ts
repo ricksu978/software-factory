@@ -297,6 +297,41 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(u.issues[0].comments.length, 0);
   });
 
+  test("comments on an open ordinary PBI that covers the problem, never counts a closed one, and makes no label (PBI 547)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    const ordinary = (number: number, open: boolean) => ({ ...issue(number, open), labels: ["bug"], comments: [] });
+    t.issues.push(ordinary(301, true), ordinary(280, false));
+    const seen: number[][] = [];
+    const d = deps(t, [301, 280]);
+    await fileDueRetros({ ...d, covering: async (i, c) => (seen.push(c.map((x) => x.number)), d.covering(i, c)) });
+    assert.deepEqual(seen, [[301]], "the closed ordinary issue isn't a candidate");
+    assert.equal(t.issues[0].comments.length, 1);
+    assert.ok(t.issues[0].comments[0].includes("https://github.com/acme/shop/issues/120"));
+    assert.equal(t.issues.length, 2, "nothing filed");
+    assert.equal(t.labels.size, 0, "no retro label");
+
+    await db.pool.query("truncate item cascade");
+    await recorded([imp]);
+    const u = fake();
+    u.issues.push(ordinary(280, false), { ...issue(250, false), comments: [] });
+    await fileDueRetros(deps(u, [280, 250]));
+    assert.equal(u.issues.length, 3);
+    assert.ok(u.issues[2].body.includes("https://github.com/acme/shop/issues/250"));
+    assert.ok(!u.issues[2].body.includes("https://github.com/acme/shop/issues/280"));
+  });
+
+  test("an open retro PBI is a candidate once, though both lists name it (PBI 547)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    t.issues.push({ ...issue(300), comments: [] });
+    const seen: number[][] = [];
+    const d = deps(t, [300]);
+    await fileDueRetros({ ...d, covering: async (i, c) => (seen.push(c.map((x) => x.number)), d.covering(i, c)) });
+    assert.deepEqual(seen, [[300]]);
+    assert.equal(t.issues[0].comments.length, 1);
+  });
+
   test("a refused filing is tried again after the backoff, and files nothing twice", async () => {
     const id = await recorded([imp, { ...imp, text: "Other" }]);
     const t = fake();
