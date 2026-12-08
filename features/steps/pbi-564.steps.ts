@@ -43,9 +43,16 @@ function cell(world: object): CellCtx {
 /** Whether the scenario is one of this feature's, so PBI 430's label step puts the label here instead of in a database. */
 export const isPbi564 = (world: object): boolean => (world as { pbi564?: Ctx }).pbi564 !== undefined;
 
-/** PBI 430's `item <n> carries the "bug" label`, in a PBI 564 scenario. The cell's context carries no labels. */
+/**
+ * PBI 430's `item <n> carries the "bug" label`, in a PBI 564 scenario. The cell's context carries no labels, so the step
+ * checks what the label must not bring with it: the item isn't the break's bug item, and the run set up for it doesn't
+ * tell the cell it fixes a break.
+ */
 export function bugLabel(world: object, n: number): void {
   const c = ctx(world);
+  assert.notEqual(n, c.bugItem, `item ${n} is the break's bug item, not an item that only carries the "bug" label`);
+  const run = cell(world);
+  assert.ok(!run.context?.fixesBreak, `the run for item ${n} tells the cell it fixes the break: ${JSON.stringify(run.context)}`);
   c.labels.set(n, [...new Set([...(c.labels.get(n) ?? []), "bug"])]);
 }
 
