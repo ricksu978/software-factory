@@ -3226,6 +3226,8 @@ Feature: Export invoices to CSV
 
     Unset, it is 4.
 
+    The cell image sets it to 2, which fits a cell's 4 GiB memory cap (PBI 519).
+
     A count that isn't a whole number above zero is refused before anything runs.
 
     A scenario that can't share the machine with another carries <code>@serial</code>, on itself or its feature.
@@ -3768,9 +3770,15 @@ Feature: Export invoices to CSV
 
     the proxy variables,
 
-    and <code>FACTORY_PG_BIN</code> when the image sets it,
+    <code>FACTORY_PG_BIN</code> when the image sets it,
 
-    so a test can start its own Postgres.
+    so a test can start its own Postgres,
+
+    and <code>BDD_WORKERS</code> when the image sets it.
+
+    The cell image sets it to 2,
+
+    so a full <code>npm run bdd</code> fits under the cell's 4 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
 
     The line passes only when the command exits 0.
 
