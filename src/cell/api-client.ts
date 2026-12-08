@@ -8,6 +8,7 @@ import type { Verdict } from "../policy/policy.ts";
 import type { CellContext } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
+import type { CarriedPr } from "../core/ci-wait.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -56,7 +57,7 @@ export type StageReport = {
    * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,
    * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
    */
-  ciPending?: { sha: string; since: string; fixed?: Record<string, number> };
+  ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
 };
 /** PBI 292: a CI failure on a commit a stage pushed, as Green gets it back to fix. */
 export type { CiFailure };

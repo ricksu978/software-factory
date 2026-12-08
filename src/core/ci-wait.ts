@@ -7,7 +7,22 @@
  */
 export const PENDING_CI_CAP_MS = 60 * 60_000;
 
-/** Whether an item that began waiting on CI at `since` is still within the cap at `now`. */
-export function withinCiCap(since: Date, now: Date): boolean {
-  return now.getTime() < since.getTime() + PENDING_CI_CAP_MS;
-}
+/**
+ * How long after a push the factory reads "no checks on the commit" as CI not having reported yet, so as pending. Past
+ * it, a commit with no checks counts as a repo with no CI.
+ */
+export const NONE_AFTER_MS = 10 * 60_000;
+
+/**
+ * What a claim that opened the PR wrote its body from, carried on its `ciPending` when it ends while CI on its head
+ * still runs, so the claim that hands the PR over writes the body with its review rounds and the DoD sha it checked, and
+ * records the tier the body shows, without classifying the change again. `scenarios` holds each scenario's name, its
+ * red result or null when the run's red report has it, and its green result.
+ */
+export type CarriedPr = {
+  summary: string;
+  tier: "Low" | "Medium" | "High";
+  reasons: string[];
+  selfReviewRounds: number;
+  scenarios: [string, string | null, string][];
+};

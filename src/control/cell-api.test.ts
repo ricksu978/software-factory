@@ -579,6 +579,19 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "address", sha: "f1x0001", since, fixed });
   });
 
+  test("open-pr's ciPending carries what the PR body was written from, and the next claim's wait hands it back (PBI 515)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    const since = "2026-12-06T09:00:00.000Z";
+    const pr = { summary: "The summary.", tier: "Medium", reasons: ["a reason"], selfReviewRounds: 2, scenarios: [["A scenario", null, "passed"]] };
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, pr }, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, pr });
+  });
+
   test("a ciPending that names no commit or no time is turned down", async () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
@@ -587,6 +600,7 @@ describe("cell API", dbTest, () => {
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "not a sha", since: "2026-12-06T09:00:00Z" } })).status, 400);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", fixed: ["t2"] } })).status, 400);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", fixed: { "t 2": 1 } } })).status, 400);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", pr: { summary: "s", tier: "Huge", reasons: [], selfReviewRounds: 0, scenarios: [] } } })).status, 400);
     assert.equal((await item(cell.itemId)).state, "InProgress");
   });
 

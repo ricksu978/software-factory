@@ -849,7 +849,7 @@ stateDiagram-v2
   InProgress --> Failed: retry budget spent
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, a usage limit, or a later push cancelled the CI run a stage waits on
+  InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged

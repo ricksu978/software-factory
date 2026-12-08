@@ -114,6 +114,15 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
   });
 
+  test("an item whose commit no check has reported on yet is held for 10 minutes, as the cell API reads it as pending (PBI 515)", async () => {
+    const since = new Date(NOW.getTime() - 60_000);
+    const waiting = await waitingOnCi("1", "c0ffee1", since);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), []);
+    await run(new Date(since.getTime() + 10 * 60_000));
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
+
   test("a cell gets exactly the six Run contract 5 variables, and the first claim pins the run", async () => {
     const id = await item("1", "Queued");
     await run();

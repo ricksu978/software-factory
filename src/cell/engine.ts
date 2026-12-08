@@ -23,6 +23,7 @@ import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
 import { LeaseLost, type CellApi, type CheckAnswer, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
+import type { CarriedPr } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import type { Git } from "./git.ts";
@@ -66,9 +67,10 @@ export type CellContext = {
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
-   * this claim to resolve once CI passes on the fix (PBI 258).
+   * this claim to resolve once CI passes on the fix (PBI 258). `pr` is what the claim that opened the PR wrote its body
+   * from, so this claim writes the body again and hands the PR over with the tier the body shows, without classifying.
    */
-  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number> };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -977,7 +979,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; fixed?: Record<string, number> };
+    ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
   } | null = null;
   // PBI 515: the threads address's addresser marked fixed, with each one's comment count then, when its claim ends
   // while CI on the fix still runs. The stopped report hands them to the next claim, which resolves them once CI passes.
@@ -1771,11 +1773,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // The PR open-pr opened, with what its body was written from, so the PR review can write the body again with its
   // rounds and move the item to InReview.
-  // A PR an earlier claim opened, taken up again after CI on its head finished (PBI 515), has no summary in this cell,
-  // and its tier is read again only when the PR is handed to people.
+  // A PR an earlier claim opened, taken up again after CI on its head finished (PBI 515), gets the summary, tier, self-
+  // review rounds and scenario results that claim carried on its wait, so its body is written as that claim would
+  // have. Without them it has no summary in this cell, and its tier is read again only when it's handed to people.
   let opened: { number: number; url: string; summary: string | null; risk: { tier: Tier; reasons: string[] } | null } | null = null;
   const riskOf = async (pr: NonNullable<typeof opened>) => (pr.risk ??= await shadowTier());
-  const prOf = (n: number) => ({ number: n, url: `https://github.com/${ctx.repo}/pull/${n}`, summary: null, risk: null });
+  const prOf = (n: number): NonNullable<typeof opened> => {
+    const c = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait.pr : undefined;
+    if (c) {
+      reviewRounds = c.selfReviewRounds;
+      for (const [name, red, green] of c.scenarios) {
+        greenResults.set(name, green);
+        if (red !== null) redResults.set(name, red);
+      }
+    }
+    return { number: n, url: `https://github.com/${ctx.repo}/pull/${n}`, summary: c?.summary ?? null, risk: c ? { tier: c.tier, reasons: c.reasons } : null };
+  };
+  // What the PR's body was written from, for the wait a claim ends on, so the next claim can write it again (PBI 515).
+  const carriedPr = (): CarriedPr | undefined => opened?.summary != null && opened.risk
+    ? { summary: opened.summary, tier: opened.risk.tier, reasons: opened.risk.reasons, selfReviewRounds: reviewRounds,
+        scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]) }
+    : undefined;
 
   // PBI 515: the wait an earlier claim ended on, while CI on the commit its stage pushed was still running. The stage it
   // names takes it once, and goes on from that CI read without its agent running again.
@@ -1945,7 +1963,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     `${findingLine(t)}${t.reason ? `\n  The PR reviewer still holds it: ${t.reason}` : ""}`).join("\n");
 
   // After open-pr, a clean review writes the PR body again, asks people to look and hands the PR over with its tier.
-  // A PR an earlier claim opened (PBI 515) keeps the body that claim wrote, since this cell has no summary for it.
+  // A PR an earlier claim opened (PBI 515) is written from what that claim carried, or keeps its body when it carried none.
   const handOverOpened = async () => {
     const pr = opened!;
     const risk = await riskOf(pr);
@@ -2466,7 +2484,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         return "stopped";
       }
       current.message = e.message;
-      current.ciPending = { sha: e.sha, since: e.since.toISOString(), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}) };
+      const pr = carriedPr();
+      current.ciPending = { sha: e.sha, since: e.since.toISOString(), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
+        ...(pr ? { pr } : {}) };
       await end("stopped");
       return "stopped";
     }

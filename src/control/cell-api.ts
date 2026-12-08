@@ -8,6 +8,7 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
+import { NONE_AFTER_MS, type CarriedPr } from "../core/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
@@ -49,7 +50,6 @@ export type CellApiDeps = {
 // The only events a cell may send. Everything else is the control plane's, such as merged, which a steered cell
 // could otherwise use to mark its own PR accepted.
 const cellEvents = new Set<ItemEvent>(["scenarios_written", "blocked", "pr_opened", "retries_exhausted", "usage_limited", "feature_change_requested"]);
-const NONE_AFTER_MS = 600_000;
 // The stages a run stays at while its item goes back to green, from their findings or CI failing on their head.
 const BACK_TO_GREEN_FROM = new Set(["open-pr", "pr-review", "address"]);
 const USAGE_PAUSE_MS = 5 * 3_600_000;
@@ -69,21 +69,39 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
  * Reads a stopped `/stage` report's `ciPending` (PBI 515): the commit whose CI was still running when the stage ended
  * its claim, and when the stage began waiting on it, an ISO time, given back as one. Address's also names `fixed`, each
  * thread its addresser marked fixed, by id, with the thread's comment count when it did, so the next claim resolves
- * them once CI passes on the fix (PBI 258). At most 100 are kept.
+ * them once CI passes on the fix (PBI 258). At most 100 are kept. `pr` is what the claim that opened the PR wrote its
+ * body from, which the next claim writes it again from: its summary, cut to 60,000 characters, its tier and reasons,
+ * its self-review rounds and at most 500 scenarios, each string cut to 500 characters.
  */
-export function ciPendingOf(v: unknown): { sha: string; since: string; fixed?: Record<string, number> } {
-  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown } | null;
+export function ciPendingOf(v: unknown): { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr } {
+  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; pr?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
   }
-  if (r.fixed === undefined) return { sha: r.sha, since: since.toISOString() };
+  const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
+  if (r.fixed === undefined) return { sha: r.sha, since: since.toISOString(), ...pr };
   const f = r.fixed as Record<string, unknown> | null;
   const entries = f && typeof f === "object" && !Array.isArray(f) ? Object.entries(f) : null;
   if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
     throw new BadRequest("ciPending.fixed must map each thread id to its comment count");
   }
-  return { sha: r.sha, since: since.toISOString(), fixed: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
+  return { sha: r.sha, since: since.toISOString(), fixed: Object.fromEntries(entries.slice(0, 100)) as Record<string, number>, ...pr };
+}
+
+function carriedPrOf(v: unknown): CarriedPr {
+  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown } | null;
+  const str = (s: unknown): s is string => typeof s === "string";
+  if (!p || !str(p.summary) || !(p.tier === "Low" || p.tier === "Medium" || p.tier === "High")
+    || !Array.isArray(p.reasons) || !p.reasons.every(str)
+    || !Number.isInteger(p.selfReviewRounds) || (p.selfReviewRounds as number) < 0
+    || !Array.isArray(p.scenarios) || !p.scenarios.every((s) => Array.isArray(s) && s.length === 3 && str(s[0]) && (s[1] === null || str(s[1])) && str(s[2]))) {
+    throw new BadRequest("ciPending.pr must be { summary, tier, reasons, selfReviewRounds, scenarios }");
+  }
+  const scenarios = (p.scenarios as [string, string | null, string][]).slice(0, 500)
+    .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]);
+  return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
+    selfReviewRounds: p.selfReviewRounds as number, scenarios };
 }
 
 /**
@@ -404,9 +422,9 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the 60-minute cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null } | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; pr: CarriedPr | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'pr', e.payload->'pr') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -424,7 +442,8 @@ const routes: Record<string, Route> = {
     const l = (await lastAt(run.next_stage)).rows[0];
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes.
     const ciWait = l?.status === "stopped" && l.ci_wait
-      ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}) } : null;
+      ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
+        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : null;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.

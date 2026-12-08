@@ -743,7 +743,7 @@ describe("runCell", () => {
     assert.equal(await h.run(), "stopped");
     const last = stopReport(h, "open-pr");
     assert.equal(last.status, "stopped");
-    assert.deepEqual(last.ciPending, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z" });
+    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z", pr: undefined });
     assert.match(last.message, /is still running, so the cell ended its claim/);
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
     assert.deepEqual(h.transitions(), []);
@@ -772,6 +772,36 @@ describe("runCell", () => {
     const [handed] = h.transitions();
     assert.equal(handed.event, "pr_opened");
     assert.equal(handed.tier, "Low");
+  });
+
+  test("open-pr's stop on running CI carries what the PR body was written from, for the next claim (PBI 515)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    assert.equal(await h.run(), "stopped");
+    const { pr } = stopReport(h, "open-pr").ciPending;
+    assert.equal(typeof pr.summary, "string");
+    assert.equal(pr.tier, "Low");
+    assert.deepEqual(pr.reasons, ["the classifier says Low: a fake Low"]);
+    assert.equal(pr.selfReviewRounds, 0);
+    assert.ok(Array.isArray(pr.scenarios));
+  });
+
+  test("open-pr's next claim writes the body from what its wait carried, with its rounds, and hands over its tier unclassified (PBI 515)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    const head = git(h.origin, "rev-parse", BRANCH);
+    h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString(),
+      pr: { summary: "The carried summary.", tier: "Medium", reasons: ["a carried reason"], selfReviewRounds: 2, scenarios: [["A scenario", "failed", "passed"]] } };
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.agentCalls.filter((a) => a.mode === "judge" && a.prompt.includes('{"tier":')), [], "the change isn't classified again");
+    const body = h.prs.at(-1)!.body;
+    assert.match(body, /^The carried summary\./);
+    assert.match(body, /Self-review took 2 rounds\./);
+    assert.match(body, /PR review took 1 round\./);
+    assert.match(body, /\| A scenario \| failed \| passed \|/);
+    assert.match(body, /## Shadow risk tier\n\n\*\*Medium\*\*[\s\S]*- a carried reason/);
+    const [handed] = h.transitions();
+    assert.equal(handed.tier, "Medium");
+    assert.deepEqual(handed.tierReasons, ["a carried reason"]);
   });
 
   // The claim's base merge made a commit the PR doesn't hold, so the review and the hand-over would judge the wrong head.
