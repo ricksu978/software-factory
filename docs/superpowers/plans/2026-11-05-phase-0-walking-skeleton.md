@@ -524,10 +524,26 @@ A task that touches one of them follows this section and does not restate it.
    the commit and when the stage began waiting on it.
    The next claim's `GET /context` hands it back as `ciWait: { stageId, sha, since }`,
    and the stage goes on from that read without its agent running again:
-   open-pr opens no PR and pushes nothing,
+   open-pr opens no PR,
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
+   CI on the waited commit is read first,
+   so a failure there goes back to green as it would have in the claim that pushed it.
+   A pass holds for that commit alone:
+   when the claim's base merge moved the head on from it,
+   the stage pushes the merged head,
+   as every other claim's stage pushes it,
+   and reads CI on that head,
+   so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
+   CI still running on the merged head ends this claim too,
+   with `ciPending` naming that commit.
+   Open-pr's `ciPending` also carries `pr: { summary, tier, reasons, selfReviewRounds, scenarios }`,
+   what the claim that opened the PR wrote its body from,
+   `scenarios` holding each scenario's name, its red result or null, and its green result.
+   The claim that hands the PR over writes the body again from it,
+   with the PR review's rounds and the DoD sha it checked,
+   and records that tier on `pr_opened` without classifying the change again.
    Address's `ciPending` also names `fixed: { threadId: commentCount }`,
    each thread its addresser marked fixed and the thread's comment count then,
    and the next claim resolves those once CI passes,
@@ -4999,9 +5015,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     pr-review included.
     `GET /context` offers no `resume` for such an attempt either,
     but `ciWait: { stageId, sha, since }`,
-    with address's `fixed` too when its report named one.
+    with address's `fixed` too when its report named one,
+    and open-pr's `pr` when its report carried one.
+    `ciPendingOf` keeps at most 100 `fixed` threads,
+    and cuts `pr`'s summary to 60,000 characters,
+    its reasons to 20 and its scenarios to 500,
+    each string to 500 characters.
     The scheduler's claim skips a Queued item whose last transition is `ci_pending`,
-    while `checksOnSha` on that commit answers `pending` and 60 minutes haven't passed since `since`,
+    while 60 minutes haven't passed since `since` and `checksOnSha` on that commit answers `pending`,
+    or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
+    as `GET checks` reads no checks yet as pending that long.
+    A host that can't answer doesn't hold the item back.
     and Floor's "Production Line" reads such an item as "Waiting on CI".
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
@@ -5730,7 +5754,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since `stageAfter` leaves the pointer at `address`,
     or Queued or InProgress with `next_stage` at `green`,
     `self-review` or `open-pr` and an `address` attempt in its `stage_run`s,
-    passed or failed (PBI 494).
+    passed or failed (PBI 494),
+    or with `next_stage = 'pr-review'` and such an attempt,
+    the pr-review after address whose claim ended while CI on the addresser's fix ran (PBI 515).
     That's the green,
     self-review or open-pr that address runs again after a CI failure on its commit sends the run back to Green,
     whether the claim is still running them or ended at a boundary after one passed.

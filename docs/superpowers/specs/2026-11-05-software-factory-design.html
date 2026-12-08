@@ -2320,6 +2320,24 @@ stateDiagram-v2
 
       and a failure goes back to stage 5.
 
+      A pass holds for that commit alone:
+
+      when the claim's merge of the base moved the head on from it,
+
+      the stage pushes the merged head and reads CI on it,
+
+      so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds,
+
+      and CI still running on that head ends the claim again.
+
+      Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.
+
+      The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
+
+      and records that tier without classifying the change again.
+
+      The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
+
       The 60 minutes run from when the stage began waiting on the commit, across claims,
 
       so CI still running then makes the item claimable,
