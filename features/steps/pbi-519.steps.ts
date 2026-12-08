@@ -36,7 +36,9 @@ import { cellCapWatch, dockerCellEvents, type CellCapWatch, type CellEvent } fro
 import { ctx as p8, long, need, testDb } from "./pbi-8.steps.ts";
 
 const IMAGE = "factory-cell:local";
-const CONTROL_URL = "http://host.docker.internal:7401";
+// No cell here reaches the cell API: a stand-in answers `docker run`, and a @local cell runs a script of the
+// scenario's. So the address has no port, which PBI 390's fixed port check would count as a connect.
+const CONTROL_URL = "http://host.docker.internal";
 const REPO_URL = "https://github.com/ricksu978/software-factory.git";
 /** A full BDD run in a cell takes a while. */
 const SUITE = { timeout: 3 * 60 * 60_000 };
