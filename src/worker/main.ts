@@ -33,6 +33,7 @@ import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts"
 import { agentCovering, fileDueRetros, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
 import { githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import { takeoverWatch } from "./takeover.ts";
+import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
 type Egress = (cfg: { image: string; controlUrl: string; blob: string }) => Promise<void>;
 
@@ -82,6 +83,11 @@ export type WorkerDeps = {
    * reads the defaults beside its code.
    */
   cellImage?: Omit<CellImageDeps, "pool" | "log">;
+  /**
+   * What Docker reports about the cells (PBI 519). With it, the worker logs each item whose cell hit its memory cap or
+   * its process cap, and which cap. Without it, the worker watches no cell.
+   */
+  cellEvents?: (signal: AbortSignal) => AsyncIterable<CellEvent>;
   /**
    * The Retro agent and its model (PBI 451). With it, the worker sweeps the queued Retros on each tick, each read on its
    * clock. Without it, Retros stay queued.
@@ -379,7 +385,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
 }
 
 /** Starts the outbox loop, the tick and one poll loop per board. Returns the call that stops them all. */
-function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "error">, holding: () => Promise<boolean>): () => Promise<void> {
+function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>): () => Promise<void> {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -457,6 +463,18 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     await (await listening)();
     await rechecking.catch(() => undefined);
   });
+  if (d.cellEvents) {
+    const watch = cellCapWatch({ pool: d.pool, log });
+    const abort = new AbortController();
+    const events = d.cellEvents(abort.signal);
+    const watching = (async () => {
+      for await (const e of events) await attempt("watching the cells' caps", () => watch.see(e), log);
+    })().catch((e: Error) => log.error("The worker stopped watching the cells' caps:", e.message));
+    loops.push(async () => {
+      abort.abort();
+      await watching;
+    });
+  }
   if (d.cellImage) {
     const cellImage = { ...d.cellImage, pool: d.pool, log };
     loops.push(every(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
@@ -508,6 +526,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
     ...(retroFiling ? { retroFiling } : {}),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
+    // PBI 519: the worker logs each item whose cell hit its memory cap or its process cap.
+    cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
   });

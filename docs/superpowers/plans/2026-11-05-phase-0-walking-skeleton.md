@@ -5402,6 +5402,33 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       the egress variables below,
       no bare `-e CLAUDE_CODE_OAUTH_TOKEN`,
       and no argv word containing the owner's token or any other control plane secret.
+    - **Caps (PBI 519).**
+      Each cell starts with `--label factory.cell=1`,
+      `--memory 4g`,
+      `--memory-swap 4g` and `--pids-limit 4096`,
+      from `CELL_CAPS` in `src/scheduler/launcher.ts`,
+      the same for a fresh cell and a resumed one.
+      4 GiB is a cell's memory in Azure,
+      and with swap equal to it a cell can't swap past its memory cap.
+      The kernel stops a cell at its memory cap,
+      and no other container.
+      Its item's claim ends when its lease runs out,
+      as any lost cell's does.
+      `cellCapWatch` in `src/worker/cell-caps.ts` takes events about the cells,
+      finds each cell's item by its run's execution name,
+      and logs a line naming the item and the cap it hit:
+      `oom` for the memory cap,
+      and `pids-max` for the process cap.
+      Exits, `docker stop` and the kill switch log nothing,
+      even with exit code 137.
+      `dockerCellEvents` is its real source.
+      It reads `docker events` filtered to the cell label and `oom`,
+      and every 5 seconds compares each labelled cell's process count from `docker stats` with its `PidsLimit`.
+      It reports `pids-max` once when a cell reaches its cap,
+      and again only after the count has dropped below it.
+      Docker has no event for a refused fork.
+      The worker's jobs run the watch while it holds the worker lock,
+      through `WorkerDeps.cellEvents`.
     - **Egress.**
       The owner chose this on 2026-11-06,
       because bubblewrap can't start in a local cell (Task 2 Step 8).

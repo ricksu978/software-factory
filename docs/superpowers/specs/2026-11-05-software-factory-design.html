@@ -7883,6 +7883,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The SDK sandbox stays off locally.
 
+    Every cell runs in the same Docker VM as Postgres,
+
+    Keycloak,
+
+    the egress proxy and the other cells,
+
+    so each starts with a memory cap and a process cap (PBI 519).
+
+    Its memory cap is 4 GiB,
+
+    a cell's memory in Azure,
+
+    with no swap past it,
+
+    and its process cap is 4096,
+
+    the same for every cell.
+
+    A full run of the suite fits under both.
+
+    A cell that hits its memory cap is stopped and nothing else is,
+
+    and its item's claim ends as any lost cell's does,
+
+    when its lease runs out.
+
+    A cell at its process cap can't start another process.
+
+    The worker watches the cells,
+
+    through <code>docker events</code> for an OOM kill and each cell's process count against its cap,
+
+    and logs the item whose cell hit a cap and which cap it was.
+
     A cell has no Docker daemon,
 
     so each test that needs a database starts its own Postgres server inside the cell,
