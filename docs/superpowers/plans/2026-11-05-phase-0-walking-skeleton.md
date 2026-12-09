@@ -1337,8 +1337,9 @@ aspire-apphost/apphost.mts         Aspire app host for Phase 0a, with aspire.con
 config/sources.yml                 the repos and boards migrate upserts
 .factory/config.yml, dod.md, dor.md   this repo's own policy as a target
 features/*.feature, features/steps/*.ts   Gherkin scenarios and step definitions
-.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push
-.github/workflows/deploy.yml       amd64 images to ACR, bicep deploy
+.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push, each run titled "CI - #<run number>"
+.github/workflows/deploy.yml       amd64 images to ACR, bicep deploy, each run titled "Deploy - #<run number>"
+.github/workflows/prose.yml        the prose lint on every push, each run titled "Prose - #<run number>"
 infra/main.bicep, infra/main.bicepparam
 db/migrations/001_init.sql
 src/core/states.ts                 state machine, pure

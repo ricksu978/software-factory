@@ -1,4 +1,5 @@
 name: prose
+run-name: "Prose - #${{ github.run_number }}"
 on:
   push:
 jobs:
