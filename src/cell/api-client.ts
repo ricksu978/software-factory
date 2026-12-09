@@ -58,7 +58,15 @@ export type StageReport = {
    * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
    */
   ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
+  /**
+   * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
+   * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
+   * when the gate ran in CI, the attempt's message names the check and its URL for Floor.
+   */
+  gate?: GateLine[];
 };
+/** PBI 550: one line of Green's gate, the repo's command for it, and its verdict. */
+export type GateLine = { line: "bdd.run" | "commands.test" | "commands.lint"; command: string; status: "passed"; reason: string };
 /** PBI 292: a CI failure on a commit a stage pushed, as Green gets it back to fix. */
 export type { CiFailure };
 export type TransitionBody = {

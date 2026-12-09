@@ -12,8 +12,10 @@
 // The @db scenarios run the cell API service on PBI 4's shared test database through PBI 222's and PBI 16's steps,
 // with the fake repo host behind it made to fail as Octokit does when GitHub answers 5xx or can't be reached.
 //
-// "The green attempt" is the run's stage attempt that made the call: a run at green asks for checks at open-pr, so
-// "isn't failed" means no attempt failed and the run went through, and "ends failed" means its last attempt failed.
+// "The green attempt" is the run's stage attempt that made the call: a run at green asks for checks in Green's gate,
+// since its Definition of Done line names a CI check (PBI 550), and again at open-pr, so "isn't failed" means no attempt
+// failed and the run went through, and "ends failed" means its last attempt failed. "Asked again" counts the asks one
+// stage made, since a later stage's read of CI is a call of its own.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
@@ -34,7 +36,8 @@ const NETWORK = /network or GitHub error/i;
 
 type Answer = { status: number; body?: unknown } | { fault: "refused" | "reset" | "timeout" };
 type Plan = { tries: (Answer | null)[]; every?: Answer; forMs?: { ms: number; answer: Answer } };
-type Try = { call: string; at: number; seq: number; url: string; body: string; status: number | null };
+/** `stage` is the stage the cell had last reported started when it made the try. */
+type Try = { call: string; at: number; seq: number; url: string; body: string; status: number | null; stage: string };
 type GitFault = "resolve" | "refused" | "reset" | "proxy502" | "proxy503" | "proxy504" | "timeout" | "rejected";
 type GitPlan = { tries: (GitFault | null)[]; every?: GitFault };
 type GitTry = { op: "push" | "fetch"; at: number; seq: number; ok: boolean };
@@ -132,7 +135,7 @@ function fakeCellApi(c: Ctx, cellCtx: Pbi18): typeof fetch {
     const call = `${method} ${route}`;
     const n = c.tries.filter((x) => x.call === call).length;
     if (!c.firstAt.has(call)) c.firstAt.set(call, c.t);
-    const t: Try = { call, at: c.t, seq: c.seq++, url: url.pathname + url.search, body: raw, status: null };
+    const t: Try = { call, at: c.t, seq: c.seq++, url: url.pathname + url.search, body: raw, status: null, stage: cellCtx.stage };
     c.tries.push(t);
     const planned = answerFor(c, call, n);
     if (planned && "fault" in planned) throw connectionFault(planned.fault);
@@ -415,7 +418,10 @@ Then("the cell asked again for checks until the cell API answered normally", fun
   const ask = firstAsk(c, "GET /checks");
   assert.ok(ask.length > 1, "the cell didn't ask again");
   assert.ok(ask.at(-1)!.at - ask[0].at >= 90_000, "the cell API answered normally before the outage was over");
-  assert.equal(tries(c, "GET /checks").length, ask.length, "the cell asked again after a normal answer");
+  // A later stage's own read of CI is a call of its own, not the ask again: since PBI 550 Green's gate reads CI on its
+  // commit when a Definition of Done line names a check, as this run's does, and open-pr reads it again on the PR's head.
+  const sameStage = tries(c, "GET /checks").filter((t) => t.stage === ask[0]!.stage);
+  assert.equal(sameStage.length, ask.length, "the cell asked again after a normal answer");
 });
 
 Then("the cell made the call {string} three times", function (call: string) {
