@@ -454,7 +454,10 @@ Given(/^a practice scenario "([^"]*)" tagged with no BFF item's tag (.*)$/, func
 });
 
 Given("a practice scenario {string} that does nothing but record the running processes when it begins", function (name: string) {
-  ctx(this).practices.push({ name, kind: "comes-next" });
+  const c = ctx(this);
+  assert.equal(c.practices.length, 1, `"${name}" must follow exactly one practice scenario, not ${c.practices.length}`);
+  assert.ok(c.practices.every((p) => p.name !== name), `a practice scenario is already named "${name}"`);
+  c.practices.push({ name, kind: "comes-next" });
 });
 
 When("{string} runs in a single cucumber worker and ends", innerRun, async function (name: string) {
@@ -523,6 +526,8 @@ const EACH = /^a BDD run of practice scenarios in (\d+) cucumber workers, none t
 Given(EACH, function (workers: string, waits: string | undefined) {
   const c = ctx(this);
   c.workers = Number(workers);
+  assert.ok(Number.isInteger(c.workers) && c.workers > 0, `"${workers}" isn't a worker count`);
+  assert.equal(c.practices.length, 0, "the BDD run already has practice scenarios");
   const count = waits ? c.workers : 4;
   for (let i = 1; i <= count; i++) c.practices.push({ name: `Practice ${i}`, kind: waits ? "waits" : "passes" });
 });
@@ -531,16 +536,24 @@ Given("every practice scenario passes", function () {
   assert.ok(ctx(this).practices.every((p) => p.kind === "passes"), "not every practice scenario passes");
 });
 
+/** Turns the run's first practice scenario, which until now passes, into `kind`. */
+function setFirstKind(world: object, kind: Kind): void {
+  const first = ctx(world).practices[0];
+  assert.ok(first, "the BDD run has no practice scenario to change");
+  assert.equal(first.kind, "passes", `the first practice scenario is already "${first.kind}", not one that passes`);
+  first.kind = kind;
+}
+
 Given("one practice scenario fails on its last step", function () {
-  ctx(this).practices[0].kind = "fails";
+  setFirstKind(this, "fails");
 });
 
 Given("one practice scenario's BFF keeps running when it is asked to stop", function () {
-  ctx(this).practices[0].kind = "stubborn";
+  setFirstKind(this, "stubborn");
 });
 
 Given("one practice scenario runs a step that times out", function () {
-  ctx(this).practices[0].kind = "hangs";
+  setFirstKind(this, "hangs");
 });
 
 /** Starts the practice scenarios as `node scripts/bdd.ts`, what `npm run bdd` runs, in the scenario's worker count. */
