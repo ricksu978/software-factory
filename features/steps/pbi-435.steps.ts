@@ -73,6 +73,8 @@ type Ctx = {
   ticks: Tick[];
   /** The item the second worker's scheduler is kept from claiming (PBI 581). */
   keepFrom?: string;
+  /** The scheduler tick, in ms on its clock, the second worker was started with (PBI 581). */
+  tickMs?: number;
 };
 
 export function ctx(world: object): Ctx {
@@ -181,7 +183,9 @@ async function startSecond(world: object, at: string): Promise<void> {
     if (c.failTicks) throw new Error("PBI 435: this scheduler tick fails, as the scenario set");
     return clock.now();
   };
-  w = await start396(world, { name: "second", clock, intervals: { tickMs: SECOND_TICK_MS }, deps: { now } });
+  const intervals = { tickMs: SECOND_TICK_MS };
+  c.tickMs = intervals.tickMs;
+  w = await start396(world, { name: "second", clock, intervals, deps: { now } });
   c.second = w;
   if (w.running) await until("the second worker says it is standing by", () => standingBy(w), 10_000);
 }

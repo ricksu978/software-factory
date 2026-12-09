@@ -23,8 +23,9 @@
 //
 // "CI's conditions": each run of bdd:repeat gets PBI435_LATE_NOTICE_S=1.2, so the first worker hears of its lost lock
 // 1.2 seconds late, as PBI 435's hook reads it, and BDD_WORKERS left empty, so the worker count is the default CI runs
-// with. PBI581_CI marks the runs, and in each one an After hook checks that the second worker ticked at most 1 second
-// apart on its clock, so the runs count only with the tick this item sets, not by a lucky pass on the old tick.
+// with. PBI581_CI marks the runs, and in each one an After hook checks the scheduler tick the second worker was actually
+// started with is at most 1 second, and that it ticked at most 1 second apart on its clock, so the runs count only with
+// the tick this item sets, not by a lucky pass on the old tick.
 //
 // The @ac-4 scenarios read PBI 435's Then's failure through PBI 376's "each run failed because" step. Under a fault, a
 // hook here says in each run what deadline that Then waited for and when it gave up, as PBI 376's does for PBI 157's.
@@ -34,7 +35,7 @@ import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { ctx as p376, sayDeadline } from "./pbi-376.steps.ts";
-import { ctx as p435, DEADLINE_S, launchedCheck, second, SECOND_TICK_MS, TOOK, type Tick } from "./pbi-435.steps.ts";
+import { ctx as p435, DEADLINE_S, launchedCheck, second, TOOK, type Tick } from "./pbi-435.steps.ts";
 import { moved } from "../support/worker-clocks.ts";
 import { claims } from "../../src/bdd/standby-ticks.ts";
 
@@ -112,7 +113,10 @@ AfterStep({ tags: "@pbi-435" }, function ({ pickleStep, result }) {
 // In CI's conditions, each run checks the second worker ticked at most 1 second apart on its clock.
 After({ tags: "@pbi-435" }, function () {
   if (!process.env[CI_ENV] || !p435(this).second) return;
-  assert.ok(SECOND_TICK_MS <= MAX_GAP_MS, `PBI581: in CI's conditions the second worker ticks ${SECOND_TICK_MS} ms apart, not at most ${MAX_GAP_MS}`);
+  // A passing run may record a single tick, at the moment of the takeover, so the gaps alone can't tell the tick apart:
+  // the tick the second worker was actually started with is checked too.
+  const tickMs = p435(this).tickMs;
+  assert.ok(tickMs !== undefined && tickMs <= MAX_GAP_MS, `PBI581: in CI's conditions the second worker was started with a scheduler tick of ${tickMs ?? "the default"} ms, not at most ${MAX_GAP_MS}`);
   const gaps = longGaps(this);
   assert.deepEqual(gaps, [], `PBI581: in CI's conditions the second worker went more than ${MAX_GAP_MS} ms without a tick: ${gaps.join("; ")}`);
 });
