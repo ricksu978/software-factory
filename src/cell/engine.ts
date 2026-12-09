@@ -64,6 +64,12 @@ export type CellContext = {
    */
   failedCiHeads?: CiFailure[];
   /**
+   * PBI 680: each Green gate run that passed in an earlier claim of this run, oldest first, as the run's attempts
+   * reported them with `gateRun`. A self-review claim that follows a hand-back finds where the full suite passed at the
+   * commit under review here. Absent or empty when no earlier claim's gate passed.
+   */
+  gateRuns?: GateRun[];
+  /**
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
@@ -816,6 +822,58 @@ export function gateNote(g: GateRun | null, tag: string): string {
 }
 
 /**
+ * Where the full suite passed at the commit under review, found by a self-review claim with no gate run of its own
+ * (PBI 680): Green's gate in an earlier claim of the run, or the CI check a Definition of Done `ci:` line names.
+ */
+export type SuitePassed = { gate: GateRun } | { check: { name: string; url: string }; line: number } | null;
+
+/**
+ * The self-reviewer's note on the full suite in a claim whose own Green gate didn't run (PBI 680), such as one that
+ * follows a hand-back. It names where the suite passed at `sha`, or, when it passed nowhere the factory knows of, says
+ * the Definition of Done check will run it. Either way it tells the reviewer to run no full suite.
+ */
+export function handBackNote(found: SuitePassed, sha: string, bddRun: string, tag: string): string {
+  const short = sha.slice(0, 7);
+  const where = found === null ? [
+    "The factory knows of no gate run or CI check where the full suite passed at the commit under review.",
+    "Don't run the full suite: the Definition of Done check will run it before the PR opens, and CI runs it again on the PR's head.",
+  ] : "gate" in found && found.gate.ci ? [
+    `The full suite passed in Green's gate on CI, in an earlier claim of this run: ${ciPassed(found.gate)}.`,
+    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
+  ] : "gate" in found ? [
+    `The full suite passed in Green's gate at ${short}, in an earlier claim of this run: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and \`${found.gate.commands[1]}\` and \`${found.gate.commands[2]}\` passed there too.`,
+    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
+  ] : [
+    `The full suite passed in the CI check "${found.check.name}" at ${short}, which Definition of Done line ${found.line} names: ${found.check.url}`,
+    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
+  ];
+  return [
+    "## The full suite",
+    ...where,
+    `To check a finding, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${bddRun} --tags "${tag} and @ac-1"\`.`,
+    "You may also run single test files to check a finding.",
+  ].join("\n\n");
+}
+
+/**
+ * Where the full suite passed at `head` for a claim with no gate run of its own (PBI 680): the last gate run an earlier
+ * claim reported passing at `head`, else the first `ci:` check of the Definition of Done that passed on `head`. A run or a
+ * check on any other commit stands in for nothing, and a check that failed, is pending or was cancelled neither.
+ */
+export function suitePassedAt(head: string, gateRuns: GateRun[], dod: Policy, checks: CiCheck[] | null): SuitePassed {
+  const gate = gateRuns.findLast((g) => g.sha === head);
+  if (gate) return { gate };
+  for (const c of checks ? dod.criteria.filter((x) => x.ci) : []) {
+    const v = ciVerdict(c, checks!);
+    if (v && typeof v === "object" && v.status === "passed") {
+      const check = checks!.find((x) => x.name === c.ci && x.conclusion === "success")!;
+      return { check: { name: check.name, url: check.url }, line: c.index };
+    }
+  }
+  return null;
+}
+
+/**
  * Checks the Definition of Done at `head` (Run contract 11): a line whose `ci:` check passed or failed on `head` takes
  * that check's verdict, each other `run:` line's command runs in the checkout, the rest go to `judge`, and the
  * verdicts are stored with the commit they checked (PBI 229). `ciChecks` reads the checks CI reported on a commit, or
@@ -1007,6 +1065,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 315: the CI failure this attempt found, on its failed report, so a later claim of the run knows the head
      *  failed even when this claim ends before Green starts. */
     ciFailure?: CiFailure;
+    /** PBI 680: Green's gate run that passed in this attempt, on its passed report, so a later claim of the run knows
+     *  where the full suite passed. */
+    gateRun?: GateRun;
     /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. PBI 550: a
      *  green attempt stopped on running CI hands them on too, so Green's budget holds across its claims. */
     retryCarry?: { tried: number; findings: string[] };
@@ -1108,6 +1169,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
+      ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
       ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
@@ -1807,6 +1869,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const passed = gateRun as GateRun | null;
       if (current && passed) {
         current.gate = gateLines(passed);
+        // PBI 680: the passed report carries it, so a later claim's self-review at this commit knows the suite passed here.
+        current.gateRun = passed;
         if (passed.ci) current.notes = [...(current.notes ?? []), `Green's gate ran in CI: ${ciPassed(passed)}.`];
       }
       const dod = dodFindings(await checkDod("green", attempt));
@@ -1848,9 +1912,25 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // reviewer's and the fix pass's next briefs.
     const undone: string[] = [];
     const undoneNote = () => undone.length ? `## Edits the factory undid\n\n${undone.map((u) => `- ${u}`).join("\n")}` : "";
+    // PBI 680: a claim whose own gate didn't run, such as one after a hand-back, finds where the suite passed at the
+    // commit under review once, as the stage starts, as the gate's note names Green's commit in every round.
+    let suiteNote = gateNote(gateRun, tag);
+    if (!suiteNote) {
+      const head = await git.head();
+      const gateRuns = ctx.gateRuns ?? [];
+      // CI is asked only when no earlier gate run stands in, and only about a check the Definition of Done names. A
+      // failed read leaves the note to say the Definition of Done check will run the suite.
+      const ask = !gateRuns.some((g) => g.sha === head) && policies.dod.criteria.some((x) => x.ci) && api.ciChecks;
+      const checks = ask ? await api.ciChecks!(head).catch((e: unknown) => {
+        if (e instanceof LeaseLost) throw e;
+        console.error("reading CI's checks for self-review's brief failed, so it names none:", e);
+        return null;
+      }) : null;
+      suiteNote = handBackNote(suitePassedAt(head, gateRuns, policies.dod, checks), head, config.bdd.run, tag);
+    }
     for (let round = 1; round <= rounds; round++) {
       reviewRounds++;
-      const r = await say("self-review", brief(await promptOf("self-review"), `The base is \`origin/${ctx.base}\`.`, gateNote(gateRun, tag), locked, pushed, rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
+      const r = await say("self-review", brief(await promptOf("self-review"), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, pushed, rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
       await api.policyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
