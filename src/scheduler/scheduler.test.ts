@@ -3,6 +3,8 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import type { CheckRun } from "../adapters/types.ts";
 import { runToken } from "../control/cell-api.ts";
+import { withTx } from "../store/db.ts";
+import { appendEvent } from "../store/events.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
@@ -76,6 +78,61 @@ describe("scheduler", dbTest, () => {
       assert.equal(started.length, 1);
     });
   }
+
+  // PBI 515: an item whose stage ended its claim while CI on its commit still ran.
+  const waitingOnCi = async (externalId: string, sha: string, since: Date, set = "backlog_rank = 1") => {
+    const id = await item(externalId, "Queued", set);
+    const runId = await openRun(id, `next_stage = 'open-pr', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'open-pr', 1, 'stopped')", [runId]);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: runId, itemId: id, kind: "transition", at: since,
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "open-pr", attempt: 1, sha, since: since.toISOString() } }));
+    return id;
+  };
+
+  test("an item whose CI still runs is passed over for the next in line, and claimed once CI finishes (PBI 515)", async () => {
+    const waiting = await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 5 * 60_000));
+    const behind = await item("2", "Queued", "backlog_rank = 2");
+    repoHost.checks.set(`${REPO}@c0ffee1`, "pending");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [behind]);
+    assert.equal((await state(waiting)).state, "Queued");
+    await db.pool.query("update item set state = 'Done' where id = $1", [behind]);
+    await run();
+    assert.equal(started.length, 1, "still running, so it is passed over again");
+    repoHost.checks.set(`${REPO}@c0ffee1`, "failure");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, waiting]);
+  });
+
+  test("an item whose CI failed while another check still runs is passed over until that check finishes (PBI 515)", async () => {
+    const waiting = await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 5 * 60_000));
+    repoHost.checks.set(`${REPO}@c0ffee1`, "failure");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }, { name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+    await run();
+    assert.equal(started.length, 0, "a failed check beside a running one is CI still running");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }, { name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
+
+  test("an item whose CI still runs 60 minutes after its stage began waiting is claimed, so its claim asks about it (PBI 515)", async () => {
+    const since = new Date(NOW.getTime() - 60 * 60_000 + 1);
+    const waiting = await waitingOnCi("1", "c0ffee1", since);
+    repoHost.checks.set(`${REPO}@c0ffee1`, "pending");
+    await run();
+    assert.equal(started.length, 0);
+    await run(new Date(since.getTime() + 60 * 60_000));
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
+
+  test("an item whose commit no check has reported on yet is held for 10 minutes, as the cell API reads it as pending (PBI 515)", async () => {
+    const since = new Date(NOW.getTime() - 60_000);
+    const waiting = await waitingOnCi("1", "c0ffee1", since);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), []);
+    await run(new Date(since.getTime() + 10 * 60_000));
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
 
   test("a cell gets exactly the six Run contract 5 variables, and the first claim pins the run", async () => {
     const id = await item("1", "Queued");

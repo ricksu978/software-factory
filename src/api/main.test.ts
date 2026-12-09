@@ -282,6 +282,18 @@ describe("the API", dbTest, () => {
     assert.equal((await db.pool.query("select 1 from override where kind = 'unlock_scenarios'")).rowCount, 0);
   });
 
+  test("an item override for an id that isn't a uuid answers 404, as an unknown item does (PBI 461)", async () => {
+    const post = (b: unknown) => as("otto", "/v1/overrides", { method: "POST", body: JSON.stringify(b) });
+    for (const id of ["-".repeat(36), "0123456789abcdef0123456789abcdef0123", "0123456789ab-cdef-0123-4567-89abcdef"]) {
+      const res = await post({ kind: "hold", itemId: id, reason: "r" });
+      assert.equal(res.status, 404, id);
+      assert.match((await res.json()).error, /no such item/);
+    }
+    assert.equal((await post({ kind: "hold", itemId: "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a", reason: "r" })).status, 404);
+    assert.equal((await post({ kind: "hold", itemId: "-".repeat(36), reason: " " })).status, 400, "a badly filled form is still refused as one");
+    assert.equal((await db.pool.query("select 1 from override where kind = 'hold'")).rowCount, 0);
+  });
+
   test("an item override refuses Start now on an InProgress item and moves a Queued one through the queue", async () => {
     const post = (b: unknown) => as("otto", "/v1/overrides", { method: "POST", body: JSON.stringify(b) });
     assert.equal((await post({ kind: "start_now", itemId, reason: "r" })).status, 409, "an InProgress item can't be started now");
@@ -332,7 +344,8 @@ describe("the API", dbTest, () => {
     const rewrite = "00000000-0000-4000-8000-0000000000aa";
     assert.equal((await post("vera", { rewrite })).status, 403);
     assert.equal((await post("otto", { rewrite })).status, 403);
-    assert.equal((await post("olga", { rewrite: "nope" })).status, 400);
+    assert.equal((await post("olga", {})).status, 400);
+    assert.equal((await post("olga", { rewrite: "nope" })).status, 404);
     assert.equal((await post("olga", { rewrite })).status, 503, "this API was started with no board to edit");
   });
 
@@ -360,6 +373,7 @@ describe("the API", dbTest, () => {
       const shown = await (await app.request(`/v1/items/${itemId}`, { headers: { authorization: "Bearer olga" } })).json() as { rewrite: { canAccept: boolean } };
       assert.equal(shown.rewrite.canAccept, true, "the owner may accept where the API can edit the board");
       assert.equal((await post("00000000-0000-4000-8000-0000000000aa")).status, 404);
+      assert.equal((await post("-".repeat(36))).status, 404, "a rewrite id that isn't a uuid is answered as an unknown one (PBI 461)");
       const r = await post(proposal);
       assert.equal(r.status, 200, await r.clone().text());
       assert.deepEqual(await r.json(), { outcome: "accepted" });

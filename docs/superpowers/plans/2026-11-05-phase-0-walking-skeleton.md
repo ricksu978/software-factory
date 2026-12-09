@@ -521,6 +521,55 @@ A task that touches one of them follows this section and does not restate it.
    from `GET /internal/cells/:runId/pending-checks?sha=<sha>`.
    Pending CI isn't failed CI,
    so a timeout never goes back to green or counts against a retry (PBI 234).
+   Since PBI 515 the first read of CI on a commit open-pr,
+   pr-review or address pushed doesn't wait while it answers `pending`.
+   The stage ends its claim,
+   reporting its attempt `stopped` with `ciPending: { sha, since }`,
+   the commit and when the stage began waiting on it.
+   The next claim's `GET /context` hands it back as `ciWait: { stageId, sha, since }`,
+   and the stage goes on from that read without its agent running again:
+   open-pr opens no PR,
+   pr-review reads CI on the addresser's fix before the PR reviewer runs,
+   and address posts no reply,
+   since the claim that pushed posted them before it ended.
+   CI on the waited commit is read first,
+   so a failure there goes back to green as it would have in the claim that pushed it.
+   A pass holds for that commit alone:
+   when the claim's base merge moved the head on from it,
+   the stage pushes the merged head,
+   as every other claim's stage pushes it,
+   and reads CI on that head,
+   so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
+   CI still running on the merged head ends this claim too,
+   with `ciPending` naming that commit.
+   Open-pr's `ciPending` also carries `pr: { summary, tier, reasons, selfReviewRounds, scenarios }`,
+   what the claim that opened the PR wrote its body from,
+   `scenarios` holding each scenario's name, its red result or null, and its green result.
+   The claim that hands the PR over writes the body again from it,
+   with the PR review's rounds and the DoD sha it checked,
+   and records that tier on `pr_opened` without classifying the change again.
+   Address's `ciPending` also names `fixed: { threadId: commentCount }`,
+   each thread its addresser marked fixed and the thread's comment count then,
+   and the next claim resolves those once CI passes,
+   leaving open one with more comments than that.
+   The 60 minutes count from `since`,
+   so CI still pending then is `blocked` as above.
+   The control plane takes a `since` later than its own clock as its own clock,
+   since a cell is untrusted and its clock may be skewed,
+   and a wait that began in the future would hold the item past the 60 minutes and never ask the pending-CI question.
+   `/checks` answers `failure` as soon as one check fails while others still run,
+   and the re-run waits for every check to finish before it re-runs the failed ones.
+   So when that first read answers `failure`,
+   the engine reads the commit's checks with `ciChecks`,
+   and a check still `pending` there counts as CI still running:
+   the stage ends its claim with `ciPending` as above,
+   re-running nothing,
+   and once 60 minutes have passed since `since` it's `blocked` with the pending-CI question.
+   This holds only where the cell can re-run checks,
+   and not on a commit whose failed checks it has already re-run.
+   A re-run's CI is still waited on inside the claim.
+   `CellDeps.holdClaimOnPendingCi` keeps the wait inside the claim, for PBI 234's scenarios,
+   and no cell sets it.
    `cancelled` neither failed nor passed (PBI 423).
    On it the engine reads the run's branch on origin with `git.branchHead`,
    an `ls-remote` that fetches nothing.
@@ -831,7 +880,7 @@ A task that touches one of them follows this section and does not restate it.
       `loadPolicy` rejects it in any other file with `PolicyError`.
       The cell runs `dod.md` commands at the end of green,
       in the checkout,
-      as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, ...proxy }`,
+      as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, BDD_WORKERS, ...proxy }`,
       where `proxy` is the four proxy variables and `NO_PROXY` in both cases when the cell has them (Run contract 5),
       in a process group of its own,
       stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399),
@@ -840,6 +889,11 @@ A task that touches one of them follows this section and does not restate it.
       so `startTestDb` can start a server in the command (PBI 22,
       Global Constraints).
       It is passed only when the image sets it.
+      `BDD_WORKERS` is passed only when the image sets it, too,
+      so the gates' `npm run bdd` runs in the cell's 2 workers (PBI 559).
+      `cell/Dockerfile` sets it to 2,
+      so a full `npm run bdd` fits under the cell's 6 GiB memory cap (PBI 519):
+      #548 measured a 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed.
       Without the proxy variables a command that needs the network,
       such as `npm ci`,
       fails locally.
@@ -1344,7 +1398,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   the report Task 10 reads.
   PBI 390 runs it through `scripts/bdd.ts` (`src/bdd/run.ts`),
   which starts cucumber-js with `--parallel` and the count `BDD_WORKERS` sets,
-  4 when it's unset,
+  4 when it's unset
+  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 6 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
@@ -1929,7 +1984,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -1973,6 +2028,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["NeedsInput", "timed_out", "Abandoned"], ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
+  ["InProgress", "ci_pending", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -4796,6 +4852,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since each waits on CI that runs against the red `main`.
     Its stopped report ends the claim,
     the lease_expired recording `reason: "main_red"`,
+    unless the report carries `ciPending`, which ends it through `ci_pending` instead (PBI 515),
     and the next claim resumes that stage from the work-in-progress commit, its brief saying so.
     Pr-review runs while the run is still at open-pr or address,
     so when a stopped pr-review attempt is the run's last one, the base merge aside,
@@ -4981,6 +5038,41 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     with `run.next_stage` where it was.
     `GET /context` offers no `resume` for such an attempt,
     so the next claim starts the stage afresh from the branch's newest commit.
+    A `stopped` report with `ciPending: { sha, since }` comes from a stage that pushed `sha` and found CI on it still running (PBI 515).
+    It ends the claim as `supersededBy` does,
+    through `ci_pending`,
+    whose payload names the stage,
+    the attempt,
+    the commit and `since`,
+    and sets `run.next_stage` to the stage,
+    pr-review included.
+    `GET /context` offers no `resume` for such an attempt either,
+    but `ciWait: { stageId, sha, since }`,
+    with address's `fixed` too when its report named one,
+    and open-pr's `pr` when its report carried one.
+    `ciPendingOf` takes a `since` later than the control plane's `now` as `now`,
+    so a cell with a skewed clock can't hold the item past the 60 minutes,
+    and keeps an earlier `since` as given,
+    since a wait carried over from an earlier claim began before this attempt.
+    It keeps at most 100 `fixed` threads,
+    and cuts `pr`'s summary to 60,000 characters,
+    its reasons to 20 and its scenarios to 500,
+    each string to 500 characters.
+    The ci_pending record comes before the wrap-up of a restart being prepared,
+    a drain or a red `main`,
+    which would otherwise end the claim through `lease_expired`,
+    so the next claim finds no wait and runs the open-pr agent or the PR addresser again on a commit already pushed.
+    So a `stopped` report with `ciPending` ends the claim through `ci_pending` under any of those too,
+    unless a stop-run override is on the item.
+    The scheduler's claim skips a Queued item whose last transition is `ci_pending`,
+    while 60 minutes haven't passed since `since` and `checksOnSha` on that commit answers `pending`,
+    or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
+    as `GET checks` reads no checks yet as pending that long.
+    It skips one whose `checksOnSha` answers `failure` too,
+    when `ciChecksOnSha` on the commit still has a check `pending`,
+    since the item's claim would count that as CI still running.
+    and Floor's "Production Line" reads such an item as "Waiting on CI".
+    A host that can't answer doesn't hold the item back.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
     so it sends this instead before it exits (PBI 140).
@@ -5415,6 +5507,42 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       the egress variables below,
       no bare `-e CLAUDE_CODE_OAUTH_TOKEN`,
       and no argv word containing the owner's token or any other control plane secret.
+    - **Caps (PBI 519).**
+      Each cell starts with `--label factory.cell=1`,
+      `--cpus 2` (PBI 548),
+      `--memory 6g`,
+      `--memory-swap 6g` and `--pids-limit 4096`,
+      from `CELL_CAPS` in `src/scheduler/launcher.ts`,
+      the same for a fresh cell and a resumed one.
+      6 GiB is 2 GiB over a cell's memory in Azure: at Red and Green the stage's agent and the test runs it starts sit beside the gate's suite, and 4 GiB OOM-killed #614's Red three times,
+      and with swap equal to it a cell can't swap past its memory cap.
+      2 CPUs is a cell's CPUs in Azure,
+      so one cell's suite can't take the Docker VM's CPUs from the cells beside it.
+      A Docker that refuses a limit fails the start with its reason,
+      and the launcher never retries without the limit.
+      A full `npm run bdd` fits under it in 2 BDD workers,
+      which `cell/Dockerfile` sets with `ENV BDD_WORKERS=2`
+      and `commandEnv` passes to the `dod.md` commands
+      (#548 measured a 2,607 MiB peak at 2 workers; 4 workers were OOM-killed).
+      The kernel stops a cell at its memory cap,
+      and no other container.
+      Its item's claim ends when its lease runs out,
+      as any lost cell's does.
+      `cellCapWatch` in `src/worker/cell-caps.ts` takes events about the cells,
+      finds each cell's item by its run's execution name,
+      and logs a line naming the item and the cap it hit:
+      `oom` for the memory cap,
+      and `pids-max` for the process cap.
+      Exits, `docker stop` and the kill switch log nothing,
+      even with exit code 137.
+      `dockerCellEvents` is its real source.
+      It reads `docker events` filtered to the cell label and `oom`,
+      and every 5 seconds compares each labelled cell's process count from `docker stats` with its `PidsLimit`.
+      It reports `pids-max` once when a cell reaches its cap,
+      and again only after the count has dropped below it.
+      Docker has no event for a refused fork.
+      The worker's jobs run the watch while it holds the worker lock,
+      through `WorkerDeps.cellEvents`.
     - **Egress.**
       The owner chose this on 2026-11-06,
       because bubblewrap can't start in a local cell (Task 2 Step 8).
@@ -5708,7 +5836,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since `stageAfter` leaves the pointer at `address`,
     or Queued or InProgress with `next_stage` at `green`,
     `self-review` or `open-pr` and an `address` attempt in its `stage_run`s,
-    passed or failed (PBI 494).
+    passed or failed (PBI 494),
+    or with `next_stage = 'pr-review'` and such an attempt,
+    the pr-review after address whose claim ended while CI on the addresser's fix ran (PBI 515).
     That's the green,
     self-review or open-pr that address runs again after a CI failure on its commit sends the run back to Green,
     whether the claim is still running them or ended at a boundary after one passed.
@@ -7005,6 +7135,12 @@ from spec §6 rows 1 to 7:
   answering 403 when it's forbidden and 409 when it's ignored.
   `POST /v1/overrides` is for operators and `POST /v1/users` for owners,
   who name a user by an http or https issuer and a subject.
+  Every route that names an item,
+  in its path or as an override's `itemId`,
+  answers an id that isn't a uuid with 404 "no such item",
+  as it answers an unknown item,
+  before it sends any query (PBI 461).
+  An override with a kind that doesn't fit its scope or no reason is still 400 first.
   An override may be a factory WIP pin,
   kind `wip` with the limit as its value,
   which clears the pin before it.

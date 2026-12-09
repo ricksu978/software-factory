@@ -12,6 +12,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { claimNext, expireLeases, mainIsRed, overrideItem, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { waitingOnCi } from "../store/ci-wait.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
@@ -727,17 +728,26 @@ async function startNext(d: TickDeps, result: TickResult) {
   // the waiting-count brake, and no other item is claimed. Once the bug item is running, nothing is claimable, so it's
   // claimed once. A break whose bug item isn't filed yet claims nothing. The slot over the limit is the bug item's alone:
   // its cell counts as running, so once main passes, items are claimed only under the limit again.
+  // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other.
   if (await mainIsRed(d.pool)) {
-    while (await startOne(d, { bugOnly: true }, result));
+    const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+    while (await startOne(d, { bugOnly: true, skip }, result));
     return;
   }
   const resumeOnly = counts.waiting >= policy.review_capacity;
-  for (let free = policy.current_wip - counts.running; free > 0; free--) {
-    if (!(await startOne(d, { resumeOnly }, result))) return;
+  let free = policy.current_wip - counts.running;
+  if (free <= 0) return;
+  // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
+  // finishes or the 60-minute cap is up, and the next item in line is claimed in its place. Read once per tick.
+  const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+  for (; free > 0; free--) {
+    if (!(await startOne(d, { resumeOnly, skip }, result))) return;
   }
 }
 
-type ClaimOpts = { resumeOnly?: boolean; bugOnly?: boolean };
+/** The waiting-count brake, main-red bug-only claims (PBI 562), and the items passed over while CI on their stage's
+ * commit still runs (PBI 515). */
+type ClaimOpts = { resumeOnly?: boolean; bugOnly?: boolean; skip: Set<string> };
 
 /** Claims and starts one cell. False when nothing more should start this tick. */
 async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<boolean> {

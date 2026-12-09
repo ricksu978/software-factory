@@ -23,6 +23,7 @@ import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
 import { LeaseLost, type CellApi, type CheckAnswer, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
+import type { CarriedPr } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import type { Git } from "./git.ts";
@@ -62,6 +63,14 @@ export type CellContext = {
    * or pr-review on the failure they found. Absent or empty when no earlier claim saw CI fail.
    */
   failedCiHeads?: CiFailure[];
+  /**
+   * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
+   * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
+   * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
+   * this claim to resolve once CI passes on the fix (PBI 258). `pr` is what the claim that opened the PR wrote its body
+   * from, so this claim writes the body again and hands the PR over with the tier the body shows, without classifying.
+   */
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -109,6 +118,12 @@ export type CellDeps = {
   sleep?: (ms: number) => Promise<void>;
   /** PBI 399: runs each command the cell runs, within its time limit. Tests pass one on a fake clock. Defaults to `sh`. */
   shell?: Shell;
+  /**
+   * PBI 515: a stage that pushed a commit and finds CI on it still running ends its claim, so the WIP slot goes to the
+   * next item. With this set, the cell waits on that CI inside its claim instead, under the 60-minute cap, as it did
+   * before PBI 515. The factory's cells never set it. PBI 234's scenarios, which tell the cap within one claim, do.
+   */
+  holdClaimOnPendingCi?: boolean;
 };
 
 /** What a command the cell ran ended with. `stopped` is true when the cell stopped it at its time limit (PBI 399). */
@@ -203,13 +218,29 @@ class Superseded extends Error {
 }
 
 /**
+ * PBI 515: CI on the commit a stage pushed is still running. The cell ends its claim rather than wait in it, so its
+ * WIP slot goes to the next item. The attempt ends stopped, charging nothing, and the item goes back to Queued at the
+ * same stage. The scheduler passes it over while that CI runs, and its next claim goes on from this CI read.
+ */
+class CiRunning extends Error {
+  readonly sha: string;
+  readonly since: Date;
+  constructor(sha: string, since: Date) {
+    super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or asks about it 60 minutes after the stage began waiting on ${sha}.`);
+    this.sha = sha;
+    this.since = since;
+  }
+}
+
+/**
  * What a `run:` line, a bdd command or a repo command sees: PATH, HOME, CI, FACTORY_PG_BIN when the image sets it, so
- * `startTestDb` can start its own server (PBI 22), and the proxy variables, and none of the cell's tokens (Run contract
- * 11). It isn't a sandbox. The command runs as the cell's own user, as the agent does.
+ * `startTestDb` can start its own server (PBI 22), BDD_WORKERS when the image sets it, so the gates' `npm run bdd` runs in
+ * the cell's worker count and fits under the cell's memory cap (PBI 519, PBI 559), and the proxy variables, and none of
+ * the cell's tokens (Run contract 11). It isn't a sandbox. The command runs as the cell's own user, as the agent does.
  */
 export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = { CI: "true" };
-  for (const k of ["PATH", "HOME", "FACTORY_PG_BIN", ...PROXY_VARS]) if (env[k] !== undefined) out[k] = env[k]!;
+  for (const k of ["PATH", "HOME", "FACTORY_PG_BIN", "BDD_WORKERS", ...PROXY_VARS]) if (env[k] !== undefined) out[k] = env[k]!;
   return out;
 }
 
@@ -954,7 +985,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     retryCarry?: { tried: number; findings: string[] };
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
+    /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
+    ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
   } | null = null;
+  // PBI 515: the threads address's addresser marked fixed, with each one's comment count then, when its claim ends
+  // while CI on the fix still runs. The stopped report hands them to the next claim, which resolves them once CI passes.
+  let pendingFixed: Record<string, number> | null = null;
   let dodVerdicts = ctx.dodVerdicts;
   // The last Green gate run that passed in this claim (PBI 389). A later claim has none, so its checks run as before.
   let gateRun: GateRun | null = null;
@@ -1043,6 +1079,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "failed" && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
+      ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       // The SDK reports Unix seconds, and the cell API reads an ISO time.
       ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) });
     if (status !== "stopped") await uploads();
@@ -1328,8 +1365,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 423: a cancelled answer neither failed nor passed. When the branch on origin has moved on from `sha`, a later
   // push cancelled the run, and the wait ends with Superseded. Otherwise, as when a person cancelled the run, it's waited
   // past as pending, under the same cap, for a re-run or a push.
-  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>): Promise<CheckAnswer> => {
-    const began = d.now().getTime();
+  // PBI 515: `first` is the first wait on a commit a stage pushed. Its `since` is when the stage began waiting on the
+  // commit, in this claim or an earlier one, and the cap counts from then. With `endClaim`, CI still running there ends
+  // the claim with CiRunning instead of waiting, until the cap is up. Its `running`, when given, says a failure CI
+  // answered is still running: `/checks` answers failure as soon as one check fails while others run on, and that
+  // counts as CI still running, so it ends the claim too, under the cap from `since`.
+  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean> }): Promise<CheckAnswer> => {
+    const began = (first?.since ?? d.now()).getTime();
     for (;;) {
       const s = await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
@@ -1345,13 +1387,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (!state.open) throw new ClosedUnmerged(`PR #${n} for \`${ctx.branch}\` was closed without a merge while the factory waited for CI on ${sha}, so the stage stops here.`);
         throw e;
       });
+      let running = s.status === "pending";
       if (s.status === "cancelled") {
         const now = await git.branchHead({ signal: fence.signal });
         if (now && now !== sha) throw new Superseded(sha, now);
-      } else if (s.status !== "pending" && !(stale && await stale())) return s;
+      } else if (!running) {
+        running = s.status === "failure" && !!first?.running && await first.running();
+        if (!running && !(stale && await stale())) return s;
+      }
       const waited = d.now().getTime() - began;
       const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited);
       if (question) throw new Blocked(question);
+      if (first?.endClaim && running) throw new CiRunning(sha, new Date(began));
       await sleep(CHECKS_POLL_MS);
       if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
     }
@@ -1378,14 +1425,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 233: before a red CI is charged, its failed checks are re-run once, and CI is read again. A pass on the re-run
   // counts as green. Either way the stage's message says what was re-run and how it ended. A commit's checks are re-run
   // once at most, and only the ones that failed.
-  const readCi = async (sha: string): Promise<CheckAnswer> => {
+  // PBI 515: CI still running on the head ends the claim (CiRunning), unless `holdClaimOnPendingCi` is set. `since` is
+  // when the stage began waiting on it, which an earlier claim's ciWait names. A re-run's CI is waited on in the claim.
+  const readCi = async (sha: string, since?: string): Promise<CheckAnswer> => {
     if (failedHeads.has(sha)) throw new Blocked(askAboutCi());
-    let ci = await waitForChecks(sha);
+    // A failure while other checks still run is CI still running, as the re-run waits for every check to finish first.
+    const running = api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha)
+      ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
+    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim: !d.holdClaimOnPendingCi, running });
     if (ci.status === "failure") ci = await rerunOnce(sha, ci);
     if (ci.status === "failure") failedLogs.set(sha, ci.failedChecks);
     return ci;
   };
   const rerunShas = new Set<string>();
+  const stillRunning = (checks: CiCheck[] | null) => !!checks && checks.some((c) => c.conclusion === "pending");
   // A re-run check shows its re-run once it reads at a new URL, or has finished again after its old run finished.
   const rerunShown = (old: CiCheck, now: CiCheck) =>
     (!!old.url && now.url !== old.url) ||
@@ -1405,7 +1458,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // `/checks` answers failure as soon as one check fails, while others may still run. GitHub won't re-run a job
     // until its workflow run has finished, and a check that fails later must be re-run too, so the failed set is read
     // only once no check on the commit is still pending, under the same cap.
-    const stillRunning = (checks: CiCheck[] | null) => !!checks && checks.some((c) => c.conclusion === "pending");
     let before = await orNull(api.ciChecks(sha));
     if (stillRunning(before)) {
       ci = await waitForChecks(sha, async () => stillRunning(before = await orNull(api.ciChecks!(sha))));
@@ -1740,11 +1792,55 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // The PR open-pr opened, with what its body was written from, so the PR review can write the body again with its
   // rounds and move the item to InReview.
-  let opened: { number: number; url: string; summary: string; risk: { tier: Tier; reasons: string[] } } | null = null;
+  // A PR an earlier claim opened, taken up again after CI on its head finished (PBI 515), gets the summary, tier, self-
+  // review rounds and scenario results that claim carried on its wait, so its body is written as that claim would
+  // have. Without them it has no summary in this cell, and its tier is read again only when it's handed to people.
+  let opened: { number: number; url: string; summary: string | null; risk: { tier: Tier; reasons: string[] } | null } | null = null;
+  const riskOf = async (pr: NonNullable<typeof opened>) => (pr.risk ??= await shadowTier());
+  const prOf = (n: number): NonNullable<typeof opened> => {
+    const c = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait.pr : undefined;
+    if (c) {
+      reviewRounds = c.selfReviewRounds;
+      for (const [name, red, green] of c.scenarios) {
+        greenResults.set(name, green);
+        if (red !== null) redResults.set(name, red);
+      }
+    }
+    return { number: n, url: `https://github.com/${ctx.repo}/pull/${n}`, summary: c?.summary ?? null, risk: c ? { tier: c.tier, reasons: c.reasons } : null };
+  };
+  // What the PR's body was written from, for the wait a claim ends on, so the next claim can write it again (PBI 515).
+  const carriedPr = (): CarriedPr | undefined => opened?.summary != null && opened.risk
+    ? { summary: opened.summary, tier: opened.risk.tier, reasons: opened.risk.reasons, selfReviewRounds: reviewRounds,
+        scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]) }
+    : undefined;
+
+  // PBI 515: the wait an earlier claim ended on, while CI on the commit its stage pushed was still running. The stage it
+  // names takes it once, and goes on from that CI read without its agent running again.
+  let ciWait = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait : null;
+  const takeWait = (stageId: StageId) => {
+    const w = ciWait?.stageId === stageId ? ciWait : null;
+    if (w) ciWait = null;
+    return w;
+  };
+  // The CI read a stage that took up a wait goes on from. CI on the waited commit is read first, so a failure there
+  // goes back to Green as it would have in the claim that pushed it. A pass holds for that commit alone: when this
+  // claim's base merge moved the head on from it, the merged head is pushed, as every other claim's stage pushes it,
+  // and CI is read on it. So the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
+  // CI still running on the merged head ends this claim too, and the next one waits on that commit.
+  const ciAfterWait = async (w: { sha: string; since: string }): Promise<{ sha: string; ci: CheckAnswer }> => {
+    const ci = await readCi(w.sha, w.since);
+    const head = await git.head();
+    if (ci.status !== "success" || head === w.sha) return { sha: w.sha, ci };
+    await push();
+    return { sha: head, ci: await readCi(head) };
+  };
 
   // Returns findings that send the item back to green, or null once the PR is open and CI passed. The item stays
   // InProgress: the PR review moves it to InReview once it passes (PBI 128), or open-pr does when there's no review.
   const openPr = async (): Promise<string[] | null> => {
+    // PBI 515: open-pr pushed and opened the PR in an earlier claim, which ended while CI on its head still ran.
+    const waited = takeWait("open-pr");
+    if (waited && ctx.prNumber !== null) return openPrAfterCi(ctx.prNumber, waited);
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
     const known = failedHeads.get(await git.head());
@@ -1800,17 +1896,38 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const pr = await d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(text, risk) });
     await api.pr({ prNumber: pr.number, prUrl: pr.url });
     opened = { number: pr.number, url: pr.url, summary: text, risk };
-    const ci = await readCi(head);
+    return afterOpenPrCi(head, await readCi(head));
+  };
+
+  // What open-pr does with CI on the head it pushed: a failure goes back to Green, and a pass hands the PR on.
+  const afterOpenPrCi = async (head: string, ci: CheckAnswer): Promise<string[] | null> => {
     if (ci.status === "none") throw new Blocked("no CI ran on the PR");
     if (ci.status === "failure") {
       const findings = backToGreen(await ciFailed(head));
       await end("failed");
       return findings;
     }
-    if (!reviews) await askReviewers();
+    if (!reviews) {
+      await riskOf(opened!);
+      await askReviewers();
+    }
     await end("passed");
     if (!reviews) await handOver();
     return null;
+  };
+
+  // PBI 515: open-pr's claim after the one that pushed its head and opened the PR, then ended while CI on that head
+  // still ran. Its agent doesn't run again, and no PR is opened: the attempt reads CI on that head, from when the stage
+  // began waiting on it, and on the merged head too when this claim's base merge moved it, and acts on it as open-pr does.
+  const openPrAfterCi = async (prNumber: number, w: { sha: string; since: string }): Promise<string[] | null> => {
+    await begin("open-pr");
+    const state = await d.repoHost.prState(ctx.repo, prNumber, []);
+    if (state.merged) {
+      throw new AlreadyMerged(`PR #${prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory opens no new PR for it.`);
+    }
+    opened = prOf(prNumber);
+    const { sha, ci } = await ciAfterWait(w);
+    return afterOpenPrCi(sha, ci);
   };
 
   // People are asked to look only once the factory's own review is done (spec §6 row 8), so this runs at the end of
@@ -1821,7 +1938,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // The PR goes to people: the item moves to InReview with the shadow tier open-pr recorded.
   const handOver = async () => {
     const pr = opened!;
-    await transition({ event: "pr_opened", prNumber: pr.number, prUrl: pr.url, tier: pr.risk.tier, tierReasons: pr.risk.reasons });
+    const risk = await riskOf(pr);
+    await transition({ event: "pr_opened", prNumber: pr.number, prUrl: pr.url, tier: risk.tier, tierReasons: risk.reasons });
   };
 
   // ---- the PR review (spec §6 row 8, PBI 128) ----
@@ -1864,9 +1982,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     `${findingLine(t)}${t.reason ? `\n  The PR reviewer still holds it: ${t.reason}` : ""}`).join("\n");
 
   // After open-pr, a clean review writes the PR body again, asks people to look and hands the PR over with its tier.
+  // A PR an earlier claim opened (PBI 515) is written from what that claim carried, or keeps its body when it carried none.
   const handOverOpened = async () => {
     const pr = opened!;
-    await d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(pr.summary, pr.risk) });
+    const risk = await riskOf(pr);
+    if (pr.summary !== null) await d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(pr.summary, risk) });
     await askReviewers();
     await end("passed");
     await handOver();
@@ -1885,6 +2005,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
     const carriedNote = retryNote(carriedOver("pr-review").findings);
     const tookUp = await takeUpEarlierClaims(pr.number);
+    // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
+    // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
+    const waited = takeWait("pr-review");
+    if (waited) {
+      const { sha, ci } = await ciAfterWait(waited);
+      const back = await afterFixCi(sha, ci, attempt);
+      if (back) return back;
+    }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
     const answer = async (t: ReviewThread, body: string) => {
@@ -1989,20 +2117,26 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         t.replies++;
         t.conversation.push({ from: "author", body: x.body });
       }
-      // A fix the PR's CI fails on goes back to green, counted against green's retries, and is never reviewed.
       if (fixed !== head) {
-        const ci = await readCi(fixed);
-        if (ci.status === "none") throw new Blocked("no CI ran on the PR");
-        if (ci.status === "failure") {
-          const findings = backToGreen(await ciFailed(fixed), "the PR addresser's fix for the PR review's findings");
-          await end("failed");
-          return findings;
-        }
-        const stale = await freshDod("pr-review", attempt);
-        const moved = stale.length ? stale : await dodHeadHeld();
-        if (moved.length) { await end("failed"); return moved; }
+        const back = await afterFixCi(fixed, await readCi(fixed), attempt);
+        if (back) return back;
       }
     }
+  };
+
+  // A fix the PR's CI fails on goes back to green, counted against green's retries, and is never reviewed. One it
+  // passes on goes on to the next round once the Definition of Done holds at it. Returns the findings that go back.
+  const afterFixCi = async (fixed: string, ci: CheckAnswer, attempt: number): Promise<string[] | null> => {
+    if (ci.status === "none") throw new Blocked("no CI ran on the PR");
+    if (ci.status === "failure") {
+      const findings = backToGreen(await ciFailed(fixed), "the PR addresser's fix for the PR review's findings");
+      await end("failed");
+      return findings;
+    }
+    const stale = await freshDod("pr-review", attempt);
+    const moved = stale.length ? stale : await dodHeadHeld();
+    if (moved.length) { await end("failed"); return moved; }
+    return null;
   };
 
   const address = async () => {
@@ -2019,7 +2153,33 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let ciBack: string[] | null = null;
     // The head address started from, so a thread is only taken as fixed when some attempt's agent committed a change.
     const start = await git.head();
+    // PBI 515: an earlier claim's address pushed a commit and ended while CI on it still ran. This claim's first attempt
+    // reads CI on that commit, from when address began waiting on it, without the addresser running again. That claim
+    // posted the addresser's replies. A failure goes back to Green, as one on a commit the agent didn't change does,
+    // since this cell can't tell whether that claim's agent changed it. A pass resolves the threads that claim's
+    // addresser marked fixed, as it would have had CI passed within it, each against its comment count then, so one a
+    // reviewer replied in since stays open.
+    let waited = takeWait("address");
+    let fixedCounts: Record<string, number> | undefined;
     const findings = await attempts("address", retriesOf("address") + 1, async (attempt, last) => {
+      const w = waited;
+      waited = null;
+      if (w) {
+        // CI still running ends this claim too, and the next one resolves the same threads.
+        pendingFixed = w.fixed ?? null;
+        const { sha, ci } = await ciAfterWait(w);
+        pendingFixed = null;
+        if (ci.status === "none") throw new Blocked("no CI ran on the PR");
+        if (ci.status === "failure") {
+          ciBack = backToGreen(await ciFailed(sha));
+          return [];
+        }
+        // A thread a person resolved since is gone from this claim's comments, and needs nothing.
+        fixed = new Set(Object.keys(w.fixed ?? {}).filter((id) => byThread.has(id)));
+        fixedCounts = w.fixed;
+        return freshDod("address", attempt);
+      }
+      fixedCounts = undefined;
       // Each attempt gets its own reply directory, as pr-review's does, so a line an earlier run left can't resolve
       // this run's thread, and the empty-address path, where no agent runs, reads nothing (PBI 258).
       const replyDir = await mkdtemp(join(tmpdir(), "factory-replies-"));
@@ -2056,7 +2216,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           ciBack = backToGreen(failedBefore);
           return [];
         }
-        const ci = await readCi(head);
+        // PBI 515: a claim that ends while CI on the commit still runs posts the replies first: the next claim's
+        // address doesn't run the addresser again, so it has none to post. No thread is resolved as fixed, since CI
+        // hasn't passed on the fix: the stopped report hands the fixed threads to the next claim, each with its comment
+        // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
+        const ci = await readCi(head).catch(async (e: unknown) => {
+          if (e instanceof CiRunning) {
+            await answerThreads(replies, new Set());
+            const replied = new Set(replies.map((r) => r.threadId));
+            const count = (id: string) => ctx.threadCommentCounts?.[id] ?? comments.filter((c) => c.threadId === id).length;
+            pendingFixed = Object.fromEntries([...fixed].filter((id) => byThread.get(id)!.path !== null)
+              .map((id) => [id, count(id) + (replied.has(id) ? 1 : 0)]));
+          }
+          throw e;
+        });
         if (ci.status === "none") throw new Blocked("no CI ran on the PR");
         if (ci.status === "failure") {
           const f = await ciFailed(head);
@@ -2072,6 +2245,25 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
     });
     if (findings.length) throw new Blocked(`Address failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
+    await answerThreads(replies, ciBack ? new Set() : fixed, fixedCounts);
+    // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
+    if (ciBack) { await end("failed"); return ciBack; }
+    await end("passed");
+    // PBI 130: the factory's own PR review looks at what address pushed, once CI passed on it, before people do again.
+    // The PR already holds its body and its reviewers, so a clean review only hands it back to them.
+    const back = () => transition({ event: "pr_opened", prNumber: ctx.prNumber! });
+    if (!reviews) { await back(); return null; }
+    // PBI 301: pr-review is a further stage. The run stays at address, so a restarted cell runs address again.
+    await atBoundary();
+    return prReview({ number: ctx.prNumber!, url: `https://github.com/${ctx.repo}/pull/${ctx.prNumber}` }, async () => { await end("passed"); await back(); });
+  };
+
+  // Posts address's replies and resolves each person's thread it answered, by a reply or by a fix in `fixed`.
+  // `counts` are the threads' comment counts an earlier claim's address saw them at, when this claim resolves the
+  // threads that claim fixed (PBI 515). They stand in for this claim's counts, plus any reply, for those threads.
+  const answerThreads = async (replies: { threadId: string; body: string }[], fixed: Set<string>, counts?: Record<string, number>) => {
+    const comments = ctx.trustedComments;
+    const byThread = new Map(comments.map((c) => [c.threadId, c]));
     // A reply is a comment, so the generation is checked first. A summary has no thread, so it gets one PR comment
     // that quotes it, and is never replied to by its threadId, which is a review's id.
     await guard();
@@ -2089,7 +2281,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // The threads are read again first, and one with more comments than it had at the claim, plus the reply posted
     // above, stays open: address never read that comment, and the poller sends the item back for it. With no fresh
     // read, nothing is resolved, since a thread left open is only asked about again (PBI 258).
-    const answered = new Set([...replies.map((r) => r.threadId), ...(ciBack ? [] : fixed)]);
+    const answered = new Set([...replies.map((r) => r.threadId), ...fixed]);
     const toResolve = [...answered].filter((id) => byThread.get(id)!.path !== null);
     if (d.repoHost.resolveThread && d.repoHost.openReviewComments && toResolve.length) {
       const now = await d.repoHost.openReviewComments(ctx.repo, ctx.prNumber!).catch(() => null);
@@ -2097,23 +2289,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const replied = new Set(replies.map((r) => r.threadId));
       for (const id of toResolve) {
         if (!now) break;
-        const atClaim = ctx.threadCommentCounts?.[id] ?? count(comments, id);
+        const earlier = counts?.[id];
+        const atClaim = earlier ?? ctx.threadCommentCounts?.[id] ?? count(comments, id);
         const seen = count(now, id);
         // A thread missing from the fresh read is already resolved, by a person, so it needs nothing.
-        if (seen === 0 || seen > atClaim + (replied.has(id) ? 1 : 0)) continue;
+        if (seen === 0 || seen > atClaim + (earlier === undefined && replied.has(id) ? 1 : 0)) continue;
         await d.repoHost.resolveThread(ctx.repo, id);
       }
     }
-    // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
-    if (ciBack) { await end("failed"); return ciBack; }
-    await end("passed");
-    // PBI 130: the factory's own PR review looks at what address pushed, once CI passed on it, before people do again.
-    // The PR already holds its body and its reviewers, so a clean review only hands it back to them.
-    const back = () => transition({ event: "pr_opened", prNumber: ctx.prNumber! });
-    if (!reviews) { await back(); return null; }
-    // PBI 301: pr-review is a further stage. The run stays at address, so a restarted cell runs address again.
-    await atBoundary();
-    return prReview({ number: ctx.prNumber!, url: `https://github.com/${ctx.repo}/pull/${ctx.prNumber}` }, async () => { await end("passed"); await back(); });
   };
 
   // ---- the run ----
@@ -2193,6 +2376,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       carried = back;
       await atBoundary();
     }
+    // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
+    // The PR is open already. One the run has addressed before was handed to people then, so a clean review only hands
+    // it back to them, as after address. Otherwise it's handed over as after open-pr, which asks people to look.
+    if (start === "pr-review") {
+      if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
+      opened = prOf(ctx.prNumber);
+      const handBack = async () => { await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
+      const back = await prReview(opened, (ctx.stageAttempts.address ?? 0) > 0 ? handBack : handOverOpened);
+      if (!back) return "done";
+      carried = back;
+      await atBoundary();
+    }
     // PBI 562: Specify passed in an earlier claim, which ended before it asked for sign-off, as one does while main is
     // red. Its scenarios are on the branch, so this claim asks for the sign-off from them and runs no agent. The base
     // merge above may have made a commit only this clone holds, and the sign-off reads the scenarios at the head from
@@ -2209,7 +2404,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       return "waiting";
     }
     const order = ["red", "green", "self-review", "open-pr"];
-    const resumed = start === "address";
+    const resumed = start === "address" || start === "pr-review";
     if (!resumed && !order.includes(start)) throw new Blocked(`a cell can't resume at ${start}`);
     if (start === "red") { await red(); await atBoundary(); }
     let from = resumed ? 1 : Math.max(order.indexOf(start), 1);
@@ -2297,6 +2492,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       current.message = e.message;
       current.supersededBy = e.head;
+      await end("stopped");
+      return "stopped";
+    }
+    // PBI 515: the attempt's stopped report ends the claim, and the item goes back to Queued at the same stage. The
+    // commit CI runs on is pushed already, so nothing is pushed.
+    if (e instanceof CiRunning) {
+      if (!current) {
+        await api.release();
+        return "stopped";
+      }
+      current.message = e.message;
+      const pr = carriedPr();
+      current.ciPending = { sha: e.sha, since: e.since.toISOString(), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
+        ...(pr ? { pr } : {}) };
       await end("stopped");
       return "stopped";
     }
