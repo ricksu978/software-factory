@@ -6,9 +6,18 @@
 //
 // cucumber-js runs from the directory `npm run bdd` starts in, with the suite's support code and step definitions,
 // writing the Cucumber Messages report Red and Green read to reports/bdd.ndjson, and any arguments after `--` on top.
-import { spawn } from "node:child_process";
+//
+// Every local Postgres server the run starts is stopped by the time the run ends, however it ends (PBI 486). The run
+// names a registry of its own in REGISTRY_ENV, where startTestDb records each server, and stops what is left there once
+// cucumber-js exits. A guard in a session of its own does the same once the pipe from this process closes, so a run
+// killed as a whole, SIGKILL included, still leaves no server running. A server another run, or no run, started is in
+// no registry of this run's, so it's left alone.
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
 const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
@@ -46,8 +55,10 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     process.stderr.write(`npm run bdd: ${count.error}\n`);
     return 2;
   }
+  const registry = mkdtempSync(join(tmpdir(), "bdd-pg-"));
+  const guard = startGuard(registry);
   const bin = join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], { cwd, env, stdio: "inherit" });
+  const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], { cwd, env: { ...env, [REGISTRY_ENV]: registry }, stdio: "inherit" });
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
   const handlers = (["SIGINT", "SIGTERM"] as const).map((s) => [s, forward(s)] as const);
   for (const [s, h] of handlers) process.on(s, h);
@@ -57,6 +68,19 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
       child.on("close", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
     });
   } finally {
+    await stopRegistered(registry);
+    // The guard finds the registry empty, removes it, and exits. One that never started leaves it to this process.
+    if (guard.pid === undefined) rmSync(registry, { recursive: true, force: true });
+    guard.stdin?.end();
     for (const [s, h] of handlers) process.off(s, h);
   }
+}
+
+/** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own, reading a pipe this process holds until it ends. */
+function startGuard(registry: string): ChildProcess {
+  const guard = spawn(process.execPath, [join(import.meta.dirname, "pg-guard.ts"), registry], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+  guard.on("error", () => undefined);
+  guard.unref();
+  (guard.stdin as unknown as { unref?: () => void } | null)?.unref?.();
+  return guard;
 }

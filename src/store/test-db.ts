@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type pg from "pg";
 import { createPool, migrate } from "./db.ts";
+import { register } from "./test-db-registry.ts";
 
 const run = promisify(execFile);
 
@@ -13,7 +14,8 @@ type TestDb = { pool: pg.Pool; url: string; stop(opts?: { beforeContainerStop?: 
 /**
  * A throwaway, migrated Postgres for tests, one server per call. With FACTORY_PG_BIN set, as in a cell (PBI 22), it
  * starts its own server from those binaries in a temp directory, listening on a Unix socket only. Otherwise it needs a
- * Docker daemon and starts a Testcontainers Postgres, as CI does.
+ * Docker daemon and starts a Testcontainers Postgres, as CI does. A local server started inside `npm run bdd` is
+ * recorded in the run's registry, so the run stops it when it ends, however it ends (PBI 486).
  */
 export async function startTestDb(): Promise<TestDb> {
   const bin = process.env.FACTORY_PG_BIN;
@@ -28,16 +30,19 @@ async function localServer(bin: string): Promise<TestDb> {
   const dir = await mkdtemp(join(tmpdir(), "pg-"));
   const data = join(dir, "data");
   const user = userInfo().username;
+  // Recorded before it starts, so a BDD run killed while it starts still stops it when the run ends (PBI 486).
+  const unregister = register({ bin, dir, data });
   const stop = async () => {
     await run(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
     await rm(dir, { recursive: true, force: true });
+    await unregister();
   };
   try {
     await run(join(bin, "initdb"), ["-D", data, "--auth=trust", "-U", user, "--no-sync"]);
     await run(join(bin, "pg_ctl"), ["-D", data, "-l", join(dir, "log"), "-w", "-o", `-c listen_addresses='' -c unix_socket_directories='${dir}' -c fsync=off`, "start"]);
   } catch (e) {
     // pg_ctl -w can time out after the server started, so stop it, if it runs, before deleting its directory.
-    await stop().catch(() => rm(dir, { recursive: true, force: true }));
+    await stop().catch(() => rm(dir, { recursive: true, force: true }).then(unregister));
     throw e;
   }
   // pg reads a host that is a path as the socket's directory.
