@@ -37,7 +37,7 @@ describe("dockerLauncher", () => {
     };
     const e = Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
     assert.deepEqual(calls, [["docker", "run", "-d", "--rm", "--network", "factory-cells", "--label", "factory.cell=1",
-      "--cpus", "2", "--memory", "4g", "--memory-swap", "4g", "--pids-limit", "4096", ...e, "factory-cell:local"]]);
+      "--cpus", "2", "--memory", "6g", "--memory-swap", "6g", "--pids-limit", "4096", ...e, "factory-cell:local"]]);
     const argv = calls[0]!;
     assert.ok(!argv.includes("CLAUDE_CODE_OAUTH_TOKEN"), "no bare -e that would copy the owner's token by name");
     for (const secret of Object.values(secrets)) assert.ok(argv.every((w) => !w.includes(secret)), secret);
