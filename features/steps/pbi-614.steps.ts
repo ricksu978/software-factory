@@ -8,7 +8,7 @@
 import { AfterStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ensure, mine as pbi152 } from "./pbi-152.steps.ts";
@@ -77,11 +77,13 @@ function pushes(m: Ctx): Push[] {
   });
 }
 
-/** The tree of the working tree as it stands, untracked files included, without touching the checkout's index. */
+/**
+ * The tree of the working tree as it stands, untracked files included, without touching the checkout's index. It
+ * starts from an empty index, so git hashes every file: a copy of the checkout's index would carry a newer mtime than
+ * its entries, and a file rewritten at the same size within the same timestamp tick would read as unchanged.
+ */
 function workingTree(cwd: string): string {
   const tmp = join(dirname(cwd), `index-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const index = join(cwd, ".git", "index");
-  if (existsSync(index)) copyFileSync(index, tmp);
   const env = { ...process.env, GIT_INDEX_FILE: tmp };
   try {
     execFileSync("git", ["add", "-A"], { cwd, env, stdio: "ignore" });
