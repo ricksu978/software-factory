@@ -128,6 +128,25 @@ describe("the worker lock", dbTest, () => {
     assert.equal((await lockPids("fake-two")).length, 1);
   });
 
+  // PBI 581.
+  test("a standby on a fake clock that takes over waits for its first tick before its clock moves on", async () => {
+    const one = deps("first-tick-one");
+    const two = deps("first-tick-two");
+    const first = await start(one.d);
+    await until("the first worker ticks", () => ticks(first) > 0);
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const at: string[] = [];
+    const { lockRetryMs: _, ...rest } = two.d;
+    const second = await start({ ...rest, clock, tickMs: 1_000, now: () => (at.push(clock.now().toISOString()), clock.now()) });
+    await first.stop();
+    await clock.advance(LOCK_RETRY_MS);
+    assert.ok(two.lines.some((l) => /took the worker lock/.test(l)), two.lines.join("\n"));
+    assert.equal(ticks(second), 1);
+    await clock.advance(1_000);
+    assert.equal(ticks(second), 2);
+    assert.deepEqual(at, ["2026-01-01T09:00:15.000Z", "2026-01-01T09:00:16.000Z"]);
+  });
+
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
     await db.pool.query("delete from worker_heartbeat");
     const one = deps("fake-ticks");
