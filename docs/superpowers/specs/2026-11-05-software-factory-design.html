@@ -3322,7 +3322,7 @@ Feature: Export invoices to CSV
 
     The cell image sets it to 2,
 
-    so a cell's run fits in the cell's 4 GiB memory cap (PBI 519).
+    so a cell's run fits in the cell's 6 GiB memory cap (PBI 519).
 
     A count that isn't a whole number above zero is refused before anything runs.
 
@@ -3876,7 +3876,7 @@ Feature: Export invoices to CSV
 
     The cell image sets it to 2,
 
-    so a full <code>npm run bdd</code> fits under the cell's 4 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
+    so a full <code>npm run bdd</code> fits under the cell's 6 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
 
     The line passes only when the command exits 0.
 
@@ -8021,19 +8021,35 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the egress proxy and the other cells,
 
-    so each starts with a memory cap and a process cap (PBI 519).
+    so each starts with a memory cap and a process cap (PBI 519)
 
-    Its memory cap is 4 GiB,
+    and a CPU limit (PBI 548).
 
-    a cell's memory in Azure,
+    Its memory cap is 6 GiB,
+
+    2 GiB over a cell's memory in Azure,
 
     with no swap past it,
+
+    its CPU limit is 2 CPUs,
+
+    a cell's CPUs in Azure,
 
     and its process cap is 4096,
 
     the same for every cell.
 
-    A full run of the suite fits under both
+    At Red and Green the stage's agent and the test runs it starts sit beside the gate's suite,
+
+    and at 4 GiB the kernel killed #614's Red three times.
+
+    <code>docker inspect</code> on a running cell shows the CPU and memory limits.
+
+    If Docker refuses a limit, the cell doesn't start,
+
+    and the factory never starts it without the limit.
+
+    A full run of the suite fits under all three
 
     in the 2 BDD workers the cell image sets (#548's measurement).
 
