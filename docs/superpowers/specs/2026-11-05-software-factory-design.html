@@ -4139,6 +4139,12 @@ Feature: Export invoices to CSV
 
     only single scenarios with the repo's <code>bdd.run</code> and a <code>--tags</code> filter, or single test files.
 
+    That holds in every self-review claim, including one that starts after a hand-back and runs no gate.
+
+    Its brief then names Green's gate run at the reviewer's head from an earlier claim, or the <code>dod.md</code> <code>ci:</code> check that passed on that head.
+
+    When neither passed there, it says the suite has no pass on record at that head, and still tells the reviewer to run no full suite.
+
     A fix commit from self-review gets the full suite once, in open-pr's Definition of Done check,
 
     and CI runs it again on the PR's head,
@@ -4152,6 +4158,42 @@ Feature: Export invoices to CSV
     its reason naming the check and its run's URL,
 
     and the self-reviewer's brief says the full suite passed in CI.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Where the full suite passed, after a hand-back (PBI 680).</b>
+
+    A run can be handed back at a stage boundary, under a drain or a restart being prepared, and claimed again from self-review.
+
+    That claim has no gate run of its own,
+
+    so Green's passed attempt reports its gate run to the cell API,
+
+    and each later claim's context hands back every one, oldest first.
+
+    A self-review claim with no gate run of its own looks once, as the stage starts, for where the full suite passed at the commit under review.
+
+    An earlier claim's gate run at that commit comes first.
+
+    Next comes a CI check that a <code>dod.md</code> <code>ci:</code> line names and that passed on that commit, with its URL.
+
+    A gate run or a check at any other commit stands in for nothing,
+
+    and so does a check that failed, is pending or was cancelled.
+
+    The brief names what it found and tells the reviewer to run no full suite.
+
+    When it found nothing, the brief still tells the reviewer to run no full suite,
+
+    and says the Definition of Done check will run it.
+
+    It allows single scenarios and single test files either way.
+
+    A claim whose own gate passed gets the brief PBI 389 gave it.
+
+    The earlier gate run stands in only in the brief:
+
+    the Definition of Done check in that claim runs its lines as before.
 
     <span class="tag call">My call</span></li>
 
