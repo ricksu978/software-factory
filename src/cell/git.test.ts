@@ -51,6 +51,48 @@ describe("shellGit", () => {
     assert.equal(await g.branchHead(), pushed);
   });
 
+  test("onTopOf replays reworded work on top of the branch's tip, with its files unchanged (PBI 614)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    const first = commit(work, "b.txt", "tests\n");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    git(work, "commit", "-q", "--amend", "-m", "b.txt, reworded");
+    commit(work, "c.txt", "pass\n");
+    writeFileSync(join(work, "d.txt"), "not committed\n");
+    const tree = git(work, "rev-parse", "HEAD^{tree}");
+    const lost = await g.onTopOf(tip);
+    assert.deepEqual(lost, [{ sha: first, subject: "b.txt" }]);
+    git(work, "merge-base", "--is-ancestor", tip, "HEAD");
+    assert.equal(git(work, "rev-parse", "HEAD^{tree}"), tree);
+    assert.equal(git(work, "log", "--format=%s", `${tip}..HEAD`), "c.txt");
+    assert.equal(git(work, "status", "--porcelain"), "?? d.txt");
+  });
+
+  test("onTopOf names every commit a squash rewrote and leaves HEAD at the tip when the files match it (PBI 614)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    const a = commit(work, "b.txt", "one\n");
+    const b = commit(work, "c.txt", "two\n");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    git(work, "reset", "-q", "--soft", "HEAD~2");
+    git(work, "commit", "-q", "-m", "squashed");
+    assert.deepEqual((await g.onTopOf(b)).map((c) => c.sha), [a, b]);
+    assert.equal(git(work, "rev-parse", "HEAD"), b);
+  });
+
+  test("onTopOf changes nothing when the agent only added commits (PBI 614)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    commit(work, "b.txt", "one\n");
+    git(work, "commit", "-q", "--amend", "-m", "b.txt, amended");
+    const head = git(work, "rev-parse", "HEAD");
+    assert.deepEqual(await g.onTopOf(tip), []);
+    assert.equal(git(work, "rev-parse", "HEAD"), head);
+  });
+
   test("fetchBase fetches the base and returns the commit it fetched", async () => {
     const { pusher, work } = repos();
     const b1 = commit(pusher, "b.txt", "base\n");

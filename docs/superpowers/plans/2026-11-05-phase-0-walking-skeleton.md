@@ -6480,6 +6480,24 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   so when it carries findings from the last attempt its passed attempt's message lists them as unread.
   No stage asks the owner about a changed locked file,
   since no answer would change it.
+  Each brief of specify,
+  red,
+  green,
+  the self-review fix pass,
+  open-pr and address says a commit already on the branch on GitHub is never rewritten (PBI 614).
+  When such a stage's agent session ends,
+  before `git.commitAll`,
+  the engine reads the branch's tip on origin with `git.branchHead` and calls `git.onTopOf(tip)`.
+  When the tip is in HEAD's history it changes nothing.
+  Otherwise it replays the commits since HEAD and the tip split on top of the tip with `git commit-tree`,
+  each with its own tree and message,
+  drops one whose tree matches its new parent's,
+  keeps a merge's other parents,
+  and moves HEAD there with `git reset --soft`,
+  so the working tree and the index stay as the agent left them and the push is a fast-forward.
+  It returns the commits on origin that HEAD's history lost,
+  and the engine adds a note naming them to the attempt's message,
+  which says the work was put back on top of the branch's tip on GitHub.
   Understand and specify skip it,
   since no lock exists until sign-off and `restoreLock` throws on an empty file list.
   Every brief from red on,

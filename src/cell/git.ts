@@ -30,6 +30,15 @@ export type Git = {
    * such branch. A network fault is retried, as for push, and `fence` stops the retries.
    */
   branchHead(fence?: RetryFence): Promise<string | null>;
+  /**
+   * PBI 614: keeps `tip`, the run's branch on origin, in HEAD's history. When an agent rewrote a commit already there,
+   * as by a reword, an amend or a squash, HEAD's history no longer holds `tip` and a push would be rejected. The commits
+   * since HEAD and `tip` split are then replayed on top of `tip`, each with its own files and message, one that changes
+   * no file is dropped, and HEAD moves there. The working tree and the index stay as they were, so the files the agent
+   * left are unchanged. Returns the commits the agent rewrote, those on origin that HEAD's history lost, oldest first,
+   * or none when `tip` was already in HEAD's history and nothing changed. `fence` stops a fetch of `tip`'s commit.
+   */
+  onTopOf(tip: string, fence?: RetryFence): Promise<{ sha: string; subject: string }[]>;
 };
 
 /** Runs one git command in `cwd`. It rejects as execFile does, with the exit code, signal and stderr on the error. */
@@ -112,6 +121,27 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
     async branchHead(fence = {}) {
       const out = (await remote(fence, "ls-remote", "origin", `refs/heads/${branch}`)).stdout.trim();
       return out ? out.split(/\s/)[0] : null;
+    },
+    async onTopOf(tip, fence = {}) {
+      const ok = (...args: string[]) => git(...args).then(() => true, () => false);
+      if (!(await ok("cat-file", "-e", `${tip}^{commit}`))) await remote(fence, "fetch", "-q", "origin", `refs/heads/${branch}`);
+      if (await ok("merge-base", "--is-ancestor", tip, "HEAD")) return [];
+      const base = await git("merge-base", tip, "HEAD").catch(() => "");
+      const lost = (await git("log", "--reverse", "--format=%H %s", base ? `${base}..${tip}` : tip)).split("\n").filter(Boolean)
+        .map((l) => ({ sha: l.slice(0, 40), subject: l.slice(41) }));
+      const mine = (await git("rev-list", "--reverse", "--first-parent", base ? `${base}..HEAD` : "HEAD")).split("\n").filter(Boolean);
+      let at = tip;
+      let atTree = await git("rev-parse", `${tip}^{tree}`);
+      for (const c of mine) {
+        const tree = await git("rev-parse", `${c}^{tree}`);
+        if (tree === atTree) continue;
+        // A merge keeps its other parents, so the base it merged stays merged.
+        const others = (await git("rev-list", "--parents", "-n", "1", c)).split(" ").slice(2);
+        at = await git("commit-tree", tree, "-p", at, ...others.flatMap((p) => ["-p", p]), "-m", await git("log", "-1", "--format=%B", c));
+        atTree = tree;
+      }
+      await git("reset", "-q", "--soft", at);
+      return lost;
     },
   };
 }
