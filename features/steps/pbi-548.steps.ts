@@ -3,11 +3,11 @@
 // The untagged @ac-1 scenarios run the factory's real Docker launcher, dockerLauncher, against a stand-in for the
 // `docker` command that records each call and answers `docker run` with a container ID, or, once told to, refuses any
 // `docker run` that asks for 2 CPUs with Docker's own reason. Each cell's limits are read from the arguments it was
-// started with: `--cpus` (or `--cpu-quota` over `--cpu-period`) and `--memory` (or `-m`). 4 GB is 4096 MB, so 4 GiB in
-// bytes, as Docker reads "4g".
+// started with: `--cpus` (or `--cpu-quota` over `--cpu-period`) and `--memory` (or `-m`). 6 GB is 6144 MB, so 6 GiB in
+// bytes, as Docker reads "6g".
 //
 // "The same settings it gets today" are the settings PBI 519 left: detached, removed on exit, on the cells' network,
-// labelled as a cell, a 4 GiB memory cap with no swap past it, a process cap of 4096, the cell's own variables, the
+// labelled as a cell, a 6 GiB memory cap with no swap past it, a process cap of 4096, the cell's own variables, the
 // gateway's model variables and the egress variables, then the image and no command. The CPU limit is the one setting
 // this item adds, so it's the only one set aside before comparing.
 //
@@ -33,7 +33,7 @@ const IMAGE = "factory-cell:local";
 const CONTROL_URL = "http://host.docker.internal";
 const REPO_URL = "https://github.com/ricksu978/software-factory.git";
 const CPUS = 2;
-const MEMORY = 4096 * 1024 ** 2;
+const MEMORY = 6144 * 1024 ** 2;
 /** A full BDD run in a cell takes a while; three of them take three times as long. */
 const SUITE = { timeout: 3 * 60 * 60_000 };
 const SUITES = { timeout: 3 * SUITE.timeout };
@@ -117,7 +117,7 @@ function assertCpus(l: Limits, what: string) {
 
 function assertMemory(l: Limits, what: string) {
   assert.ok(l.memory !== null, `${what} was started with no memory limit (no --memory)`);
-  assert.equal(l.memory, MEMORY, `${what} was started with a memory limit of ${l.memory} bytes, not 4096 MB (${MEMORY} bytes)`);
+  assert.equal(l.memory, MEMORY, `${what} was started with a memory limit of ${l.memory} bytes, not 6144 MB (${MEMORY} bytes)`);
 }
 
 function startsOf(c: Ctx, n: number): string[][] {
@@ -242,7 +242,7 @@ function assertInspectedCpus(id: string, what: string) {
 function assertInspectedMemory(id: string, what: string) {
   const memory = inspect<HostConfig>(id, ".HostConfig").Memory;
   assert.ok(memory > 0, `docker inspect shows no memory limit on ${what}`);
-  assert.equal(memory, MEMORY, `docker inspect shows a memory limit of ${memory} bytes on ${what}, not 4096 MB`);
+  assert.equal(memory, MEMORY, `docker inspect shows a memory limit of ${memory} bytes on ${what}, not 6144 MB`);
 }
 
 function running(id: string): boolean {
@@ -392,11 +392,11 @@ Then("Docker is asked to start the cell with a limit of 2 CPUs", function () {
   assertCpus(limitsOf(startsOf(ctx(this), 1)[0]), "the cell");
 });
 
-Then("Docker is asked to start the cell with a limit of 4 GB of memory", function () {
+Then("Docker is asked to start the cell with a limit of 6 GB of memory", function () {
   assertMemory(limitsOf(startsOf(ctx(this), 1)[0]), "the cell");
 });
 
-Then("Docker is asked to start the cell with a limit of 2 CPUs and 4 GB of memory", function () {
+Then("Docker is asked to start the cell with a limit of 2 CPUs and 6 GB of memory", function () {
   const l = limitsOf(startsOf(ctx(this), 1)[0]);
   assertCpus(l, "the cell");
   assertMemory(l, "the cell");
@@ -406,7 +406,7 @@ Then("Docker is asked to start each of the {int} cells with a limit of 2 CPUs", 
   startsOf(ctx(this), n).forEach((args, i) => assertCpus(limitsOf(args), `cell ${i + 1}`));
 });
 
-Then("Docker is asked to start each of the {int} cells with a limit of 4 GB of memory", function (n: number) {
+Then("Docker is asked to start each of the {int} cells with a limit of 6 GB of memory", function (n: number) {
   startsOf(ctx(this), n).forEach((args, i) => assertMemory(limitsOf(args), `cell ${i + 1}`));
 });
 
@@ -455,7 +455,7 @@ Then("starting the cell fails with Docker's reason {string}", function (reason: 
   assert.ok(text.includes(reason.toLowerCase()), `starting the cell failed without Docker's reason "${reason}": ${e.message ?? String(c.error)}`);
 });
 
-Then("no cell was started without a limit of 2 CPUs and 4 GB of memory", function () {
+Then("no cell was started without a limit of 2 CPUs and 6 GB of memory", function () {
   const c = ctx(this);
   c.started.forEach((args, i) => {
     const l = limitsOf(args);
@@ -493,12 +493,12 @@ Then("`docker inspect` on the cell shows a limit of 2 CPUs", function () {
   assertInspectedCpus(c.subject ?? cellOf(c, [...c.cells.keys()][0]), "the cell");
 });
 
-Then("`docker inspect` on the cell shows a limit of 4 GB of memory", function () {
+Then("`docker inspect` on the cell shows a limit of 6 GB of memory", function () {
   const c = ctx(this);
   assertInspectedMemory(c.subject ?? cellOf(c, [...c.cells.keys()][0]), "the cell");
 });
 
-Then("`docker inspect` on each of the {int} cells shows a limit of 2 CPUs and 4 GB of memory", function (n: number) {
+Then("`docker inspect` on each of the {int} cells shows a limit of 2 CPUs and 6 GB of memory", function (n: number) {
   const c = ctx(this);
   assert.equal(c.cells.size, n, `${c.cells.size} cells started, not ${n}`);
   for (const [item, id] of c.cells) {
@@ -568,7 +568,7 @@ Then("every scenario the run selects passed", function () {
   assert.equal(r.failed, 0, `${r.failed} scenarios didn't pass:\n${r.out.slice(-4000)}`);
 });
 
-Then("`docker inspect` on the cell shows a limit of 2 CPUs and 4 GB of memory", function () {
+Then("`docker inspect` on the cell shows a limit of 2 CPUs and 6 GB of memory", function () {
   const c = ctx(this);
   const id = c.subject ?? cellOf(c, [...c.cells.keys()][0]);
   assertInspectedCpus(id, "the cell");

@@ -3322,7 +3322,7 @@ Feature: Export invoices to CSV
 
     The cell image sets it to 2,
 
-    so a cell's run fits in the cell's 4 GiB memory cap (PBI 519).
+    so a cell's run fits in the cell's 6 GiB memory cap (PBI 519).
 
     A count that isn't a whole number above zero is refused before anything runs.
 
@@ -3876,7 +3876,7 @@ Feature: Export invoices to CSV
 
     The cell image sets it to 2,
 
-    so a full <code>npm run bdd</code> fits under the cell's 4 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
+    so a full <code>npm run bdd</code> fits under the cell's 6 GiB memory cap (PBI 519; #548 measured 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed).
 
     The line passes only when the command exits 0.
 
@@ -8025,9 +8025,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and a CPU limit (PBI 548).
 
-    Its memory cap is 4 GiB,
+    Its memory cap is 6 GiB,
 
-    a cell's memory in Azure,
+    2 GiB over a cell's memory in Azure,
+
+    since at Red and Green the stage's agent and the test runs it starts sit beside the gate's suite
+
+    (at 4 GiB the kernel killed #614's Red three times),
 
     with no swap past it,
 
