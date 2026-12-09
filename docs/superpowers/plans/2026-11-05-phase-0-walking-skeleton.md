@@ -6487,7 +6487,7 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   open-pr and address says a commit already on the branch on GitHub is never rewritten (PBI 614).
   When such a stage's agent session ends,
   before `git.commitAll`,
-  the engine reads the branch's tip on origin with `git.branchHead` and calls `git.onTopOf(tip)`.
+  the engine reads the branch's tip on origin as the checkout last saw it, by its clone or its last push, with `git.pushedTip`, without asking origin, and calls `git.onTopOf(tip)`.
   When the tip is in HEAD's history it changes nothing.
   Otherwise it replays the commits since HEAD and the tip split on top of the tip with `git commit-tree`,
   each with its own tree and message,

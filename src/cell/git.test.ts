@@ -55,8 +55,10 @@ describe("shellGit", () => {
     const { work } = repos();
     const g = shellGit(work, "feature");
     const first = commit(work, "b.txt", "tests\n");
+    assert.equal(await g.pushedTip(), null);
     git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
     const tip = git(work, "rev-parse", "HEAD");
+    assert.equal(await g.pushedTip(), tip);
     git(work, "commit", "-q", "--amend", "-m", "b.txt, reworded");
     commit(work, "c.txt", "pass\n");
     writeFileSync(join(work, "d.txt"), "not committed\n");

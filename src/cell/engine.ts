@@ -1165,15 +1165,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     ? `## The locked feature files\n\nThe owner signed off these feature files, and they're locked at the lock commit \`${ctx.lockSha.slice(0, 7)}\`: ${ctx.lockedFiles.map((p) => `\`${p}\``).join(", ")}. Don't change them. The factory undoes any change to a locked feature file and puts it back as it was at the lock commit.\n\nIf a locked scenario is wrong, edit the file as you'd have it, and end your answer with one line per file you changed, \`${FEATURE_CHANGE} <path>: <reason>\`. The factory still restores the file, keeps the rest of your work, and puts your version before the owner, who decides.`
     : "";
   // PBI 614: every brief of a stage that commits says commits already on the branch on GitHub stay as they are.
-  const pushedNote = `## Commits already on GitHub\n\nNever rewrite a commit that is already on the branch \`${ctx.branch}\` on GitHub: don't reword, amend, squash, rebase or reset one. The factory pushes your work without force, so add new commits on top of the branch's tip instead.`;
+  const pushedNote = `## Commits already on GitHub\n\nNever rewrite a commit that GitHub's copy of \`${ctx.branch}\` holds: don't reword, amend, squash, rebase or reset one. The factory pushes your work without force, so add new commits on top of the branch's tip instead.`;
   // PBI 614: when an agent's session ends with HEAD's history missing the branch's tip on origin, as after it reworded,
   // amended or squashed a commit already pushed, its work goes back on top of that tip with its files unchanged, so the
   // stage's push is a fast-forward. The attempt's message names the commits it rewrote. An agent that only added
   // commits has its branch left as it is.
   const keepPushed = async () => {
-    const tip = await git.branchHead({ signal: fence.signal });
+    const tip = await git.pushedTip();
     if (!tip) return;
-    const lost = await git.onTopOf(tip, { signal: fence.signal });
+    const lost = await git.onTopOf(tip);
     if (!lost.length || !current) return;
     const named = lost.map((c) => `${c.sha.slice(0, 7)} "${c.subject}"`).join(", ");
     (current.notes ??= []).push(`The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already on the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, with its files unchanged, so the push is a fast-forward.`);

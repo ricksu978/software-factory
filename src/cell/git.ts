@@ -31,14 +31,19 @@ export type Git = {
    */
   branchHead(fence?: RetryFence): Promise<string | null>;
   /**
+   * PBI 614: the commit the run's branch points at on origin as this checkout last saw it, by its clone or its own
+   * last push, read without talking to origin. Null when origin had no such branch.
+   */
+  pushedTip(): Promise<string | null>;
+  /**
    * PBI 614: keeps `tip`, the run's branch on origin, in HEAD's history. When an agent rewrote a commit already there,
    * as by a reword, an amend or a squash, HEAD's history no longer holds `tip` and a push would be rejected. The commits
    * since HEAD and `tip` split are then replayed on top of `tip`, each with its own files and message, one that changes
    * no file is dropped, and HEAD moves there. The working tree and the index stay as they were, so the files the agent
    * left are unchanged. Returns the commits the agent rewrote, those on origin that HEAD's history lost, oldest first,
-   * or none when `tip` was already in HEAD's history and nothing changed. `fence` stops a fetch of `tip`'s commit.
+   * or none when `tip` was already in HEAD's history and nothing changed.
    */
-  onTopOf(tip: string, fence?: RetryFence): Promise<{ sha: string; subject: string }[]>;
+  onTopOf(tip: string): Promise<{ sha: string; subject: string }[]>;
 };
 
 /** Runs one git command in `cwd`. It rejects as execFile does, with the exit code, signal and stderr on the error. */
@@ -122,9 +127,9 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       const out = (await remote(fence, "ls-remote", "origin", `refs/heads/${branch}`)).stdout.trim();
       return out ? out.split(/\s/)[0] : null;
     },
-    async onTopOf(tip, fence = {}) {
+    pushedTip: () => git("rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}^{commit}`).catch(() => null),
+    async onTopOf(tip) {
       const ok = (...args: string[]) => git(...args).then(() => true, () => false);
-      if (!(await ok("cat-file", "-e", `${tip}^{commit}`))) await remote(fence, "fetch", "-q", "origin", `refs/heads/${branch}`);
       if (await ok("merge-base", "--is-ancestor", tip, "HEAD")) return [];
       const base = await git("merge-base", tip, "HEAD").catch(() => "");
       const lost = (await git("log", "--reverse", "--format=%H %s", base ? `${base}..${tip}` : tip)).split("\n").filter(Boolean)
