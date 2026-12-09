@@ -1003,7 +1003,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 315: the CI failure this attempt found, on its failed report, so a later claim of the run knows the head
      *  failed even when this claim ends before Green starts. */
     ciFailure?: CiFailure;
-    /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. */
+    /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. PBI 550: a
+     *  green attempt stopped on running CI hands them on too, so Green's budget holds across its claims. */
     retryCarry?: { tried: number; findings: string[] };
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
@@ -1101,7 +1102,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
-      ...(status === "failed" && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
+      ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
@@ -1727,11 +1728,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       return null;
     };
     if (ci.status !== "success") return inCell(`No CI ran on Green's commit ${short}`);
+    // Only a run of a check the Definition of Done names, seen passing on this commit, stands in for the gate. Checks
+    // that can't be read show none, so the gate runs in the cell rather than pass on no evidence.
     const checks = api.ciChecks ? await orNull(api.ciChecks(sha)) : null;
-    const passed = (checks ?? []).filter((c) => gateChecks.includes(c.name) && c.conclusion === "success");
-    if (checks && !passed.length) return inCell(`CI passed on Green's commit ${short} without a run of ${gateChecks.map((n) => `"${n}"`).join(" or ")}, the check the Definition of Done names`);
-    gateRun = { sha, commands: gateCommands(), passed: 0, failed: 0,
-      ci: checks ? passed.map((c) => ({ name: c.name, url: c.url })) : gateChecks.map((name) => ({ name, url: "" })) };
+    if (!checks) return inCell(`CI passed on Green's commit ${short}, but its checks couldn't be read to confirm a run of ${gateChecks.map((n) => `"${n}"`).join(" or ")}`);
+    const passed = checks.filter((c) => gateChecks.includes(c.name) && c.conclusion === "success");
+    if (!passed.length) return inCell(`CI passed on Green's commit ${short} without a run of ${gateChecks.map((n) => `"${n}"`).join(" or ")}, the check the Definition of Done names`);
+    gateRun = { sha, commands: gateCommands(), passed: 0, failed: 0, ci: passed.map((c) => ({ name: c.name, url: c.url })) };
     return [];
   };
 
@@ -1752,17 +1755,26 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // takes it and reads CI there instead of running Green's agent again.
     let wait = takeWait("green");
     const findings = await attempts("green", max, async (attempt, last) => {
+      // The tries spent before this one, and the findings that brief it, which a stop on running CI hands the next claim.
+      const before = greenTries;
+      const briefed = last.length ? last : carried;
       greenTries++;
       gateRun = null;
       const waited = wait;
       wait = null;
       if (!waited) {
-        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), dodText, resumed("green"), retryNote(last.length ? last : carried)));
+        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), dodText, resumed("green"), retryNote(briefed)));
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
         if (undone.length) return undone;
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());
       }
-      const out = (gateChecks.length ? await ciGate(waited) : null) ?? await cellGate();
+      // A claim that ends while CI on Green's commit still runs carries Green's budget over, as an attempt boundary does
+      // (PBI 393). The next claim's attempt reads that CI as this try, so it counts the tries before this one.
+      const viaCi = gateChecks.length ? await ciGate(waited).catch((e) => {
+        if (e instanceof CiRunning && current && (before || briefed.length)) current.retryCarry = { tried: before, findings: briefed };
+        throw e;
+      }) : null;
+      const out = viaCi ?? await cellGate();
       if (out.length) return out;
       // The gates set gateRun, which TypeScript can't see through the calls, so it's read as either.
       const passed = gateRun as GateRun | null;

@@ -1044,6 +1044,42 @@ describe("runCell", () => {
       assert.equal(failed[0]!.body.ciFailure.sha, head);
     });
 
+    test("a stop on running CI after a failed try carries Green's spent tries and findings to the next claim", async () => {
+      const { h } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      ciAnswers(h, (sha) => (sha === head ? "failure" : "pending"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "stopped");
+      const stop = stopReport(h, "green");
+      assert.equal(stop.retryCarry.tried, 1, "the try that read CI's failure is spent; the one CI now runs on isn't yet");
+      assert.ok(stop.retryCarry.findings.some((f: string) => f.includes("Totals include VAT")));
+    });
+
+    test("Green whose CI keeps failing across claims runs out of retries instead of looping", async () => {
+      const { h } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      h.deps.ctx.retry = { stageId: "green", tried: 3, findings: ["CI check \"ci\" failed"] };
+      const base = git(h.dir, "rev-parse", "origin/main");
+      ciAnswers(h, (sha) => (sha === base ? "success" : "failure"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "failed");
+      const last = h.transitions().at(-1)!;
+      assert.equal(last.event, "retries_exhausted");
+      assert.match(last.question.body, /Green failed after 4 attempts/);
+      assert.deepEqual(greenOwn(h), [], "no agent run past the budget");
+    });
+
+    test("CI that passed on Green's commit, with its checks unreadable, leaves the gate to the cell", async () => {
+      const { h, ran } = onCi();
+      ciAnswers(h, () => "success");
+      h.deps.api.ciChecks = async () => { throw new Error("GitHub answered 502"); };
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(ran(), ["bdd-ran", "test-ran", "lint-ran"]);
+      const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+      assert.match(passed.message, /couldn't be read/);
+      assert.ok(passed.gate.every((g: any) => /in the cell/.test(g.reason)));
+    });
+
     test("the next claim, with CI still running 60 minutes after the push, asks the pending-CI question without Green's agent", async () => {
       const since = new Date(Date.now() - 60 * 60_000).toISOString();
       const { h, ran } = onCi();
