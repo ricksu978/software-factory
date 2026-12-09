@@ -20,7 +20,12 @@
 // "Every scheduler tick of the second worker fails": the second worker is started with a `now` that reads its clock, and
 // throws once this Given has run, so each tick fails as it starts. The worker reads that `now` once as each scheduler
 // tick begins, only while it holds the worker lock, so the same `now` records each tick, with its clock's time, in
-// `ticks` for PBI 581's steps. The second worker ticks SECOND_TICK_MS apart on its clock.
+// `ticks` for PBI 581's steps. The second worker ticks SECOND_TICK_MS apart on its clock, 1 second, so a takeover late in
+// the 30 seconds still leaves it ticks to claim the item (PBI 581).
+//
+// When "the second worker has launched a cell for item H" fails, its message says whether the second worker took the
+// worker lock, and when on its clock, and lists each scheduler tick it ran after taking it, with its clock's time and
+// the items that tick claimed, or "claimed nothing" (src/bdd/standby-ticks.ts).
 //
 // PBI 581's @ac-1 and @ac-3 scenarios run this file's steps and hooks in this process, as this file's own do.
 //
@@ -37,6 +42,7 @@ import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { fakeClock } from "../../src/clock.ts";
+import { describeTicks, type Tick } from "../../src/bdd/standby-ticks.ts";
 import { addClock, pass, passWithin } from "../support/worker-clocks.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17, newItem } from "./pbi-17.steps.ts";
@@ -52,10 +58,10 @@ export const DEADLINE_S = 30;
 const DEFAULT_START = "2026-01-01T00:00:00Z";
 
 /** How far apart, on its clock, the second worker's scheduler ticks (PBI 581). */
-export const SECOND_TICK_MS = 15_000;
+export const SECOND_TICK_MS = 1_000;
 
 /** One scheduler tick of the second worker: its clock's time as it began, and where w.launched stood then. */
-export type Tick = { at: Date; launchedFrom: number };
+export type { Tick };
 
 type Ctx = {
   /** How late, in real milliseconds, the first worker hears of its lost lock. */
@@ -267,9 +273,12 @@ export async function launchedCheck(world: object, name: string): Promise<void> 
   const id = itemId(world, name);
   if (w.launched.includes(id)) return;
   const state = (await need().pool.query<{ state: string }>("select state from item where id = $1", [id])).rows[0]?.state;
+  const took = w.log.lines.findIndex(TOOK);
+  const names = Object.fromEntries(Object.entries(p17(world).items).map(([n, i]) => [i, n]));
+  const ticks = describeTicks({ tookAt: took < 0 ? undefined : w.log.at[took], ticks: ctx(world).ticks, launched: w.launched, names });
   assert.fail(`the second worker launched no cell for item ${name} within ${DEADLINE_S} seconds of the lock loss on its clock. `
     + `Item ${name} is ${state}, the first worker launched ${JSON.stringify(first(world).launched.includes(id) ? [name] : [])} and the second `
-    + `${JSON.stringify(w.launched)}. The second worker's log:\n${w.log.lines.join("\n")}`);
+    + `${JSON.stringify(w.launched)}.\n${ticks}\nThe second worker's log:\n${w.log.lines.join("\n")}`);
 }
 
 Then("the second worker has launched a cell for item {string}", long, async function (name: string) {

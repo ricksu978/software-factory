@@ -121,9 +121,10 @@ export async function attempt(what: string, fn: () => Promise<unknown>, log: Pic
 
 /**
  * Runs `fn` now and then `ms` after each run ends, on `clock`, so two runs never overlap. A failure is logged and the
- * next run goes ahead. Each run is counted in `runs`. Returns the call that stops it, which waits for a run under way.
+ * next run goes ahead. Each run is counted in `runs`. Returns the call that stops it, which waits for a run under way,
+ * with `first`, the first run, which settles once that run ends.
  */
-function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): () => Promise<void> {
+function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void> } {
   let stopped = false;
   let timer: unknown;
   let current = Promise.resolve();
@@ -136,13 +137,15 @@ function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown
     })();
     return current;
   };
-  void run();
-  return async () => {
+  const first = run();
+  return Object.assign(async () => {
     stopped = true;
     clock.clearTimeout(timer);
     await current;
-  };
+  }, { first });
 }
+
+type Stop = () => Promise<void>;
 
 /**
  * The key of the factory's worker lock, a session-level advisory lock. Migrations lock 7400 (src/store/db.ts), so the
@@ -263,7 +266,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // runProcess and the caller read done. Marked handled here, so a worker nobody watches can't crash its process.
   done.catch(() => {});
   let state: "standby" | "holding" | "stopped" = "standby";
-  let stopJobs: (() => Promise<void>) | undefined;
+  let stopJobs: (Stop & { firstTick: Promise<void> }) | undefined;
   let retry: unknown;
   let check: unknown;
   let pending = Promise.resolve();
@@ -353,6 +356,9 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
         watch.retriedFree();
         watch.took();
         await work().catch((e: Error) => fail(e));
+        // The takeover's first tick runs as part of this timer's work, so a fake clock waits for it before it moves on,
+        // as it does for each tick after, and the next tick comes one interval after it on the worker's clock (PBI 581).
+        await stopJobs?.firstTick;
       })();
     }, d.lockRetryMs ?? LOCK_RETRY_MS);
   };
@@ -384,8 +390,11 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   };
 }
 
-/** Starts the outbox loop, the tick and one poll loop per board. Returns the call that stops them all. */
-function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>): () => Promise<void> {
+/**
+ * Starts the outbox loop, the tick and one poll loop per board. Returns the call that stops them all, with `firstTick`,
+ * which settles once the first scheduler tick ends.
+ */
+function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>): Stop & { firstTick: Promise<void> } {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -396,7 +405,7 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
   // against the current default Definition of Ready (PBI 452).
   const defaults = d.cellImage && mainDefaults(d.cellImage);
-  const loops = [every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
+  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
     try {
@@ -417,7 +426,8 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     }
     if (!ticked) log.log("The worker ran its first scheduler tick.");
     ticked = true;
-  }, runs, log)];
+  }, runs, log);
+  const loops: Stop[] = [schedulerTick];
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
     const retro = d.retro;
@@ -479,9 +489,9 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     const cellImage = { ...d.cellImage, pool: d.pool, log };
     loops.push(every(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
   }
-  return async () => {
+  return Object.assign(async () => {
     await Promise.all(loops.map((stop) => stop()));
-  };
+  }, { firstTick: schedulerTick.first });
 }
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */

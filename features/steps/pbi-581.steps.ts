@@ -36,6 +36,7 @@ import { ctx as p157 } from "./pbi-157.steps.ts";
 import { ctx as p376, sayDeadline } from "./pbi-376.steps.ts";
 import { ctx as p435, DEADLINE_S, launchedCheck, second, SECOND_TICK_MS, TOOK, type Tick } from "./pbi-435.steps.ts";
 import { moved } from "../support/worker-clocks.ts";
+import { claims } from "../../src/bdd/standby-ticks.ts";
 
 const KEEP_ENV = "PBI581_KEEP_FROM_CLAIMING";
 const CI_ENV = "PBI581_CI";
@@ -58,11 +59,6 @@ function tookAt(world: object): Date | undefined {
   const w = second(world);
   const i = w.log.lines.findIndex(TOOK);
   return i < 0 ? undefined : w.log.at[i];
-}
-
-/** What each tick claimed: the items the second worker launched from its start until the next tick's. */
-function claims(ticks: Tick[], launched: string[]): string[][] {
-  return ticks.map((t, i) => launched.slice(t.launchedFrom, ticks[i + 1]?.launchedFrom ?? launched.length));
 }
 
 /** The gaps on the second worker's clock that run longer than MAX_GAP_MS, from taking the lock through its ticks to `end`. */
