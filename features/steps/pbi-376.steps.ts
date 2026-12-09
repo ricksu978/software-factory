@@ -461,8 +461,17 @@ After({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))" }, async
 // The lock session is known by its pid from its first lock query, not from its error or end: those reach the client
 // late (PBI 435), and a pool check in between would hear the truth. Any lock-client query that fails is swallowed the
 // same way and marks the client dead, as when the timed check's `select 1` is under way when Postgres ends the session.
+// Claims run on the lock client (PBI 582), so a dead lock client sends every query but its lock queries and the
+// check's `select 1` to a stand-in client on the same database, opened once. The first worker then still claims and
+// commits under the fault, as it did through the pool before, and the takeover still fails as the fault means it to.
 type Patched = { query: pg.Client["query"]; emit: pg.Client["emit"] };
 let patched: Patched | undefined;
+let standIns: Promise<pg.Client>[] = [];
+
+/** Whether the fault answers `text` on a dead lock client itself rather than through its stand-in. */
+function deadLockQuery(text: string): boolean {
+  return text.includes("advisory") || text.trim() === "select 1";
+}
 
 Before({ tags: "@pbi-157" }, function () {
   if (fault(this) !== "first-keeps-working") return;
@@ -475,6 +484,19 @@ Before({ tags: "@pbi-157" }, function () {
   const lockPids = new Set<number>();
   const firstApp = () => p157(world).workers.find((w) => w.name === "first")?.app;
   const deadAnswer = { rows: [{ locked: false }], rowCount: 1 };
+  const standInOf = new WeakMap<object, Promise<pg.Client>>();
+  const standIn = (c: pg.Client): Promise<pg.Client> => {
+    let s = standInOf.get(c);
+    if (!s) {
+      const params = (c as unknown as { connectionParameters: pg.ClientConfig }).connectionParameters;
+      const sub = new pg.Client({ ...params });
+      sub.on("error", () => {});
+      s = sub.connect().then(() => sub);
+      standInOf.set(c, s);
+      standIns.push(s);
+    }
+    return s;
+  };
   proto.query = function (this: pg.Client, ...args: unknown[]) {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
@@ -483,7 +505,11 @@ Before({ tags: "@pbi-157" }, function () {
       const own = (this as unknown as { processID?: number | null }).processID;
       if (own) lockPids.add(own);
     }
-    if (dead.has(this)) return Promise.resolve(deadAnswer);
+    if (dead.has(this)) {
+      const cb = args.find((a) => typeof a === "function");
+      if (deadLockQuery(text) || cb) return Promise.resolve(deadAnswer);
+      return standIn(this).then((s) => (original.query as (...a: unknown[]) => Promise<unknown>).apply(s, args));
+    }
     const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
     const pid = Number(values?.[0]);
     if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && lockPids.has(pid)) {
@@ -508,10 +534,13 @@ Before({ tags: "@pbi-157" }, function () {
   } as pg.Client["emit"];
 });
 
-After({ tags: "@pbi-157" }, function () {
+After({ tags: "@pbi-157" }, async function () {
   if (!patched) return;
   const proto = pg.Client.prototype as unknown as Patched;
   proto.query = patched.query;
   proto.emit = patched.emit;
   patched = undefined;
+  const opened = standIns;
+  standIns = [];
+  await Promise.all(opened.map((s) => s.then((c) => c.end()).catch(() => {})));
 });
