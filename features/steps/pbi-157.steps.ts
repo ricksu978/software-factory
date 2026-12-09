@@ -599,6 +599,14 @@ async function endLock(world: object, app: string, who: string): Promise<void> {
     return;
   }
   await terminate(pids);
+  // pg_terminate_backend only signals the session, so it can still hold the worker lock for a moment after it returns.
+  // A standby on a fake clock can make its next retry within that moment and then wait a whole retry interval more,
+  // so the step ends only once Postgres no longer lists the session and the lock is free.
+  const end = Date.now() + 10_000;
+  while ((await pool().query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount) {
+    assert.ok(Date.now() < end, `Postgres still lists the ${who}'s lock session 10 seconds after ending it`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 async function singleLost(world: object): Promise<void> {
