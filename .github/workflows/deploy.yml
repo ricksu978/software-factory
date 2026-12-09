@@ -3,6 +3,7 @@
 # secret. The production environment's variables AZURE_CLIENT_ID (the deploy output deployClientId),
 # AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID are ids, not secrets.
 name: deploy
+run-name: "Deploy - #${{ github.run_number }}"
 
 on:
   workflow_dispatch:
