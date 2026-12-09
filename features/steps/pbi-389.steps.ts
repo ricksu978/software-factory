@@ -54,8 +54,10 @@ export type Ctx = {
   lint: string;
   /** Exit codes by command key, for the commands that fail. */
   fails: Record<string, number>;
-  /** The scenarios the gate's report holds, all passing. */
+  /** The scenarios the gate's report holds that pass. */
   passed: number;
+  /** The scenarios the gate's report holds that fail, after the passing ones. With any, `bdd.run` exits 1 (PBI 680). */
+  failed: number;
   /** Labels to the commits they stand for, once made. */
   labels: Map<string, string>;
   greenLabel: string | null;
@@ -90,7 +92,7 @@ Before({ tags: "@pbi-389" }, function () {
 /** Sets up this file's context on the world. PBI 680's scenarios, which share this harness, start it too. */
 export function start(world: object): void {
   (world as { pbi389?: Ctx }).pbi389 = {
-    lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 12, labels: new Map(),
+    lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 12, failed: 0, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
     logFile: "", planFile: "", fixture: "",
   };
@@ -144,15 +146,15 @@ appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ cmd: ${JSON.stringif
 `;
 }
 
-/** A Cucumber Messages report of `n` passing scenarios, in the shape classify reads. */
-function passingReport(n: number): string {
-  return Array.from({ length: n }, (_, i) => [
+/** A Cucumber Messages report of `n` passing scenarios, then `failed` whose outcome step fails, in the shape classify reads. */
+function gateReport(n: number, failed = 0): string {
+  return Array.from({ length: n + failed }, (_, i) => [
     { pickle: { id: `p${i}`, name: `Scenario ${i + 1}`, tags: [{ name: "@pbi-482" }],
       steps: [{ id: `s${i}a`, type: "Action", text: "the thing runs" }, { id: `s${i}b`, type: "Outcome", text: "it works" }] } },
     { testCase: { id: `c${i}`, pickleId: `p${i}`, testSteps: [{ id: `t${i}a`, pickleStepId: `s${i}a` }, { id: `t${i}b`, pickleStepId: `s${i}b` }] } },
     { testCaseStarted: { id: `r${i}`, testCaseId: `c${i}` } },
     { testStepFinished: { testCaseStartedId: `r${i}`, testStepId: `t${i}a`, testStepResult: { status: "PASSED" } } },
-    { testStepFinished: { testCaseStartedId: `r${i}`, testStepId: `t${i}b`, testStepResult: { status: "PASSED" } } },
+    { testStepFinished: { testCaseStartedId: `r${i}`, testStepId: `t${i}b`, testStepResult: i < n ? { status: "PASSED" } : { status: "FAILED", message: "it didn't work" } } },
   ].map((m) => JSON.stringify(m)).join("\n")).join("\n") + "\n";
 }
 
@@ -225,8 +227,8 @@ function install(world: object): void {
 }
 
 function writePlan(m: Ctx) {
-  writeFileSync(m.fixture, passingReport(m.passed));
-  writeFileSync(m.planFile, JSON.stringify(m.fails));
+  writeFileSync(m.fixture, gateReport(m.passed, m.failed));
+  writeFileSync(m.planFile, JSON.stringify(m.failed ? { ...m.fails, [key(m.bddRun)]: m.fails[key(m.bddRun)] || 1 } : m.fails));
 }
 
 /** Readies the cell to run the scenario's repo: the fake npm, its plan and the Definition of Done. PBI 680 runs it too. */

@@ -67,6 +67,14 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 }
 
 /**
+ * The gate run a `/stage` report of `status` keeps (PBI 680): a passed report's `gateRun`, read by gateRunOf, and none on
+ * any other report, so a later claim never takes a gate that failed for one that passed.
+ */
+export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
+  return gateRun === undefined || status !== "passed" ? null : gateRunOf(gateRun);
+}
+
+/**
  * Reads a passed `/stage` report's `gateRun` (PBI 680): the commit Green's gate passed at, its commands, at most 10, each
  * cut to 2,000 characters, and the counts of scenarios that passed and failed.
  */
@@ -666,7 +674,8 @@ const routes: Record<string, Route> = {
     // PBI 393: a failed attempt that ends its claim at the attempt boundary hands the next claim its tries and findings.
     const retryCarry = body.retryCarry === undefined || status !== "failed" ? null : JSON.stringify(retryCarryOf(body.retryCarry));
     // PBI 680: only a passed attempt's gate run counts. A malformed one is turned down on a passed report.
-    const gateRun = body.gateRun === undefined || status !== "passed" ? null : JSON.stringify(gateRunOf(body.gateRun));
+    const kept = keptGateRun(status, body.gateRun);
+    const gateRun = kept === null ? null : JSON.stringify(kept);
     // PBI 515: read before anything is written, so a malformed one changes nothing.
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
