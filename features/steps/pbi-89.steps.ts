@@ -18,6 +18,7 @@ import type { Server } from "node:http";
 import { join } from "node:path";
 import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import { runToken } from "../../src/control/cell-api.ts";
+import type { RewriteDeps } from "../../src/control/rewrite-acceptance.ts";
 import { startFactory, type Factory } from "../../src/e2e.ts";
 import { cellApiHandler } from "../../src/cell-api/main.ts";
 import { fakeLauncher } from "../../src/scheduler/launcher.ts";
@@ -208,6 +209,8 @@ export async function startControlPlane(world: object): Promise<void> {
     env: (world as { controlEnv?: Record<string, string | undefined> }).controlEnv,
     // The API's clock, which a feature that sets the time (PBI 358) hands over as `apiNow`.
     now: (world as { apiNow?: () => Date }).apiNow,
+    // The board a proposed rewrite is accepted on, which a feature that needs one (PBI 461) hands over as `controlRewrites`.
+    rewrites: (world as { controlRewrites?: RewriteDeps }).controlRewrites,
     cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl }),
   });
   running = c.dash;

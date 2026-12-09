@@ -30,6 +30,7 @@ import { apiApp } from "../../src/api/main.ts";
 import { createBff } from "../../src/bff/app.ts";
 import { pgSessions, SESSION_COOKIE } from "../../src/bff/session.ts";
 import { applyComment } from "../../src/control/decisions.ts";
+import type { RewriteDeps } from "../../src/control/rewrite-acceptance.ts";
 import { startShell, type ShellPage } from "../../web/src/shell.ts";
 import { startProvider, type Provider } from "../fixtures/pbi-288-provider.ts";
 import { recordOpened, recordSignIn } from "../support/sign-ins.ts";
@@ -67,6 +68,8 @@ export type DashboardDeps = {
   now?: () => Date;
   /** The cell API's handler, which the front server tries before the API. */
   cell?: CellHandler;
+  /** PBI 439's board for accepting a proposed rewrite. Unset, the API accepts none and answers 503, as it does today. */
+  rewrites?: RewriteDeps;
 };
 
 async function listen(server: Server): Promise<number> {
@@ -88,7 +91,7 @@ export async function startDashboard(d: DashboardDeps): Promise<Dashboard> {
   const jwks = await discoverJwks(provider.issuer);
   const api = apiApp({
     pool: d.pool, issuer: provider.issuer, audience: AUDIENCE, webhookSecret: d.webhookSecret ?? "pbi-19-webhook-secret",
-    repoHost: d.repoHost, readBlob: d.readBlob ?? (async () => null), env: d.env ?? {}, now: d.now,
+    repoHost: d.repoHost, readBlob: d.readBlob ?? (async () => null), env: d.env ?? {}, now: d.now, rewrites: d.rewrites,
     verify: keying(d.pool, bearerVerifier({ issuer: provider.issuer, audience: AUDIENCE, jwks })),
   });
   const toApi = getRequestListener(api.app.fetch);

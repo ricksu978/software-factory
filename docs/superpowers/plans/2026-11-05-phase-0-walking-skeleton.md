@@ -5512,12 +5512,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and no argv word containing the owner's token or any other control plane secret.
     - **Caps (PBI 519).**
       Each cell starts with `--label factory.cell=1`,
+      `--cpus 2` (PBI 548),
       `--memory 4g`,
       `--memory-swap 4g` and `--pids-limit 4096`,
       from `CELL_CAPS` in `src/scheduler/launcher.ts`,
       the same for a fresh cell and a resumed one.
       4 GiB is a cell's memory in Azure,
       and with swap equal to it a cell can't swap past its memory cap.
+      2 CPUs is a cell's CPUs in Azure,
+      so one cell's suite can't take the Docker VM's CPUs from the cells beside it.
+      A Docker that refuses a limit fails the start with its reason,
+      and the launcher never retries without the limit.
       A full `npm run bdd` fits under it in 2 BDD workers,
       which `cell/Dockerfile` sets with `ENV BDD_WORKERS=2`
       and `commandEnv` passes to the `dod.md` commands
@@ -7133,6 +7138,12 @@ from spec §6 rows 1 to 7:
   answering 403 when it's forbidden and 409 when it's ignored.
   `POST /v1/overrides` is for operators and `POST /v1/users` for owners,
   who name a user by an http or https issuer and a subject.
+  Every route that names an item,
+  in its path or as an override's `itemId`,
+  answers an id that isn't a uuid with 404 "no such item",
+  as it answers an unknown item,
+  before it sends any query (PBI 461).
+  An override with a kind that doesn't fit its scope or no reason is still 400 first.
   An override may be a factory WIP pin,
   kind `wip` with the limit as its value,
   which clears the pin before it.
