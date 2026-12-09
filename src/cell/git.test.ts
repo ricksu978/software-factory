@@ -83,6 +83,23 @@ describe("shellGit", () => {
     assert.equal(git(work, "rev-parse", "HEAD"), b);
   });
 
+  test("onTopOf replays a merge with its other parent, so the base it merged stays merged (PBI 614)", async () => {
+    const { pusher, work } = repos();
+    const g = shellGit(work, "feature");
+    const first = commit(work, "b.txt", "tests\n");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const base = commit(pusher, "m.txt", "main moves\n");
+    git(pusher, "push", "-q", "origin", "main");
+    git(work, "commit", "-q", "--amend", "-m", "b.txt, reworded");
+    git(work, "fetch", "-q", "origin", "main");
+    git(work, "merge", "-q", "--no-edit", "-m", "merge main", "origin/main");
+    const tree = git(work, "rev-parse", "HEAD^{tree}");
+    assert.deepEqual((await g.onTopOf(first)).map((c) => c.sha), [first]);
+    assert.deepEqual(git(work, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1), [first, base]);
+    assert.equal(git(work, "rev-parse", "HEAD^{tree}"), tree);
+    assert.equal(git(work, "log", "-1", "--format=%s"), "merge main");
+  });
+
   test("onTopOf changes nothing when the agent only added commits (PBI 614)", async () => {
     const { work } = repos();
     const g = shellGit(work, "feature");
