@@ -60,7 +60,8 @@ export type StageReport = {
   ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
   /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
-   * ran: in the cell, or in CI with the check's name and its run's URL. The attempt's message says the same for Floor.
+   * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
+   * when the gate ran in CI, the attempt's message names the check and its URL for Floor.
    */
   gate?: GateLine[];
 };
