@@ -567,6 +567,29 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.resume, null);
   });
 
+  test("Green's stop on running CI keeps its retry carry, and the next claim gets it with the wait (PBI 550)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 2, status: "started" })).status, 200);
+    const since = "2026-11-06T09:55:00.000Z";
+    const retryCarry = { tried: 1, findings: ["the check \"ci\" failed"] };
+    assert.equal((await post("/stage", { stageId: "green", attempt: 2, status: "stopped", ciPending: { sha: "f1x0001", since }, retryCarry, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "green", sha: "f1x0001", since });
+    assert.deepEqual(ctx.retry, { stageId: "green", ...retryCarry });
+  });
+
+  test("a stopped attempt with no ciPending stores no retry carry", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "stopped", retryCarry: { tried: 1, findings: [] } })).status, 200);
+    const s = (await db.pool.query("select retry_carry from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.equal(s.retry_carry, null);
+  });
+
   test("address's ciPending names the threads its addresser fixed, and the next claim's wait hands them back (PBI 515)", async () => {
     const cell = await claimed("address");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);

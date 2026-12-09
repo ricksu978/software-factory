@@ -13,6 +13,9 @@
 // that names a label reads the real commit it stands for, and a text that names the commit holds its first 7
 // characters.
 //
+// CI answers that no CI ran on a commit while Green runs, so Green's gate runs in the cell even when a Definition of
+// Done line names a `ci:` check (PBI 550), and CI passes on any commit afterwards, unless a step says otherwise.
+//
 // What "the cell ran" reads is the fake's log. Green's gate runs `bdd.run`, `commands.test` and `commands.lint` in
 // that order, so at Green's commit a run that comes after the gate's `commands.lint` run is the Definition of Done
 // check's. At a commit no gate ran at, every run is the check's. "Line N's command" stands for the commands its
@@ -192,6 +195,10 @@ function install(world: object): void {
     config.commands.test = m.test;
     config.commands.lint = m.lint;
   };
+  // Green's gate runs in the cell here. Since PBI 550 a Definition of Done that names a `ci:` check, as this repo's line 1
+  // does, moves the gate to CI on Green's pushed commit, unless no CI ran there. So while Green runs, no CI has run.
+  const ci = c.checks;
+  c.checks = async (s: string) => (c.stage === "green" ? "none" : ci ? ci(s) : "success");
   let selfRounds = 0;
   c.agent = async (a, base) => {
     const judge = String(a.prompt).startsWith("# Definition of Done");

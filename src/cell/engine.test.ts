@@ -947,6 +947,174 @@ describe("runCell", () => {
     assert.ok(h.calls.findIndex((c) => c.route === "/checks" && c.body.sha === "f1x0001") < greenAt);
   });
 
+  // PBI 550: a Definition of Done that names a CI check moves Green's gate to CI on Green's pushed commit.
+  describe("Green's gate on CI (PBI 550)", () => {
+    const RUN_URL = "https://github.com/acme/app/actions/runs/7001";
+    /** A harness at green whose DoD line names the check "ci", whose gate commands leave a mark in `root` when they run. */
+    const onCi = (o: { ctx?: Partial<CellContext>; deps?: Partial<CellDeps>; dod?: string } = {}) => {
+      // Each of Green's own calls commits, so a fix moves the head on from the commit CI failed on.
+      let n = 0;
+      const h = harness({ nextStage: "green", ctx: { prNumber: null, ...o.ctx }, deps: o.deps, script: (a, stage) => {
+        if (stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")) {
+          writeFileSync(join(a.cwd, "app.txt"), `green ${++n}\n`);
+          git(a.cwd, "commit", "-qam", `green ${n}`);
+        }
+      } });
+      const mark = (name: string) => `touch "${fwd(join(h.root, name))}"`;
+      h.deps.config.bdd.run = `${mark("bdd-ran")} && ${h.deps.config.bdd.run}`;
+      h.deps.config.commands = { test: mark("test-ran"), lint: mark("lint-ran") };
+      h.deps.policies.dod = policy("dod", o.dod ?? "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const ran = () => ["bdd-ran", "test-ran", "lint-ran"].filter((f) => existsSync(join(h.root, f)));
+      return { h, ran };
+    };
+    const ciAnswers = (h: ReturnType<typeof harness>, status: (sha: string) => "pending" | "success" | "failure" | "none", failing: string[] = []) => {
+      h.deps.api.checks = async (sha) => {
+        h.calls.push({ route: "/checks", body: { sha } });
+        const s = status(sha);
+        return s === "failure" ? { status: s, failedChecks: [{ name: "ci", url: RUN_URL, log: "Failed scenarios:\n" }] } : { status: s, failedChecks: [] };
+      };
+      h.deps.api.ciChecks = async (sha) => {
+        const s = status(sha);
+        if (s === "none") return null;
+        return [{ name: "ci", conclusion: s, url: RUN_URL, failingTests: s === "failure" ? failing : [] }];
+      };
+    };
+    const greenOwn = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.stage === "green" && !a.agent && a.mode !== "judge" && !a.prompt.startsWith("# Definition of Done"));
+
+    test("Green pushes its commit, runs no gate command, and ends its claim stopped while CI on it runs, charging nothing", async () => {
+      const t0 = Date.parse("2026-12-06T09:00:00Z");
+      const { h, ran } = onCi({ deps: { now: () => new Date(t0) } });
+      ciAnswers(h, () => "pending");
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(ran(), [], "no gate command ran in the cell");
+      const head = git(h.dir, "rev-parse", "HEAD");
+      assert.equal(git(h.origin, "rev-parse", BRANCH), head, "Green's commit is on origin");
+      const stop = stopReport(h, "green");
+      assert.equal(stop.status, "stopped");
+      assert.deepEqual(stop.ciPending, { sha: head, since: "2026-12-06T09:00:00.000Z" });
+      assert.equal(stop.retryCarry, undefined);
+      assert.deepEqual(h.transitions(), []);
+      assert.ok(!h.calls.some((c) => c.route === "/policy-results"), "no DoD check before CI has judged the commit");
+    });
+
+    test("a DoD that names its CI check on a later line moves the gate to CI too", async () => {
+      const { h, ran } = onCi({ dod: "- [ ] Prose holds. `run: true`\n- [ ] Tests pass. `run: npm test` `ci: ci`\n" });
+      ciAnswers(h, () => "pending");
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(ran(), []);
+    });
+
+    test("the next claim, once CI passed, checks the DoD at the commit without Green's agent, and the gate's lines pass on the check", async () => {
+      const { h, ran } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      ciAnswers(h, () => "success");
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(greenOwn(h), [], "Green's agent didn't run");
+      assert.deepEqual(ran(), [], "no gate command ran in the cell");
+      const dod = h.calls.find((c) => c.route === "/policy-results" && c.body.file === "dod" && c.body.stageId === "green")!.body;
+      assert.equal(dod.checkedSha, head);
+      assert.equal(dod.verdicts[0].status, "passed");
+      assert.match(dod.verdicts[0].reason, /CI check "ci" passed/);
+      const passed = stopReport(h, "green");
+      assert.equal(passed.status, "passed");
+      assert.deepEqual(passed.gate.map((g: any) => [g.line, g.status]), [["bdd.run", "passed"], ["commands.test", "passed"], ["commands.lint", "passed"]]);
+      for (const g of passed.gate) {
+        assert.match(g.reason, /"ci"/);
+        assert.ok(g.reason.includes(RUN_URL), g.reason);
+      }
+    });
+
+    test("the next claim, once CI failed, runs Green's agent with the failing scenarios and the run's link, and pushes the fix", async () => {
+      const { h, ran } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      ciAnswers(h, (sha) => (sha === head ? "failure" : "pending"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "stopped");
+      const own = greenOwn(h);
+      assert.equal(own.length, 1);
+      assert.match(own[0]!.prompt, /Totals include VAT/);
+      assert.ok(own[0]!.prompt.includes(RUN_URL));
+      assert.deepEqual(ran(), []);
+      const fix = git(h.dir, "rev-parse", "HEAD");
+      assert.notEqual(fix, head);
+      assert.equal(stopReport(h, "green").ciPending.sha, fix);
+      const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "failed");
+      assert.equal(failed.length, 1, "the attempt that read the failure fails");
+      assert.equal(failed[0]!.body.ciFailure.sha, head);
+    });
+
+    test("a stop on running CI after a failed try carries Green's spent tries and findings to the next claim", async () => {
+      const { h } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      ciAnswers(h, (sha) => (sha === head ? "failure" : "pending"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "stopped");
+      const stop = stopReport(h, "green");
+      assert.equal(stop.retryCarry.tried, 1, "the try that read CI's failure is spent; the one CI now runs on isn't yet");
+      assert.ok(stop.retryCarry.findings.some((f: string) => f.includes("Totals include VAT")));
+    });
+
+    test("Green whose CI keeps failing across claims runs out of retries instead of looping", async () => {
+      const { h } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      h.deps.ctx.retry = { stageId: "green", tried: 3, findings: ["CI check \"ci\" failed"] };
+      const base = git(h.dir, "rev-parse", "origin/main");
+      ciAnswers(h, (sha) => (sha === base ? "success" : "failure"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "failed");
+      const last = h.transitions().at(-1)!;
+      assert.equal(last.event, "retries_exhausted");
+      assert.match(last.question.body, /Green failed after 4 attempts/);
+      assert.deepEqual(greenOwn(h), [], "no agent run past the budget");
+    });
+
+    test("CI that passed on Green's commit, with its checks unreadable, leaves the gate to the cell", async () => {
+      const { h, ran } = onCi();
+      ciAnswers(h, () => "success");
+      h.deps.api.ciChecks = async () => { throw new Error("GitHub answered 502"); };
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(ran(), ["bdd-ran", "test-ran", "lint-ran"]);
+      const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+      assert.match(passed.message, /couldn't be read/);
+      assert.ok(passed.gate.every((g: any) => /in the cell/.test(g.reason)));
+    });
+
+    test("the next claim, with CI still running 60 minutes after the push, asks the pending-CI question without Green's agent", async () => {
+      const since = new Date(Date.now() - 60 * 60_000).toISOString();
+      const { h, ran } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since };
+      ciAnswers(h, () => "pending");
+      h.deps.api.pendingChecks = async () => ["ci"];
+      assert.equal(await h.run(), "waiting");
+      const [blocked] = h.transitions();
+      assert.equal(blocked.event, "blocked");
+      assert.match(blocked.question.body, /ci/);
+      assert.deepEqual(greenOwn(h), []);
+      assert.deepEqual(ran(), []);
+    });
+
+    test("CI that never ran on Green's commit leaves the gate to the cell", async () => {
+      const { h, ran } = onCi();
+      // No CI on Green's commit, and CI passes on the PR's head once open-pr pushes it.
+      let reads = 0;
+      ciAnswers(h, () => (reads++ === 0 ? "none" : "success"));
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(ran(), ["bdd-ran", "test-ran", "lint-ran"]);
+      assert.match(h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body.message, /no CI ran/i);
+    });
+
+    test("a DoD that names no CI check keeps the gate in the cell, and reports its lines", async () => {
+      const { h, ran } = onCi({ dod: "- [ ] Tests pass. `run: true`\n" });
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(ran(), ["bdd-ran", "test-ran", "lint-ran"]);
+      const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+      assert.deepEqual(passed.gate.map((g: any) => g.line), ["bdd.run", "commands.test", "commands.lint"]);
+      assert.match(passed.gate[0].reason, /in the cell/);
+    });
+  });
+
   test("a CI refusal while the PR is still open fails the attempt with the refusal, as before", async () => {
     const h = harness({ nextStage: "open-pr" });
     const last = refusedCi(h, { merged: false, open: true });
@@ -1349,10 +1517,13 @@ describe("runCell", () => {
     assert.match(kept, /the CI check "ci" that Definition of Done line 1 names was missing on [0-9a-f]{40}/);
   });
 
-  test("green with no PR never asks CI about a check, and runs the line's command (PBI 229)", async () => {
+  test("green with no PR whose gate ran in the cell never asks CI about a check, and runs the line's command (PBI 229)", async () => {
     const asked: string[] = [];
     const h = harness({ nextStage: "green", ctx: { prNumber: null } });
     h.deps.api.ciChecks = async (sha) => (asked.push(sha), [{ name: "ci", conclusion: "failure", url: "https://ci/3" }]);
+    // PBI 550: no CI ran on Green's commit, so its gate ran in the cell. CI passes on the PR's head later.
+    let reads = 0;
+    h.deps.api.checks = async () => ({ status: reads++ === 0 ? "none" : "success", failedChecks: [] });
     // A command Green's gate didn't run, so the line isn't passed on the gate's run (PBI 389).
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: echo ok` `ci: ci`\n");
     assert.equal(await h.run(), "done");
