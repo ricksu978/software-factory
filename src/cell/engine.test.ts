@@ -3247,3 +3247,30 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.match(next.prompt, /^# Green[\s\S]*`npm test`.*exited 0/);
   });
 });
+
+describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
+  test("a person's commit an agent fetched is never counted as the engine's, so the push is rejected rather than undoing it", async () => {
+    let person = "";
+    const h = harness({ script: async (_a, stage) => {
+      if (stage !== "green" || person) return {};
+      const other = join(h.root, "person");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+      git(other, "config", "user.email", "p@example.com");
+      git(other, "config", "user.name", "p");
+      writeFileSync(join(other, "person.txt"), "the person's change\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "a person's change");
+      git(other, "push", "-q", "origin", BRANCH);
+      person = git(other, "rev-parse", "HEAD");
+      git(h.dir, "fetch", "-q", "origin");
+      writeFileSync(join(h.dir, "app.txt"), "green\n");
+      return {};
+    } });
+    await h.run().catch(() => undefined);
+    assert.ok(person, "the person pushed during green");
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", person, BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:person.txt`), "the person's change");
+    const messages = h.calls.filter((c) => c.route === "/stage").map((c) => String(c.body.message ?? ""));
+    assert.ok(!messages.some((m) => m.includes("The agent rewrote")), "no attempt says the agent rewrote the person's commit");
+  });
+});

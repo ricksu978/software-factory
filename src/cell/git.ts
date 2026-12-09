@@ -31,8 +31,9 @@ export type Git = {
    */
   branchHead(fence?: RetryFence): Promise<string | null>;
   /**
-   * PBI 614: the commit the run's branch points at on origin as this checkout last saw it, by its clone or its own
-   * last push, read without talking to origin. Null when origin had no such branch.
+   * PBI 614: the commit the checkout's remote-tracking ref for the run's branch points at, read without talking to
+   * origin. Null when origin had no such branch. Any fetch moves that ref, so the engine reads it once, before any
+   * agent runs, and keeps its own record after that.
    */
   pushedTip(): Promise<string | null>;
   /**

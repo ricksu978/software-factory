@@ -921,6 +921,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // progress, but a fenced-off one pushes nothing. It ends a push's or fetch's network retries and kills the git
   // child, since another cell may own the branch by the time a retry would run (PBI 259).
   const fence = new AbortController();
+  // PBI 614: the branch's tip on origin as this engine knows it, from the clone, read before any agent ran, and from
+  // each of its own pushes. An agent's `git fetch` moves the checkout's remote-tracking ref, so that ref would count a
+  // person's commit as the engine's own; this record never does.
+  let pushedTip = await git.pushedTip();
 
   // The lease renewal loop. stop:true aborts the agent, and a 409 or 3 failed renewals in a row end the run.
   // `restarting` holds the latest lease answer's word on a restart being prepared. It never cuts a stage short: the
@@ -1031,7 +1035,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // push stays one command however long the retries run (PBI 259).
   const push = async () => {
     await guard();
+    const head = await git.head();
     await git.push({ signal: fence.signal, beforeRetry: guard });
+    pushedTip = head;
   };
 
   /** Starts the stage's next attempt and returns its number. */
@@ -1171,7 +1177,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // stage's push is a fast-forward. The attempt's message names the commits it rewrote. An agent that only added
   // commits has its branch left as it is.
   const keepPushed = async () => {
-    const tip = await git.pushedTip();
+    // Only commits the engine itself pushed count: a person's commit an agent fetched is left out, so its push is
+    // rejected as before rather than undoing the person's change.
+    const tip = pushedTip;
     if (!tip) return;
     const lost = await git.onTopOf(tip);
     if (!lost.length || !current) return;
@@ -2482,7 +2490,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     // A retry checks the lease again, and a lease lost meanwhile ends the retries, as before the first try.
     const leased = async () => { await api.lease(); };
+    const head = await git.head();
     const pushed = await git.push({ signal: fence.signal, beforeRetry: leased }).then(() => true, (e) => { console.error("pushing the work in progress failed:", e); return false; });
+    if (pushed) pushedTip = head;
     return { leased: true, pushed };
   }
 
