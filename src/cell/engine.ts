@@ -2481,14 +2481,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (conflict.length) {
       await begin("merge");
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, pushedNote));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];
       for (const p of conflict) if (existsSync(join(dir, p)) && marked.test(await readFile(join(dir, p), "utf8"))) left.push(p);
       if (left.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${left.join(", ")}`);
+      // PBI 614: an agent that settled the conflict by rebasing onto the base or amending a pushed commit has its work
+      // put back on top of the pushed tip, which drops the base as a parent. The mergeAt below records the base merge
+      // again, keeping the agent's side where a hunk conflicts, since that side is already its resolution.
+      const rewrote = await keepPushed();
       await git.commitAll(`merge ${ctx.base}`);
-      const again = await git.mergeAt(ctx.base, baseAt);
+      const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
       await end("passed");
     }

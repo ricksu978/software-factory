@@ -14,9 +14,10 @@ export type Git = {
   fetchBase(base: string, fence?: RetryFence): Promise<string>;
   /**
    * Merges `commit`, the base as `fetchBase` fetched it, into the branch, without fetching again (PBI 331). Returns the
-   * paths still in conflict, empty when the merge is clean or the commit is already merged.
+   * paths still in conflict, empty when the merge is clean or the commit is already merged. With `keepOurs`, a hunk
+   * that conflicts takes the branch's side, as when the branch already holds an agent's resolution (PBI 614).
    */
-  mergeAt(base: string, commit: string): Promise<string[]>;
+  mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;
   /** Commits every change, deletions included. Returns HEAD, unchanged when there's nothing to commit. */
   commitAll(msg: string): Promise<string>;
   /**
@@ -98,12 +99,12 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       await remote(fence, "fetch", "-q", "origin", base);
       return git("rev-parse", `origin/${base}^{commit}`);
     },
-    async mergeAt(base, commit) {
+    async mergeAt(base, commit, keepOurs = false) {
       // A merge an agent left half done is still a conflict, whatever the base holds now.
       const left = await unmerged();
       if (left.length) return left;
       try {
-        await git("merge", "-q", "--no-edit", "-m", `Merge origin/${base} at ${commit.slice(0, 7)}`, commit);
+        await git("merge", "-q", "--no-edit", ...(keepOurs ? ["-X", "ours"] : []), "-m", `Merge origin/${base} at ${commit.slice(0, 7)}`, commit);
         return [];
       } catch (e) {
         const paths = await unmerged();

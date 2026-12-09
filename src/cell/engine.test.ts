@@ -3462,6 +3462,27 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
   });
 
+  test("a merge pass that rebases the branch onto the base is told pushed commits stay, and its push is a fast-forward", async () => {
+    let pushed = "";
+    const h = harness({ conflict: true, script: (a, stage) => {
+      if (stage !== "merge" || !a.prompt.includes("merge conflict")) return;
+      pushed = git(a.cwd, "rev-parse", "HEAD");
+      git(a.cwd, "merge", "--abort");
+      try { git(a.cwd, "rebase", "-q", "origin/main"); } catch { /* the rebase stops on the conflict */ }
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "-c", "core.editor=true", "rebase", "--continue");
+    } });
+    assert.equal(await h.run(), "done");
+    const merge = h.agentCalls.find((a) => a.stage === "merge")!;
+    assert.match(merge.prompt, /## Commits already on GitHub/);
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", pushed, BRANCH);
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", "main", BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "both sides");
+    const ended = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed");
+    assert.match(String(ended?.body.message ?? ""), /The agent rewrote commits already pushed to the branch on GitHub/);
+  });
+
   test("a person's commit an agent fetched is never counted as the engine's, so the push is rejected rather than undoing it", async () => {
     let person = "";
     const h = harness({ script: async (_a, stage) => {
