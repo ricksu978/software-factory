@@ -84,3 +84,11 @@ jobs:
         run: npm test
       - if: steps.scope.outputs.docs_only != 'true'
         run: npm run bdd -- --tags "not @local"
+      # The scenario report (src/bdd/run.ts writes it), kept when the scenarios fail too, so the factory can judge a
+      # commit's scenarios from this run in place of running the suite again in a cell.
+      - if: always() && steps.scope.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bdd-report
+          path: reports/bdd.ndjson
+          retention-days: 14
