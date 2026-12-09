@@ -1,5 +1,5 @@
 @pbi-559
-Feature: Every cell runs its BDD suite in two workers, so a run fits in the cell's 4 GiB
+Feature: Every cell runs its BDD suite in two workers, so a run fits in the cell's memory cap
   `npm run bdd` runs the suite in as many workers as the worker count setting, BDD_WORKERS, says, and in 4 when
   nothing sets it (PBI 390). A cell sets nothing today, so every cell runs the suite in 4 workers, and 4 workers
   together need more memory than the cell's 4 GiB.

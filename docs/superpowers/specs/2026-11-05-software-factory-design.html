@@ -8029,10 +8029,6 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     2 GiB over a cell's memory in Azure,
 
-    since at Red and Green the stage's agent and the test runs it starts sit beside the gate's suite
-
-    (at 4 GiB the kernel killed #614's Red three times),
-
     with no swap past it,
 
     its CPU limit is 2 CPUs,
@@ -8042,6 +8038,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and its process cap is 4096,
 
     the same for every cell.
+
+    At Red and Green the stage's agent and the test runs it starts sit beside the gate's suite,
+
+    and at 4 GiB the kernel killed #614's Red three times.
 
     <code>docker inspect</code> on a running cell shows the CPU and memory limits.
 
