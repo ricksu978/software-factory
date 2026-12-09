@@ -5,7 +5,9 @@
 // Reused steps: "{string} is up" is PBI 6's; "a browser starts sign-in for the {string} client with a redirect back to
 // {string}" is PBI 169's; "I open {string} with no session", "I'm sent to Keycloak's sign-in page on port {int}",
 // "I sign in there as the test owner", "I'm back on {string} signed in" and "the Floor shows" are PBI 281's.
-// Given and When record what they find. Every assertion is in a Then.
+// "Keycloak refuses with an invalid redirect error" and "Keycloak shows its sign-in page rather than an invalid
+// redirect error" are PBI 169's: the sign-out When saves Keycloak's answer where they read it.
+// Given and When record what they find, except the signed-in Given, which checks the sign-in landed back on 7400.
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import {
@@ -28,18 +30,6 @@ import {
 const long = { timeout: 600_000 };
 
 type Json = Record<string, any>;
-type Page = { status: number; body: string } | null;
-
-type Ctx = {
-  /** Keycloak's answer to the sign-out request. */
-  signOut?: Page;
-};
-
-function ctx(world: object): Ctx {
-  const w = world as { pbi482?: Ctx };
-  w.pbi482 ??= {};
-  return w.pbi482;
-}
 
 function dashboard(world: object, id: string): Json {
   const cl = client(needRealm(pbi169(world)), id);
@@ -162,7 +152,6 @@ Then("the {string} client accepts post-logout redirects to {string}", function (
 
 // ---- Keycloak live on 7430 (@local) ----
 
-const INVALID_REDIRECT = /invalid[^<]{0,40}redirect|redirect_uri/i;
 const SIGN_IN_FORM = /id="kc-form-login"|name="password"/;
 
 Given("the test owner is signed in through the {string} client", long, async function (_id: string) {
@@ -170,10 +159,10 @@ Given("the test owner is signed in through the {string} client", long, async fun
   const c = pbi281(this);
   c.jar.clear();
   const page = await follow(c, "http://localhost:7400/auth/login");
-  if (failed(page.reply)) return;
+  assert.ok(!failed(page.reply), `${page.url}: ${describeOutcome(page.reply)}`);
   const html = page.reply.body.toString("utf8");
   const action = /<form[^>]*action="([^"]+)"/.exec(html)?.[1]?.replace(/&amp;/g, "&");
-  if (!action) return;
+  assert.ok(action, `${page.url} has no sign-in form`);
   const owner = testOwner();
   const to = new URL(action, page.url).href;
   const posted = await browse(c, to, {
@@ -181,7 +170,9 @@ Given("the test owner is signed in through the {string} client", long, async fun
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: Buffer.from(new URLSearchParams({ username: owner.username, password: owner.password, credentialId: "" }).toString()),
   });
-  await follow(c, to, posted);
+  const back = await follow(c, to, posted);
+  assert.ok(!failed(back.reply), `${back.url}: ${describeOutcome(back.reply)}`);
+  assert.equal(new URL(back.url).origin, "http://localhost:7400", `signing in ended on ${back.url}, not back on 7400`);
 });
 
 When("the browser asks Keycloak to sign the test owner out and send them back to {string}", long, async function (url: string) {
@@ -189,22 +180,8 @@ When("the browser asks Keycloak to sign the test owner out and send them back to
   loadRealm(c169);
   const q = new URLSearchParams({ client_id: "dashboard", post_logout_redirect_uri: `${url}/` });
   const r = await browse(pbi281(this), `${realmUrl(c169.realm ?? null)}/protocol/openid-connect/logout?${q}`);
-  ctx(this).signOut = failed(r) ? null : { status: r.status, body: r.body.toString("utf8") };
-});
-
-Then("Keycloak refuses with an invalid redirect error", function () {
-  // Sign-out's answer if the scenario asked to sign out, else PBI 169's sign-in answer.
-  const answer = ctx(this).signOut !== undefined ? ctx(this).signOut : pbi169(this).signIn;
-  assert.ok(answer, "Keycloak never answered");
-  assert.equal(answer.status, 400, `Keycloak answered ${answer.status}`);
-  assert.match(answer.body, INVALID_REDIRECT, "Keycloak's answer isn't an invalid redirect error");
-});
-
-Then("Keycloak shows its sign-in page rather than an invalid redirect error", function () {
-  const answer = pbi169(this).signIn;
-  assert.ok(answer, "Keycloak never answered");
-  assert.equal(answer.status, 200, `Keycloak answered ${answer.status}`);
-  assert.match(answer.body, SIGN_IN_FORM, "Keycloak's answer isn't its sign-in form");
+  // Saved where PBI 169's "Keycloak refuses with an invalid redirect error" reads Keycloak's answer.
+  c169.signIn = failed(r) ? null : { status: r.status, body: r.body.toString("utf8") };
 });
 
 When("I sign in on Keycloak's sign-in page as the test owner with a wrong password", long, async function () {

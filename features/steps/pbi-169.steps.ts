@@ -472,14 +472,15 @@ Then("the token's {string} claim is the realm's issuer on port {int}", function 
 
 Then("Keycloak shows its sign-in page rather than an invalid redirect error", function () {
   const s = ctx(this).signIn;
-  assert.ok(s, "Keycloak never answered the sign-in request");
-  assert.doesNotMatch(s.body, /invalid parameter: redirect_uri/i, "Keycloak refused the redirect");
+  assert.ok(s, "Keycloak never answered");
+  assert.doesNotMatch(s.body, /invalid parameter: redirect_uri|invalid redirect uri/i, "Keycloak refused the redirect");
   assert.equal(s.status, 200, `Keycloak answered ${s.status}`);
   assert.match(s.body, /kc-form-login|id="kc-login"/, "Keycloak's answer isn't its sign-in page");
 });
 
 Then("Keycloak refuses with an invalid redirect error", function () {
   const s = ctx(this).signIn;
-  assert.ok(s, "Keycloak never answered the sign-in request");
-  assert.match(s.body, /invalid parameter: redirect_uri/i, `Keycloak answered ${s.status} without an invalid redirect error`);
+  assert.ok(s, "Keycloak never answered");
+  // Sign-in says "invalid parameter: redirect_uri"; sign-out says "Invalid redirect uri".
+  assert.match(s.body, /invalid parameter: redirect_uri|invalid redirect uri/i, `Keycloak answered ${s.status} without an invalid redirect error`);
 });
