@@ -4079,6 +4079,12 @@ Feature: Export invoices to CSV
 
     only single scenarios with the repo's <code>bdd.run</code> and a <code>--tags</code> filter, or single test files.
 
+    That holds in every self-review claim, including one that starts after a hand-back and runs no gate.
+
+    Its brief then names Green's gate run at the reviewer's head from an earlier claim, or the <code>dod.md</code> <code>ci:</code> check that passed on that head.
+
+    When neither passed there, it says the suite has no pass on record at that head, and still tells the reviewer to run no full suite.
+
     A fix commit from self-review gets the full suite once, in open-pr's Definition of Done check,
 
     and CI runs it again on the PR's head,
