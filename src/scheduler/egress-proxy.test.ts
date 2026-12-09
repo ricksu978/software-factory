@@ -144,4 +144,25 @@ describe("egress proxy", () => {
       defaults.kill();
     }
   });
+  // The BDD step that starts a scenario's proxy (PBI 466) counts it up only once the proxy it started says it listens
+  // on the port it was given, so another program answering on that port can't pass for the proxy.
+  test("once it listens, the proxy says which port it listens on", async () => {
+    // Another process can take the free port before the proxy binds it, as startProxy notes, so try another then.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const port = await freePort();
+      const child = spawn(process.execPath, [script], { env: { ...process.env, EGRESS_PORT: String(port) }, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout?.on("data", (d) => (out += String(d)));
+      child.stderr?.on("data", (d) => (out += String(d)));
+      try {
+        for (let i = 0; i < 300 && child.exitCode === null && !/listening on port/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
+        if (/EADDRINUSE/.test(out)) continue;
+        assert.match(out, new RegExp(`the egress proxy is listening on port ${port}\\b`));
+        return;
+      } finally {
+        child.kill();
+      }
+    }
+    assert.fail("every free port the proxy was given was taken");
+  });
 });
