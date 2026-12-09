@@ -48,4 +48,12 @@ describe("an item's policy results as its page shows them (PBI 339)", dbTest, ()
     await check(id, "2026-11-28T10:00:00Z", [[0, "The factory doesn't know this item's repo", "failed", "x"]]);
     assert.deepEqual(await shown(id), [["The factory doesn't know this item's repo", "failed", "x"], ["One", "failed", "too big"], ["Two", "passed", ""]]);
   });
+
+  test("a line the file no longer has shows nothing once a newer check judged the current lines (PBI 478)", async () => {
+    const id = await item();
+    await check(id, "2026-11-28T09:00:00Z", [[1, "One", "passed", ""], [2, "Two", "passed", ""], [3, "Three", "failed", "no owner"]]);
+    await check(id, "2026-11-28T10:00:00Z", [[1, "One", "passed", ""], [2, "Three", "passed", ""]]);
+    await check(id, "2026-11-28T11:00:00Z", [[0, "readiness flag", "failed", "a password"]]);
+    assert.deepEqual(await shown(id), [["readiness flag", "failed", "a password"], ["One", "passed", ""], ["Three", "passed", ""]]);
+  });
 });
