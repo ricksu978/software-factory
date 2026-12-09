@@ -61,4 +61,8 @@ server.on("connect", (req, socket, head) => {
   socket.on("close", () => up.destroy());
 });
 
-server.listen(Number(process.env.EGRESS_PORT ?? 3128));
+// The startup line names the port the proxy itself bound, so whoever started it can tell its proxy from another program
+// on that port (PBI 466). A port another program holds fails the listen with EADDRINUSE, and the proxy exits.
+server.listen(Number(process.env.EGRESS_PORT ?? 3128), () => {
+  console.log(`the egress proxy is listening on port ${server.address().port}`);
+});
