@@ -4087,6 +4087,42 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Where the full suite passed, after a hand-back (PBI 680).</b>
+
+    A run can be handed back at a stage boundary, under a drain or a restart being prepared, and claimed again from self-review.
+
+    That claim has no gate run of its own,
+
+    so Green's passed attempt reports its gate run to the cell API,
+
+    and each later claim's context hands back every one, oldest first.
+
+    A self-review claim with no gate run of its own looks once, as the stage starts, for where the full suite passed at the commit under review.
+
+    An earlier claim's gate run at that commit comes first.
+
+    Next comes a CI check that a <code>dod.md</code> <code>ci:</code> line names and that passed on that commit, with its URL.
+
+    A gate run or a check at any other commit stands in for nothing,
+
+    and so does a check that failed, is pending or was cancelled.
+
+    The brief names what it found and tells the reviewer to run no full suite.
+
+    When it found nothing, the brief still tells the reviewer to run no full suite,
+
+    and says the Definition of Done check will run it.
+
+    It allows single scenarios and single test files either way.
+
+    A claim whose own gate passed gets the brief PBI 389 gave it.
+
+    The earlier gate run stands in only in the brief:
+
+    the Definition of Done check in that claim runs its lines as before.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Defaults.</b>
 
     The factory ships each default under <code>policy/</code> in its own repo,

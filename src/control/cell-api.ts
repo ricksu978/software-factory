@@ -7,6 +7,7 @@ import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
+import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr } from "../core/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
@@ -63,6 +64,20 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
   return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
+}
+
+/**
+ * Reads a passed `/stage` report's `gateRun` (PBI 680): the commit Green's gate passed at, its commands, at most 10, each
+ * cut to 2,000 characters, and the counts of scenarios that passed and failed.
+ */
+export function gateRunOf(v: unknown): GateRun {
+  const g = v as { sha?: unknown; commands?: unknown; passed?: unknown; failed?: unknown } | null;
+  const count = (n: unknown) => Number.isInteger(n) && (n as number) >= 0;
+  const isText = (x: unknown): x is string => typeof x === "string";
+  if (!g || typeof g !== "object" || !isText(g.sha) || g.sha === "" || !Array.isArray(g.commands) || !g.commands.every(isText) || !count(g.passed) || !count(g.failed)) {
+    throw new BadRequest("gateRun must be { sha, commands, passed, failed }");
+  }
+  return { sha: g.sha.slice(0, 64), commands: (g.commands as string[]).slice(0, 10).map((c) => Array.from(c).slice(0, 2000).join("")), passed: g.passed as number, failed: g.failed as number };
 }
 
 /**
@@ -410,6 +425,12 @@ const routes: Record<string, Route> = {
     );
     const failedCiHeads: CiFailure[] = [];
     for (const r of failed.rows) if (!failedCiHeads.some((f) => f.sha === r.ci_failure.sha)) failedCiHeads.push(r.ci_failure);
+    // PBI 680: each gate run a passed attempt reported, oldest first, so a self-review claim after a hand-back can tell
+    // its reviewer where the full suite passed at the commit under review.
+    const gateRuns = (await c.query<{ gate_run: GateRun }>(
+      "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
+      [run.run_id],
+    )).rows.map((r) => r.gate_run);
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with LEASE_RAN_OUT, an attempt whose cell died (PBI 239). No stop cut that one short and it may
@@ -511,6 +532,7 @@ const routes: Record<string, Route> = {
       trustedLogins,
       stageAttempts: Object.fromEntries(attempts.rows.map((r) => [r.stage_id, r.attempt])),
       failedCiHeads,
+      gateRuns,
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
@@ -643,6 +665,8 @@ const routes: Record<string, Route> = {
     const ciFailure = body.ciFailure === undefined ? null : JSON.stringify(ciFailureOf(body.ciFailure, run.repo_url));
     // PBI 393: a failed attempt that ends its claim at the attempt boundary hands the next claim its tries and findings.
     const retryCarry = body.retryCarry === undefined || status !== "failed" ? null : JSON.stringify(retryCarryOf(body.retryCarry));
+    // PBI 680: only a passed attempt's gate run counts. A malformed one is turned down on a passed report.
+    const gateRun = body.gateRun === undefined || status !== "passed" ? null : JSON.stringify(gateRunOf(body.gateRun));
     // PBI 515: read before anything is written, so a malformed one changes nothing.
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
@@ -651,19 +675,19 @@ const routes: Record<string, Route> = {
     if (!isEffort(body.effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(", ")}`);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
-      body.effort];
+      body.effort, gateRun];
     const updated = await c.query(
       `update stage_run set status = $4, model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
-         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16
+         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb)`,
         values,
       );
     }

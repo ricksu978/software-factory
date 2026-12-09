@@ -985,6 +985,25 @@ A task that touches one of them follows this section and does not restate it.
       and allows single test files.
       A fix commit gets line 1 once in open-pr's check,
       and CI runs the suite again on the PR's head.
+    - **Where the full suite passed, after a hand-back (PBI 680).**
+      Green's passed `/stage` report carries its `GateRun` as `gateRun`.
+      The cell API checks its shape (`gateRunOf`), keeps it only on a passed report,
+      and stores it in `stage_run.gate_run` (migration 030).
+      `/context` hands back every stored one as `gateRuns`, oldest first.
+      A self-review stage with no gate run in its own claim builds its note once, as the stage starts.
+      `suitePassedAt` takes the last of `ctx.gateRuns` at `HEAD`.
+      With none, it takes the first `dod.md` `ci:` line whose check passed on `HEAD`,
+      read through `/ci-checks` and judged as `ciVerdict` judges it,
+      so a failed, pending or cancelled run stands in for nothing.
+      CI isn't read when an earlier gate run covers `HEAD`, or when `dod.md` names no check,
+      and a failed read counts as no check.
+      `handBackNote` writes a `## The full suite` section that names the gate run, with its command and counts,
+      or the check, with its `dod.md` line and URL.
+      With neither, it says the Definition of Done check will run the full suite.
+      Every version says not to run the full suite, and allows single scenarios and single test files.
+      A claim whose own gate passed keeps `gateNote` unchanged.
+      The earlier gate run isn't the `gate` of `checkDefinitionOfDone`,
+      so that claim's checks still run every line.
     - **Base failures (PBI 215).**
       A `run:` line that fails is run again,
       before the failure counts against the item,
