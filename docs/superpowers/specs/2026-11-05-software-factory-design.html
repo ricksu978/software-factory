@@ -8021,7 +8021,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the egress proxy and the other cells,
 
-    so each starts with a memory cap and a process cap (PBI 519).
+    so each starts with a memory cap and a process cap (PBI 519)
+
+    and a CPU limit (PBI 548).
 
     Its memory cap is 4 GiB,
 
@@ -8029,11 +8031,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     with no swap past it,
 
+    its CPU limit is 2 CPUs,
+
+    a cell's CPUs in Azure,
+
     and its process cap is 4096,
 
     the same for every cell.
 
-    A full run of the suite fits under both
+    <code>docker inspect</code> on a running cell shows the CPU and memory limits.
+
+    If Docker refuses a limit, the cell doesn't start,
+
+    and the factory never starts it without the limit.
+
+    A full run of the suite fits under all three
 
     in the 2 BDD workers the cell image sets (#548's measurement).
 

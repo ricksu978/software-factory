@@ -28,9 +28,11 @@ export const CELL_LABEL = "factory.cell";
  * (infra/main.bicep). A full `npm run bdd` fits in it at 2 BDD workers, 2,607 MiB anon peak by #548's measurement,
  * and 4 workers don't, so the cell image sets BDD_WORKERS=2 (cell/Dockerfile). Swap is capped at the memory cap, so a
  * cell can't swap past it. The process cap leaves room for the suite's worker threads, its Postgres servers and nested runs.
+ * PBI 548: each cell also gets 2 CPUs, a cell's CPUs in Azure, so one cell's suite can't take the Docker VM's CPUs from
+ * the cells beside it. A Docker that refuses either limit fails the start; no cell starts without them.
  */
-export const CELL_CAPS = { memory: "4g", pids: 4096 } as const;
-const capArgs = ["--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
+export const CELL_CAPS = { cpus: 2, memory: "4g", pids: 4096 } as const;
+const capArgs = ["--cpus", String(CELL_CAPS.cpus), "--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
 const PROXY = `http://${EGRESS}:3128`;
 const cellVars = ["RUN_ID", "ITEM_ID", "GENERATION", "RUN_TOKEN", "CONTROL_URL", "RESUME_FROM"];
 
