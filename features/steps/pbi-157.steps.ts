@@ -16,7 +16,7 @@
 // the worker lock.
 //
 // PBI 158's steps run these hooks and workers too, so the hooks run for @pbi-158, and its steps reach this file's context.
-// PBI 435's do as well, so they run for @pbi-435 too.
+// PBI 435's do as well, so they run for @pbi-435 too, and PBI 582's, for @pbi-582.
 //
 // Every worker these steps start in this process, PBI 156's single worker too, runs on a fake clock of its own
 // (PBI 396), made by features/support/worker-clocks.ts. A step that waited on the real clock for a tick, a poll or a
@@ -412,7 +412,7 @@ function started(c: Ctx): void {
 
 // ---- Hooks ----
 
-Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435", ...long }, async function () {
+Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582", ...long }, async function () {
   const c = ctx(this);
   const own = await ownPool("the worker");
   c.single = { ...own, log: logger("the worker") };
@@ -426,7 +426,7 @@ Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435", ...long }, async function () 
 
 const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
 
-After({ tags: "@pbi-157 or @pbi-158 or @pbi-435", ...long }, async function () {
+After({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582", ...long }, async function () {
   const c = ctx(this);
   const single = w156(this).worker;
   if (single && c.single) watch(single, c.single);
