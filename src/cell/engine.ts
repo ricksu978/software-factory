@@ -1185,7 +1185,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const lost = await git.onTopOf(tip);
     if (!lost.length) return "";
     const named = lost.map((c) => `${c.sha.slice(0, 7)} "${c.subject}"`).join(", ");
-    const note = `The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already on the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, as one new commit with its files unchanged, so the push is a fast-forward. ${lost.length === 1 ? "That commit stays" : "Those commits stay"} on the branch as ${lost.length === 1 ? "it was" : "they were"}, message and all.`;
+    const note = `The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already pushed to the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, as one new commit with its files unchanged, so the push is a fast-forward. ${lost.length === 1 ? "That commit stays" : "Those commits stay"} on the branch as ${lost.length === 1 ? "it was" : "they were"}, message and all.`;
     if (current) (current.notes ??= []).push(note);
     return note;
   };
@@ -1736,7 +1736,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       "No finding you hold open may ask for a change to a scenario, because the feature files are locked.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
     // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
-    const pushed = brief(pushedNote, "No finding you hold open may ask for a commit already on the branch on GitHub to be reworded, amended, squashed or otherwise rewritten, because no fix may rewrite one.");
+    const pushed = brief(pushedNote, "No finding you hold open may ask for a commit already pushed to the branch on GitHub to be reworded, amended, squashed or otherwise rewritten, because no fix may rewrite one.");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
     await begin("self-review");
     // PBI 365: findings carried to this stage, such as the note of a feature change request the Product Owner turned down.

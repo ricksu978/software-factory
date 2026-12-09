@@ -3270,7 +3270,7 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), git(h.dir, "rev-parse", "HEAD"));
     assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "half done");
     const stopped = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "stopped");
-    assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already on the branch on GitHub/);
+    assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already pushed to the branch on GitHub/);
   });
 
   test("a self-review fix pass that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
@@ -3286,8 +3286,8 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.equal(reviews, 2);
     const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
     assert.match(first!.prompt, /## Commits already on GitHub/);
-    assert.match(first!.prompt, /No finding you hold open may ask for a commit already on the branch on GitHub to be reworded/);
-    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already on the branch on GitHub/);
+    assert.match(first!.prompt, /No finding you hold open may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
     assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
   });
 
