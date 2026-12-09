@@ -1337,8 +1337,9 @@ aspire-apphost/apphost.mts         Aspire app host for Phase 0a, with aspire.con
 config/sources.yml                 the repos and boards migrate upserts
 .factory/config.yml, dod.md, dor.md   this repo's own policy as a target
 features/*.feature, features/steps/*.ts   Gherkin scenarios and step definitions
-.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push
-.github/workflows/deploy.yml       amd64 images to ACR, bicep deploy
+.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push, each run titled "CI - #<run number>"
+.github/workflows/deploy.yml       amd64 images to ACR, bicep deploy, each run titled "Deploy - #<run number>"
+.github/workflows/prose.yml        the prose lint on every push, each run titled "Prose - #<run number>"
 infra/main.bicep, infra/main.bicepparam
 db/migrations/001_init.sql
 src/core/states.ts                 state machine, pure
@@ -1427,6 +1428,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `startServer` in `src/http/server.ts` rejects when its port can't be listened on, so the failure reaches the step and the process doesn't crash on an unhandled "error" event.
   `startBff` in `features/steps/pbi-288.steps.ts` starts the BFF through it for PBI 288's, PBI 289's, PBI 278's and PBI 418's steps,
   and leaves the port the BFF is up on in the scenario's context, its `PORT` and its `BFF_ORIGIN`, which later steps call and restart it with.
+  PBI 466's `startScenarioProxy` in `features/steps/pbi-223.steps.ts` starts PBI 223's scenario's egress proxy through it too,
+  and leaves the port the proxy is up on in the scenario's context, which every later step calls.
+  The proxy's startup line, "the egress proxy is listening on port <port>", is what it reads to see that the proxy it started is the one listening.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.
@@ -1519,6 +1523,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
+  Keep `reports/bdd.ndjson` as the run's `bdd-report` artifact, whether the scenarios passed or failed,
+  so the factory can later judge a commit's scenarios from CI's run.
   Add `reports/` to `.gitignore`.
   Once `ci.yml` is on `main`,
   add its job to `main`'s required status checks beside `lint`.

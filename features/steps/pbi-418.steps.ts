@@ -13,33 +13,30 @@
 // The step is expected, after this item, to leave in c.port the port the BFF it started is up on, to say "never
 // answered on port <port>" when the BFF it started never comes up, and to fail with the BFF's output when the BFF exits
 // for any reason other than a taken port.
-// An "other program" is an HTTP server in this process that listens on every address of a port the step picked. It
-// records every call it gets and answers each one 200 with the header x-pbi-418-other, so a call it answered can't pass
-// for the BFF's. The BFF says which port it listens on in its startup line, "the BFF is listening on port <port>", and
+// An "other program" is start-step.steps.ts's, which PBI 466's scenarios share, as they share the Thens worded alike
+// for both, "the start step passes", "the start step fails" and "the other program received no call". The BFF says which port it listens on in its startup line, "the BFF is listening on port <port>", and
 // a Then that asks which port the BFF answers on reads that line from the BFF the scenario started.
 // The @local scenario runs `npm run bdd` in a scratch copy of the repo, as PBI 390's @local scenarios do, and reads each
 // run's report.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { answers, Browser, cleanUp, ctx as shared, signIn, startScenarioBff, type Ctx as Shared, type Seen, type StartHooks } from "./pbi-288.steps.ts";
 import { ctx as pbi390, runInScratch, type Run } from "./pbi-390.steps.ts";
 import { long } from "./pbi-8.steps.ts";
+import { MARK, startFailure, startStep, stopOthers, takePort, takenPorts, type Other, type StartStep } from "./start-step.steps.ts";
 
 const SILENT_BFF = join(process.cwd(), "features", "fixtures", "pbi-418-silent-bff.ts");
-const MARK = "x-pbi-418-other";
 const ownerRun = { timeout: 12 * 60 * 60_000 };
 
-type Other = { port: number; server: Server; calls: { method: string; path: string }[] };
 type Up = { port: number; bffRunning: boolean; heldByOther: boolean };
 type Ctx = {
   /** How many of the ports the step picks an other program takes, the first so many. */
   take: number;
   others: Other[];
   hooks: StartHooks;
-  /** How the start step ended: undefined while it hasn't run, null when it passed, the error when it failed. */
-  start?: Error | null;
+  /** How the start step ended, shared with start-step.steps.ts's Thens. */
+  step: StartStep;
   ups: Up[];
   /** The port the BFF was up on after the first start, before any restart. */
   firstPort?: number;
@@ -51,32 +48,17 @@ type Ctx = {
 
 function ctx(world: object): Ctx {
   const w = world as { pbi418?: Ctx };
-  w.pbi418 ??= { take: 0, others: [], hooks: {}, ups: [] };
+  const step = startStep(world);
+  w.pbi418 ??= { take: 0, others: step.others, step, hooks: {}, ups: [] };
   return w.pbi418;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 After({ tags: "@pbi-418", ...long }, async function () {
-  const c = (this as { pbi418?: Ctx }).pbi418;
   await cleanUp(shared(this));
-  for (const o of c?.others ?? []) await new Promise<void>((resolve) => o.server.close(() => resolve()));
+  await stopOthers(this);
 });
-
-/** Takes `port` with an HTTP server that records every call it gets. */
-async function takePort(c: Ctx, port: number): Promise<void> {
-  const o: Other = { port, server: createServer(), calls: [] };
-  o.server.on("request", (req, res) => {
-    o.calls.push({ method: req.method ?? "", path: req.url ?? "" });
-    res.writeHead(200, { [MARK]: "1", "content-type": "application/json" }).end("{}");
-  });
-  const err = await new Promise<Error | null>((resolve) => {
-    o.server.once("error", resolve);
-    o.server.listen({ port, exclusive: true }, () => resolve(null));
-  });
-  assert.ok(!err, `the other program couldn't take port ${port}: ${err?.message}`);
-  c.others.push(o);
-}
 
 function takeFirst(world: object, n: number): void {
   const c = ctx(world);
@@ -84,12 +66,10 @@ function takeFirst(world: object, n: number): void {
   let picks = 0;
   c.hooks.picked = async (port) => {
     picks += 1;
-    if (picks <= c.take) await takePort(c, port);
+    if (picks <= c.take) await takePort(c.step, port);
   };
   assert.ok(c.hooks.picked, "the other program isn't set to take a port");
 }
-
-const takenPorts = (c: Ctx) => c.others.map((o) => o.port);
 
 /** Waits up to `ms` for the BFF the scenario started to say which port it listens on, or to exit. */
 async function bffPort(s: Shared, ms = 10_000): Promise<number | undefined> {
@@ -112,17 +92,6 @@ async function runningOn(s: Shared): Promise<number> {
   assert.equal(s.port, port, `the BFF listens on port ${port}, but the scenario's later steps call port ${s.port}`);
   assert.ok(await answers(port), `nothing answers on port ${port}, the port the BFF says it listens on`);
   return port;
-}
-
-function startResult(c: Ctx): Error | null {
-  assert.ok(c.start !== undefined, "the start step never ran");
-  return c.start;
-}
-
-function startFailure(c: Ctx): Error {
-  const e = startResult(c);
-  assert.ok(e, "the start step passed");
-  return e;
 }
 
 // ---- Givens ----
@@ -168,16 +137,16 @@ When("the scenario starts its BFF against that provider as its issuer", long, as
   const hooks: StartHooks = {
     ...c.hooks,
     up: (port) => {
-      c.ups.push({ port, bffRunning: !!s.bff && s.bff.exit === undefined, heldByOther: takenPorts(c).includes(port) });
+      c.ups.push({ port, bffRunning: !!s.bff && s.bff.exit === undefined, heldByOther: takenPorts(c.step).includes(port) });
     },
   };
   try {
     await startScenarioBff(s, hooks);
-    c.start = null;
+    c.step.start = null;
     c.firstPort = s.port;
     c.firstBff = s.bff;
   } catch (e) {
-    c.start = e instanceof Error ? e : new Error(String(e));
+    c.step.start = e instanceof Error ? e : new Error(String(e));
   }
 });
 
@@ -205,15 +174,6 @@ When("the owner runs `npm run bdd -- --tags \"@pbi-288 or @pbi-289\"` {int} time
 
 // ---- Thens: the start step ----
 
-Then("the start step passes", function () {
-  const e = startResult(ctx(this));
-  assert.equal(e, null, `the start step failed: ${e?.message}`);
-});
-
-Then("the start step fails", function () {
-  startFailure(ctx(this));
-});
-
 Then("the BFF the scenario started is running", long, async function () {
   await runningOn(shared(this));
 });
@@ -229,7 +189,7 @@ Then("the BFF the scenario started answers on a port neither of the other progra
   const c = ctx(this);
   const port = await runningOn(shared(this));
   assert.equal(c.others.length, 2, `${c.others.length} other programs took a port`);
-  assert.ok(!takenPorts(c).includes(port), `the BFF answers on port ${port}, which another program took (${takenPorts(c).join(", ")})`);
+  assert.ok(!takenPorts(c.step).includes(port), `the BFF answers on port ${port}, which another program took (${takenPorts(c.step).join(", ")})`);
 });
 
 Then(
@@ -244,7 +204,7 @@ Then(
 );
 
 Then("the failure says the BFF the scenario started never answered on its port", function () {
-  const e = startFailure(ctx(this));
+  const e = startFailure(ctx(this).step);
   assert.match(e.message, /never answered on port \d+/, `the failure doesn't say the BFF never answered on its port: ${e.message}`);
 });
 
@@ -254,12 +214,12 @@ Then("the start step never counted the BFF as up", function () {
 });
 
 Then("the failure carries the BFF's output, which names the missing session key", function () {
-  const e = startFailure(ctx(this));
+  const e = startFailure(ctx(this).step);
   assert.match(e.message, /BFF_SESSION_KEY/, `the failure doesn't carry the BFF's output naming BFF_SESSION_KEY: ${e.message}`);
 });
 
 Then("the failure carries the BFF's output, which says the API address isn't an address", function () {
-  const e = startFailure(ctx(this));
+  const e = startFailure(ctx(this).step);
   assert.match(e.message, /API_URL .* isn't an address/, `the failure doesn't carry the BFF's output about API_URL: ${e.message}`);
 });
 
@@ -281,13 +241,6 @@ function bffAnswered(c: Ctx, port: number): void {
 Then("the BFF the scenario started answered that call", long, async function () {
   const c = ctx(this);
   bffAnswered(c, await runningOn(shared(this)));
-});
-
-Then("the other program received no call", function () {
-  const c = ctx(this);
-  assert.ok(c.others.length > 0, "no other program took a port");
-  const called = c.others.filter((o) => o.calls.length > 0).map((o) => `port ${o.port}: ${o.calls.map((x) => `${x.method} ${x.path}`).join(", ")}`);
-  assert.deepEqual(called, [], "the other program received calls");
 });
 
 Then("alice's sign-in succeeds", long, async function () {
@@ -320,7 +273,7 @@ Then("the BFF the scenario started again answers on the port the BFF first moved
   const c = ctx(this);
   const s = shared(this);
   assert.ok(c.firstPort !== undefined, "the first start never passed");
-  assert.ok(!takenPorts(c).includes(c.firstPort), `the BFF first came up on port ${c.firstPort}, the port the other program took, not one it moved to`);
+  assert.ok(!takenPorts(c.step).includes(c.firstPort), `the BFF first came up on port ${c.firstPort}, the port the other program took, not one it moved to`);
   assert.notEqual(s.bff, c.firstBff, "the BFF wasn't started again");
   assert.ok((s.spawns ?? 0) >= 2, "the BFF wasn't started again");
   const port = await runningOn(s);
