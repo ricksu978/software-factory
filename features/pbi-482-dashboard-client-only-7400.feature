@@ -23,7 +23,7 @@ Feature: Keycloak's dashboard client sends people back only to 7400
       When I read the realm import the AppHost gives Keycloak
       Then the "dashboard" client doesn't accept sign-in redirects to "http://localhost:7403"
 
-    @ac-1 @regression
+    @ac-1
     Scenario: No sign-in redirect address of the dashboard client lets in any port
       When I read the realm import the AppHost gives Keycloak
       Then no sign-in redirect address of the "dashboard" client is a wildcard that matches any host or port
