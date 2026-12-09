@@ -5702,7 +5702,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       in the viewer's time zone,
 
-      or that it's not yet re-checked (PBI 369).
+      or that it's not yet re-checked (PBI 369),
+
+      unless its issue is closed (PBI 474).
 
       Below "Production Line",
 
@@ -5729,6 +5731,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       through an operator's re-queue or the factory's re-check,
 
       and with no Failed item the list says "No item has failed" (PBI 337).
+
+      A Failed item whose issue is closed,
+
+      as completed or as not planned,
+
+      leaves the list by the end of the next poll and stays Failed,
+
+      and reopening the issue lists it again by the end of the next poll,
+
+      with when it last went to Failed and why (PBI 474).
 
       Updates live from the event log.
 
