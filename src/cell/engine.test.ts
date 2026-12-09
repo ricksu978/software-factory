@@ -1532,6 +1532,64 @@ describe("runCell", () => {
     assert.ok(!asked.includes(green.checkedSha), `green asked CI about ${green.checkedSha}`);
   });
 
+  // PBI 680: Green's passed report carries its gate run, and a self-review claim with no gate run of its own finds
+  // where the full suite passed at the commit under review.
+  test("green's passed report carries the gate run at the commit it pushed (PBI 680)", async () => {
+    const h = harness({ nextStage: "green" });
+    assert.equal(await h.run(), "done");
+    const passed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed");
+    assert.equal(passed.length, 1);
+    const g = passed[0].body.gateRun;
+    assert.ok(g, "green's passed report has no gateRun");
+    assert.deepEqual(g.commands, [h.deps.config.bdd.run, h.deps.config.commands.test, h.deps.config.commands.lint]);
+    assert.equal(g.failed, 0);
+    const greenCheck = h.calls.find((c) => c.route === "/policy-results" && c.body.stageId === "green")!.body;
+    assert.equal(g.sha, greenCheck.checkedSha);
+    assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId !== "green" && c.body.gateRun), "another stage reported a gate run");
+  });
+
+  const selfReviewBrief = (h: ReturnType<typeof harness>) => h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!.prompt;
+
+  test("a self-review claim names an earlier claim's gate run at its head and asks CI nothing (PBI 680)", async () => {
+    const asked: string[] = [];
+    let reviewing = false;
+    const h = harness({ nextStage: "self-review", script: (a) => { if (a.agent === "factory-self-reviewer") reviewing = true; } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.gateRuns = [{ sha: "beef002", commands: ["x", "y", "z"], passed: 1, failed: 0 }, { sha: head, commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 }];
+    h.deps.api.ciChecks = async (sha) => (reviewing || asked.push(sha), [{ name: "ci", conclusion: "success", url: "https://ci/7001" }]);
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");
+    await h.run();
+    const b = selfReviewBrief(h);
+    assert.ok(b.includes(`The full suite passed in Green's gate at ${head.slice(0, 7)}, in an earlier claim of this run: \`npm run bdd\` reported 12 scenarios passed and 0 failed`), b);
+    assert.match(b, /Don't run the full suite\./);
+    assert.ok(!b.includes("https://ci/7001"), b);
+    assert.deepEqual(asked, [], "self-review asked CI before its first round, though an earlier gate run covers the head");
+  });
+
+  test("a self-review claim with no gate run at its head names the passed check its Definition of Done names (PBI 680)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.gateRuns = [{ sha: "beef002", commands: ["x", "y", "z"], passed: 1, failed: 0 }];
+    h.deps.api.ciChecks = async (sha) => sha === head ? [{ name: "ci", conclusion: "success", url: "https://ci/7001" }] : null;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");
+    await h.run();
+    const b = selfReviewBrief(h);
+    assert.ok(b.includes(`The full suite passed in the CI check "ci" at ${head.slice(0, 7)}, which Definition of Done line 1 names: https://ci/7001`), b);
+    assert.match(b, /Don't run the full suite\./);
+  });
+
+  test("a self-review claim whose CI read fails says the Definition of Done check will run the full suite (PBI 680)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    let reads = 0;
+    // Only self-review's own read fails. The Definition of Done check after it reads CI as before.
+    h.deps.api.ciChecks = async () => { if (++reads === 1) throw new Error("503"); return null; };
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");
+    await h.run();
+    const b = selfReviewBrief(h);
+    assert.match(b, /Don't run the full suite: the Definition of Done check will run it/);
+    assert.doesNotMatch(b, /full suite passed in/);
+  });
+
   test("a self-review fix that edits a locked feature file has it restored and committed, and the review carries on", async () => {
     let reviews = 0;
     const h = harness({ nextStage: "self-review", script: (a) => {

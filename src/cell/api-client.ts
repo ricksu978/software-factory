@@ -5,7 +5,7 @@ import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
-import type { CellContext } from "./engine.ts";
+import type { CellContext, GateRun } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr } from "../core/ci-wait.ts";
@@ -45,6 +45,11 @@ export type StageReport = {
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    */
   retryCarry?: { tried: number; findings: string[] };
+  /**
+   * PBI 680: set on Green's passed attempt whose gate passed: the commit, the gate's commands and the scenarios that
+   * passed and failed. The next claim's context hands each back as `gateRuns`, for self-review's brief.
+   */
+  gateRun?: GateRun;
   /**
    * PBI 423: set on a stopped attempt whose wait on CI a later push to the branch ended, cancelling the run on the
    * commit the attempt pushed: the branch's head on origin then. The report ends the claim, and the item goes back to
