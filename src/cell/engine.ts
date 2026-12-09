@@ -1176,15 +1176,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // amended or squashed a commit already pushed, its work goes back on top of that tip with its files unchanged, so the
   // stage's push is a fast-forward. The attempt's message names the commits it rewrote. An agent that only added
   // commits has its branch left as it is.
-  const keepPushed = async () => {
+  // Returns that note, empty when nothing was rewritten, so self-review can carry it into its next briefs.
+  const keepPushed = async (): Promise<string> => {
     // Only commits the engine itself pushed count: a person's commit an agent fetched is left out, so its push is
     // rejected as before rather than undoing the person's change.
     const tip = pushedTip;
-    if (!tip) return;
+    if (!tip) return "";
     const lost = await git.onTopOf(tip);
-    if (!lost.length || !current) return;
+    if (!lost.length) return "";
     const named = lost.map((c) => `${c.sha.slice(0, 7)} "${c.subject}"`).join(", ");
-    (current.notes ??= []).push(`The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already on the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, with its files unchanged, so the push is a fast-forward.`);
+    const note = `The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already on the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, as one new commit with its files unchanged, so the push is a fast-forward. ${lost.length === 1 ? "That commit stays" : "Those commits stay"} on the branch as ${lost.length === 1 ? "it was" : "they were"}, message and all.`;
+    if (current) (current.notes ??= []).push(note);
+    return note;
   };
   // From red on, whatever the agent left is committed, then any locked feature file it changed is put back as it was
   // at the lock commit, in a commit of its own, so the next attempt or round starts from the signed-off scenarios
@@ -1732,18 +1735,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const locked = lockedNote() && brief(lockedNote(),
       "No finding you hold open may ask for a change to a scenario, because the feature files are locked.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
+    // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
+    const pushed = brief(pushedNote, "No finding you hold open may ask for a commit already on the branch on GitHub to be reworded, amended, squashed or otherwise rewritten, because no fix may rewrite one.");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
     await begin("self-review");
     // PBI 365: findings carried to this stage, such as the note of a feature change request the Product Owner turned down.
     const carriedNote = retryNote(carriedOver("self-review").findings);
     // Every earlier round goes back to the reviewer, so it can see a finding rebutted twice and answer DEADLOCK.
     let history = "";
-    // Each restore a round made, for the reviewer's and the fix pass's next briefs.
+    // Each restore a round made, and each rewrite of a pushed commit the factory put back (PBI 614), for the
+    // reviewer's and the fix pass's next briefs.
     const undone: string[] = [];
     const undoneNote = () => undone.length ? `## Edits the factory undid\n\n${undone.map((u) => `- ${u}`).join("\n")}` : "";
     for (let round = 1; round <= rounds; round++) {
       reviewRounds++;
-      const r = await say("self-review", brief(await promptOf("self-review"), `The base is \`origin/${ctx.base}\`.`, gateNote(gateRun, tag), locked, rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
+      const r = await say("self-review", brief(await promptOf("self-review"), `The base is \`origin/${ctx.base}\`.`, gateNote(gateRun, tag), locked, pushed, rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
       await api.policyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
@@ -1767,6 +1773,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         undoneNote(),
         retryNote(verdicts.filter((v) => v.status === "failed").map((v) => `rubric criterion ${v.index} failed: ${v.criterion}: ${v.reason}`)),
       ));
+      const rewrote = await keepPushed();
+      if (rewrote) undone.push(rewrote);
       undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${r.text}\n${fix.text}`));
       history += `\n\n## Earlier round ${round}\n\nYour findings:\n\n${fenced(r.text)}\n\nThe author's reply:\n\n${fenced(fix.text)}`;
     }

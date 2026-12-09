@@ -345,8 +345,9 @@ Then("the green stage's work is on the branch on GitHub", function () {
   assert.ok(s.tip, "the branch is gone from GitHub");
   const diff = git(c.dir, "diff", "--name-status", left.tree, treeOf(c.dir, s.tip));
   assert.equal(diff, "", `the branch on GitHub doesn't hold what green's agent left:\n${diff}`);
-  const subjects = git(c.dir, "log", "--format=%s", s.tip).split("\n");
-  assert.ok(subjects.includes("Make order tests pass"), `the branch on GitHub holds no "Make order tests pass":\n${subjects.join("\n")}`);
+  // The work lands as one new commit named for the stage (PBI 614), so it's the files that say it's there, and the
+  // branch has moved past every commit pushed before the run.
+  for (const [subject, sha] of mine(this).pushed) assert.notEqual(s.tip, sha, `the branch on GitHub is still at "${subject}"`);
 });
 
 // "the self-review stage passes" is PBI 152's step, which reads the same /stage reports.

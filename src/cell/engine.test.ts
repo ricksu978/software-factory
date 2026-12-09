@@ -3273,6 +3273,24 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already on the branch on GitHub/);
   });
 
+  test("a self-review fix pass that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+    let reviews = 0;
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: "1. the last commit's message names a PBI\nOPEN: 1" };
+      }
+      if (a.prompt.startsWith("# Fix review findings")) git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+    } });
+    assert.equal(await h.run(), "done");
+    assert.equal(reviews, 2);
+    const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
+    assert.match(first!.prompt, /## Commits already on GitHub/);
+    assert.match(first!.prompt, /No finding you hold open may ask for a commit already on the branch on GitHub to be reworded/);
+    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already on the branch on GitHub/);
+    assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
+  });
+
   test("a person's commit an agent fetched is never counted as the engine's, so the push is rejected rather than undoing it", async () => {
     let person = "";
     const h = harness({ script: async (_a, stage) => {

@@ -6503,15 +6503,21 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   before `git.commitAll`,
   the engine reads the branch's tip on origin as the checkout last saw it, by its clone or its last push, with `git.pushedTip`, without asking origin, and calls `git.onTopOf(tip)`.
   When the tip is in HEAD's history it changes nothing.
-  Otherwise it replays the commits since HEAD and the tip split on top of the tip with `git commit-tree`,
-  each with its own tree and message,
-  drops one whose tree matches its new parent's,
-  keeps a merge's other parents,
-  and moves HEAD there with `git reset --soft`,
-  so the working tree and the index stay as the agent left them and the push is a fast-forward.
+  Otherwise it moves HEAD to the tip with `git reset --soft`,
+  so the working tree and the index stay as the agent left them,
+  and the stage's `git.commitAll` puts all the work on top of the tip as one new commit named for the stage,
+  or none when the files match the tip,
+  so the push is a fast-forward.
+  A replay of each commit would carry each one's whole tree,
+  so a reworded commit that wasn't the branch's last would land as a commit deleting the pushed work after it.
+  A merge the agent made loses its other parent,
+  and the next claim's merge of the base records it again.
   It returns the commits on origin that HEAD's history lost,
   and the engine adds a note naming them to the attempt's message,
   which says the work was put back on top of the branch's tip on GitHub.
+  Self-review carries that note into the next round's reviewer and fix-pass briefs, beside the restore notes,
+  and the self-reviewer's brief says commits already on GitHub are never rewritten,
+  so it holds no finding open that only such a rewrite could fix.
   Understand and specify skip it,
   since no lock exists until sign-off and `restoreLock` throws on an empty file list.
   Every brief from red on,

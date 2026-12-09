@@ -38,11 +38,11 @@ export type Git = {
   pushedTip(): Promise<string | null>;
   /**
    * PBI 614: keeps `tip`, the run's branch on origin, in HEAD's history. When an agent rewrote a commit already there,
-   * as by a reword, an amend or a squash, HEAD's history no longer holds `tip` and a push would be rejected. The commits
-   * since HEAD and `tip` split are then replayed on top of `tip`, each with its own files and message, one that changes
-   * no file is dropped, and HEAD moves there. The working tree and the index stay as they were, so the files the agent
-   * left are unchanged. Returns the commits the agent rewrote, those on origin that HEAD's history lost, oldest first,
-   * or none when `tip` was already in HEAD's history and nothing changed.
+   * as by a reword, an amend or a squash, HEAD's history no longer holds `tip` and a push would be rejected. HEAD then
+   * moves to `tip` with `git reset --soft`, so the caller's next commit holds all the agent's work as one new commit on
+   * top of it. The working tree and the index stay as they were, so the files the agent left are unchanged. Returns the
+   * commits the agent rewrote, those on origin that HEAD's history lost, oldest first, or none when `tip` was already in
+   * HEAD's history and nothing changed.
    */
   onTopOf(tip: string): Promise<{ sha: string; subject: string }[]>;
 };
@@ -135,18 +135,11 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       const base = await git("merge-base", tip, "HEAD").catch(() => "");
       const lost = (await git("log", "--reverse", "--format=%H %s", base ? `${base}..${tip}` : tip)).split("\n").filter(Boolean)
         .map((l) => ({ sha: l.slice(0, 40), subject: l.slice(41) }));
-      const mine = (await git("rev-list", "--reverse", "--first-parent", base ? `${base}..HEAD` : "HEAD")).split("\n").filter(Boolean);
-      let at = tip;
-      let atTree = await git("rev-parse", `${tip}^{tree}`);
-      for (const c of mine) {
-        const tree = await git("rev-parse", `${c}^{tree}`);
-        if (tree === atTree) continue;
-        // A merge keeps its other parents, so the base it merged stays merged.
-        const others = (await git("rev-list", "--parents", "-n", "1", c)).split(" ").slice(2);
-        at = await git("commit-tree", tree, "-p", at, ...others.flatMap((p) => ["-p", p]), "-m", await git("log", "-1", "--format=%B", c));
-        atTree = tree;
-      }
-      await git("reset", "-q", "--soft", at);
+      // The work goes back as one commit, not a replay: a replayed commit carries its whole tree, so a reworded commit
+      // that wasn't the branch's last would land as a commit deleting every pushed change after it (PBI 614). The
+      // caller commits the work, named for its stage, or nothing when the files match the tip. A merge the agent made
+      // loses its other parent here, and the next claim's merge of the base records it again.
+      await git("reset", "-q", "--soft", tip);
       return lost;
     },
   };

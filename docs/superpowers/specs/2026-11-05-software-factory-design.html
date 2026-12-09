@@ -2950,7 +2950,15 @@ Feature: Export invoices to CSV
 
     Every later gate compares the feature files against the lock.
 
-    Every agent that works after sign-off is told which feature files are locked.
+    Every agent that works after sign-off is told which feature files are locked,
+
+    and every stage that commits is told that commits already on the branch's remote are never rewritten.
+
+    When a stage's work rewrites one anyway,
+
+    the factory keeps the work's content on top of the branch's remote tip as one new commit,
+
+    names the rewritten commits in the attempt's findings and carries on (PBI 614).
 
     When a stage's work changes one anyway,
 
@@ -3089,38 +3097,6 @@ Feature: Export invoices to CSV
     A scenario that turns out wrong goes back to Specify and through sign-off again.
 
     <span class="tag call">My call</span></li>
-
-    <li><b>Pushed commits stay.</b>
-
-    The engine pushes a stage's work to the item's branch without force (PBI 614).
-
-    Every brief of a stage that commits says a commit already on the branch on GitHub is never rewritten.
-
-    When an agent rewords, amends or squashes one anyway,
-
-    its history no longer holds the branch's tip on GitHub,
-
-    and GitHub would reject the push.
-
-    So when an agent's session ends and that tip isn't in HEAD's history,
-
-    the engine replays the agent's commits on top of it,
-
-    each with its own files and message,
-
-    and drops one that changes no file.
-
-    The files the agent left stay exactly as they were,
-
-    and the push is a fast-forward.
-
-    The attempt's message names the commits the agent rewrote and says the work was put back on top of the branch's tip on GitHub.
-
-    An agent that only adds commits,
-
-    or amends one it never pushed,
-
-    has its branch left exactly as it made it.</li>
 
     <li><b>Red proof.</b>
 
