@@ -195,7 +195,8 @@ function selftest() {
 }
 
 // Run as a program, not when imported, so a test can import digest without starting the watch.
-if (!import.meta.main) { /* imported */ }
-else if (process.argv.includes("--selftest")) selftest();
-else if (process.argv.includes("--approve")) await approve(process.argv[process.argv.indexOf("--approve") + 1]);
-else await watch();
+if (import.meta.main) {
+  if (process.argv.includes("--selftest")) selftest();
+  else if (process.argv.includes("--approve")) await approve(process.argv[process.argv.indexOf("--approve") + 1]);
+  else await watch();
+}
