@@ -134,11 +134,9 @@ describe("migration 025 drops provider", dbTest, () => {
   test("a user folded into one that later moves onto another names the last of them", async () => {
     const g = await oldUser("google", "g-1", null, "operator", false);
     const item = await didThings(g);
-    const kept = (await pool.query<{ id: string }>(
-      `insert into "user" (issuer, subject, github_login, role) values ('https://id.test', 'kim', 'kim', 'viewer') returning id`)).rows[0].id;
+    // A dev owner that also holds an issuer, written by position, so g-1 folds into it, and 025 then moves it onto the Keycloak owner.
+    await pool.query(`insert into "user" values (gen_random_uuid(), 'dev', 'kim', null, null, 'kim', 'owner', true, null, now(), 'https://id.test')`);
     await pool.query("select factory_rekey_user('google:g-1', 'https://id.test', 'kim')");
-    // The user g-1 was folded into is then a dev owner, which 025 moves onto the Keycloak owner.
-    await pool.query(`update "user" set provider = 'dev', issuer = null where id = $1`, [kept]);
     await migrate(pool, LOCAL);
     assert.deepEqual(await named(item), ["kim", "kim", "kim"]);
   });
