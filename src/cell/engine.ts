@@ -64,6 +64,12 @@ export type CellContext = {
    */
   failedCiHeads?: CiFailure[];
   /**
+   * PBI 680: each Green gate run that passed in an earlier claim of this run, oldest first, as the run's attempts
+   * reported them with `gateRun`. A self-review claim that follows a hand-back finds where the full suite passed at the
+   * commit under review here. Absent or empty when no earlier claim's gate passed.
+   */
+  gateRuns?: GateRun[];
+  /**
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
@@ -981,6 +987,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 315: the CI failure this attempt found, on its failed report, so a later claim of the run knows the head
      *  failed even when this claim ends before Green starts. */
     ciFailure?: CiFailure;
+    /** PBI 680: Green's gate run that passed in this attempt, on its passed report, so a later claim of the run knows
+     *  where the full suite passed. */
+    gateRun?: GateRun;
     /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. */
     retryCarry?: { tried: number; findings: string[] };
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
