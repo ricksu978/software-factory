@@ -34,7 +34,7 @@ import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
@@ -156,15 +156,55 @@ async function stillRunning(data: string, pid: number | null): Promise<Proc[]> {
   }
 }
 
+/**
+ * Stops a server the scenario left running. pg_ctl's immediate stop comes first, since a postmaster that exits that way
+ * removes its shared memory from /dev/shm; one that is SIGKILLed leaves it there, and a cell's /dev/shm is small
+ * enough that a few dozen such servers fill it and every later initdb fails.
+ */
 function stopServer(data: string, pid: number | null): void {
+  if (postmastersFor(data, pid).length > 0 && existsSync(data)) {
+    spawnSync(join(pgBin(), "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "-t", "30", "stop"], { encoding: "utf8", timeout: 40_000 });
+  }
+  let killed = false;
   for (const p of postmastersFor(data, pid)) {
     try {
       process.kill(p.pid, "SIGKILL");
+      killed = true;
     } catch {
       // gone already
     }
   }
   rmSync(dirname(data), { recursive: true, force: true });
+  if (killed) sweepSharedMemory();
+}
+
+/**
+ * Removes the Postgres shared memory in /dev/shm that this user owns and no live process maps, as a SIGKILLed server
+ * leaves it. A segment younger than a minute is left alone, since a running server may not have mapped it yet.
+ */
+function sweepSharedMemory(): void {
+  const shm = "/dev/shm";
+  if (!existsSync(shm)) return;
+  const mapped = new Set<string>();
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      for (const m of readFileSync(`/proc/${name}/maps`, "utf8").matchAll(/\/dev\/shm\/(\S+)/g)) mapped.add(m[1]);
+    } catch {
+      // gone, or not ours to read
+    }
+  }
+  const uid = process.getuid?.();
+  for (const name of readdirSync(shm)) {
+    if (!name.startsWith("PostgreSQL.") || mapped.has(name)) continue;
+    try {
+      const st = statSync(join(shm, name));
+      if (st.uid !== uid || Date.now() - st.mtimeMs < 60_000) continue;
+      rmSync(join(shm, name), { force: true });
+    } catch {
+      // gone already
+    }
+  }
 }
 
 function killGroup(pid: number, signal: NodeJS.Signals): void {
