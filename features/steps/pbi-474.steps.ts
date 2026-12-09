@@ -21,6 +21,7 @@ import { ctx as pollCtx } from "./pbi-12.steps.ts";
 import { itemOf, seedBoard } from "./pbi-265.steps.ts";
 import { at, failed, idOf, rowFor, rows, titled } from "./pbi-430.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
+import { long, need } from "./pbi-8.steps.ts";
 
 const WAITING = "Waiting on you";
 const FAILED_ON_MAIN = "Failed on main";
@@ -39,9 +40,20 @@ BeforeStep({ tags: "@pbi-474" }, function ({ pickleStep }) {
 
 // ---- items and their issues ----
 
-Given(re(`item ([0-9]+) "([^"]+)" went to Failed after the event "([^"]+)" at "([^"]+)" UTC`), async function (n: string, title: string, event: string, when: string) {
-  await failed(this, n, event, at(this, when));
+Given(re(`item ([0-9]+) "([^"]+)" went to Failed after the event "([^"]+)" at "([^"]+)" UTC`), long, async function (n: string, title: string, event: string, when: string) {
+  const since = at(this, when);
+  const id = await failed(this, n, event, since);
   await titled(this, n, title);
+  const { rows: [item] } = await need().pool.query<{ state: string; title: string }>("select state, title from item where id = $1", [id]);
+  assert.equal(item?.state, "Failed", `item ${n} isn't Failed`);
+  assert.equal(item.title, title, `item ${n} isn't titled "${title}"`);
+  const { rows: [last] } = await need().pool.query<{ at: Date; event: string }>(
+    "select at, payload->>'event' as event from event where item_id = $1 and kind = 'transition' and payload->>'to' = 'Failed' order by at desc limit 1",
+    [id],
+  );
+  assert.ok(last, `item ${n} has no move to Failed`);
+  assert.equal(last.event, event, `item ${n} last went to Failed after "${last.event}", not "${event}"`);
+  assert.equal(new Date(last.at).getTime(), since.getTime(), `item ${n} last went to Failed at ${new Date(last.at).toISOString()}, not ${since.toISOString()}`);
 });
 
 /** The item's issue as the board has it now. */
