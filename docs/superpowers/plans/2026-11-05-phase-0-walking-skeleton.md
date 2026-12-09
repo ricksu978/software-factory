@@ -2222,6 +2222,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   gives the named user that issuer and subject in place through `factory_rekey_user` from `024_user_rekey.sql`,
   and commits that with the seed before it runs 025,
   so each run makes progress even while another user still stops 025.
+  Each fold that deletes a user, 025's of the dev owner or the function's of a provider-only user,
+  records the deleted user's id and the user it moved onto in `user_moved` (PBI 489, `024_user_rekey_moved.sql`).
+  An event names its human actor by user id and is never rewritten,
+  so the activity log, a rule change approval and a feature change decision
+  read the actor through `actorJoin` in `src/store/events.ts`,
+  and what the deleted user did shows the surviving user's name.
   After the migrations, migrate seeds the Keycloak owner with `FACTORY_DEV_LOGIN` as its GitHub login and as a product owner,
   and no longer upserts a dev owner.
 
