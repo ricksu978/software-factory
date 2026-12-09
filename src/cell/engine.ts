@@ -2476,7 +2476,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // file. A lease that's lost, or that can't be checked, pushes nothing and reports `leased: false`: another cell may
   // own the branch now, and the renewal timer may not have seen it yet. A push that fails leaves the branch at the last
   // commit pushed, which is where the next cell carries on. `pushed` is true only when the push went through.
+  // PBI 614: a stopped agent that rewrote a commit already on GitHub has its work put back on top of the pushed tip
+  // first, as each stage's commit does, so this push is a fast-forward too.
   async function pushWorkInProgress(msg: string): Promise<{ leased: boolean; pushed: boolean }> {
+    await keepPushed().catch((e) => console.error("putting the work back on top of the pushed tip failed:", e));
     await git.commitAll(msg).catch(() => {});
     try {
       await api.lease();

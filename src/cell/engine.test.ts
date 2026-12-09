@@ -3249,6 +3249,30 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
 });
 
 describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
+  test("a stop after the agent reworded a pushed commit puts its work back on the pushed tip, so the stopped push goes through", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    let armed = false;
+    const h = harness({
+      nextStage: "green",
+      lease: async () => ({ stop: armed }),
+      script: async (a, stage) => {
+        if (stage !== "green") return;
+        git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+        writeFileSync(join(a.cwd, "app.txt"), "half done\n");
+        armed = true;
+        mock.timers.tick(60_000);
+        await new Promise((r) => a.signal.addEventListener("abort", r, { once: true }));
+        return { ok: false, text: "Claude Code process aborted by user" };
+      },
+    });
+    assert.equal(await h.run(), "stopped");
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", h.lockSha!, BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), git(h.dir, "rev-parse", "HEAD"));
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "half done");
+    const stopped = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "stopped");
+    assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already on the branch on GitHub/);
+  });
+
   test("a person's commit an agent fetched is never counted as the engine's, so the push is rejected rather than undoing it", async () => {
     let person = "";
     const h = harness({ script: async (_a, stage) => {
