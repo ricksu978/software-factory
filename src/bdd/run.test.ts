@@ -15,7 +15,7 @@ test("the default worker count is 4", () => {
   assert.equal(DEFAULT_WORKERS, 4);
 });
 
-test("the cell image sets the worker count to 2, so a run fits in the cell's 4 GiB", () => {
+test("the cell image sets the worker count to 2, so a run fits in the cell's memory cap", () => {
   const dockerfile = readFileSync(join(import.meta.dirname, "..", "..", "cell", "Dockerfile"), "utf8");
   const sets = [...dockerfile.matchAll(/^ENV\s+BDD_WORKERS=(\S+)\s*$/gm)].map((m) => m[1]);
   assert.deepEqual(sets, ["2"]);

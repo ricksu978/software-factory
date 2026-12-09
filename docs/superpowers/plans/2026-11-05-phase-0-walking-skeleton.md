@@ -892,7 +892,7 @@ A task that touches one of them follows this section and does not restate it.
       `BDD_WORKERS` is passed only when the image sets it, too,
       so the gates' `npm run bdd` runs in the cell's 2 workers (PBI 559).
       `cell/Dockerfile` sets it to 2,
-      so a full `npm run bdd` fits under the cell's 4 GiB memory cap (PBI 519):
+      so a full `npm run bdd` fits under the cell's 6 GiB memory cap (PBI 519):
       #548 measured a 2,607 MiB peak at 2 workers, and 4 workers were OOM-killed.
       Without the proxy variables a command that needs the network,
       such as `npm ci`,
@@ -1399,7 +1399,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 390 runs it through `scripts/bdd.ts` (`src/bdd/run.ts`),
   which starts cucumber-js with `--parallel` and the count `BDD_WORKERS` sets,
   4 when it's unset
-  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 4 GiB memory cap; `commandEnv` passes it to the gates' commands),
+  (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 6 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
@@ -5513,11 +5513,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     - **Caps (PBI 519).**
       Each cell starts with `--label factory.cell=1`,
       `--cpus 2` (PBI 548),
-      `--memory 4g`,
-      `--memory-swap 4g` and `--pids-limit 4096`,
+      `--memory 6g`,
+      `--memory-swap 6g` and `--pids-limit 4096`,
       from `CELL_CAPS` in `src/scheduler/launcher.ts`,
       the same for a fresh cell and a resumed one.
-      4 GiB is a cell's memory in Azure,
+      6 GiB is 2 GiB over a cell's memory in Azure: at Red and Green the stage's agent and the test runs it starts sit beside the gate's suite, and 4 GiB OOM-killed #614's Red three times,
       and with swap equal to it a cell can't swap past its memory cap.
       2 CPUs is a cell's CPUs in Azure,
       so one cell's suite can't take the Docker VM's CPUs from the cells beside it.
