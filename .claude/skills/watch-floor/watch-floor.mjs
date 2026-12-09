@@ -30,6 +30,9 @@ export function digest(floor, config = { runtime: [] }, now = Date.now()) {
   // Production Line: InProgress rows are in flight, every other row is queued, in claim order.
   const inFlight = floor.productionLine.filter((r) => r.state === "InProgress").map((r) => `#${r.external_id} ${r.state}/${r.stage ?? ""}`);
   const next = floor.productionLine.filter((r) => r.state !== "InProgress").map((r) => `#${r.external_id}`);
+  // Failed (PBI 337): every Failed item with why it failed, `retries_exhausted`, `dod_failed` or another event. An item
+  // that failed on main is also under Waiting on you, and stays in `waiting` too.
+  const failed = (floor.failed ?? []).map((f) => `#${f.external_id} ${f.event ?? "unknown"} item=${f.id}`);
   const pause = config.runtime.find((s) => s.key === "usage_pause")?.value;
   const at = config.at ? Date.parse(config.at) : now;
   const paused = pause && Date.parse(pause) > at; // the column keeps a past pause, which holds nothing (pauseActive)
@@ -39,6 +42,7 @@ export function digest(floor, config = { runtime: [] }, now = Date.now()) {
     `in flight: ${inFlight.join("; ") || "none"}`,
     `next up: ${next.join(" ") || "none"}`,
     rules.length && `rule approval: ${rules.join(" ")}`,
+    failed.length && `failed: ${failed.join("; ")}`,
     paused && `usage pause until ${pause}`,
   ].filter(Boolean).join(" | ");
 }
@@ -172,6 +176,19 @@ function selftest() {
     + "waiting: #319 InReview pr=#415 item=5de6c0b0-64bc-4496-9504-21ee32a2c907; #283 SignOff item=0c8e162a-ad76-457b-ac4b-4b6b08ddb767; "
     + "#414 NotReady item=22222222-2222-4222-8222-222222222222; #412 NotReady item=33333333-3333-4333-8333-333333333333 | "
     + "in flight: #280 InProgress/red | next up: #418 #419 | rule approval: #414 | usage pause until 2026-11-26T23:00:00Z");
+  const failedAt = { failed_at: "2026-12-01T12:00:00Z" };
+  const failing = {
+    ...empty,
+    waitingOnYou: [row(483, "48348348-0000-4000-8000-000000000483", { state: "Failed", why: "failed-on-main", since: null, rechecked: null })],
+    failed: [
+      row(483, "48348348-0000-4000-8000-000000000483", { ...failedAt, event: "dod_failed" }),
+      row(482, "48248248-0000-4000-8000-000000000482", { ...failedAt, event: "retries_exhausted" }),
+    ],
+  };
+  check("Failed list", digest(failing, pause(null), now),
+    "waiting: #483 Failed item=48348348-0000-4000-8000-000000000483 | in flight: none | next up: none | "
+    + "failed: #483 dod_failed item=48348348-0000-4000-8000-000000000483; #482 retries_exhausted item=48248248-0000-4000-8000-000000000482");
+  check("empty Failed list", digest({ ...empty, failed: [] }, pause(null), now), "waiting: none | in flight: none | next up: none");
   check("past pause", digest(empty, pause("2026-11-26T01:00:00Z"), now), "waiting: none | in flight: none | next up: none");
   check("no pause", digest(empty, pause(null), now), "waiting: none | in flight: none | next up: none");
   console.log("selftest passed");
