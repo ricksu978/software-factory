@@ -3376,7 +3376,8 @@ Feature: Export invoices to CSV
 
     Another worker's server can still take a free port between the pick and the bind,
 
-    so a step that starts a server as a child process counts it as up only when that process says it listens on the port and the port answers (PBI 418).
+    so a step that starts a server as a child process, such as the BFF (PBI 418) or the egress proxy (PBI 466),
+    counts it as up only when that process says it listens on the port and the port answers.
 
     When the process exits because the port is taken, the step starts it again on another free port,
 
