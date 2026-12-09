@@ -5413,6 +5413,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so when Postgres ends that session the claim can't commit and its row lock goes with it.
   A claim and the lock check's query take turns on the connection,
   and a closed lock connection runs no claim.
+  A claim can spend a while on GitHub calls when it pins a run,
+  so `check()` waits at most `LOCK_CHECK_MS`, 5 seconds on the worker's clock, for its turn.
+  If a claim still holds the connection by then,
+  the check skips its `select 1` rather than queue it,
+  counts the connection as live,
+  and goes on to ask `holds()` through the pool.
+  So while a claim runs, `holds()` alone stands for the lock check,
+  with the connection's `error` and `end` events.
+  Once the query has its turn, the connection's `query_timeout` of twice `LOCK_CHECK_MS` bounds it.
   `withTxOn` in `src/store/db.ts` runs a transaction on a client the caller holds,
   and a tick without `claimTx` claims through `withTx` on its pool as before.
   `src/worker/takeover.ts` holds the takeover log.
