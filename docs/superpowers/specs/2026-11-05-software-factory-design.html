@@ -1907,7 +1907,45 @@ stateDiagram-v2
 
       the feature files still match the lock,
 
-      and no <code>dod.md</code> line failed.</td>
+      and no <code>dod.md</code> line failed.
+
+      When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
+
+      Green pushes its commit to the item's branch
+
+      and runs none of <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code>.
+
+      CI still running on the commit ends the claim as at stage 7 (PBI 515):
+
+      the attempt counts against no retries,
+
+      the item goes back to Queued at Green,
+
+      and the freed WIP slot starts the next item.
+
+      Green's next claim reads CI on that commit without its agent running again.
+
+      Green's retries hold across the claims a CI wait spans:
+
+      the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
+
+      so a Green whose CI keeps failing still runs out of retries.
+
+      When the check passed, Green checks <code>dod.md</code> at that commit,
+
+      and each of the gate's lines passes with the check's name and its run's URL as its reason.
+
+      When it failed, the attempt fails,
+
+      and the next attempt's brief names each scenario CI failed, as the control plane reads them from the run's job log, and links the run.
+
+      CI still running 60 minutes after the push makes the item claimable,
+
+      and its claim asks the pending-CI question.
+
+      When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
+
+      as it does for a <code>dod.md</code> that names no CI check.</td>
       
       <td>Retry up to 3 times</td></tr>
 
@@ -3989,9 +4027,9 @@ Feature: Export invoices to CSV
 
     Running the full suite in the cell again repeats work CI has already done on the same commit.
 
-    So once the item has a PR,
+    So once the commit it is judging is pushed,
 
-    the cell asks the control plane which checks CI reported on the commit it is judging.
+    the cell asks the control plane which checks CI reported on it.
 
     When the named check passed there,
 
@@ -4009,13 +4047,9 @@ Feature: Export invoices to CSV
 
     A check on an earlier commit stands in for nothing.
 
-    When there is no PR,
+    When CI hasn't reported on the commit,
 
-    as at green,
-
-    or CI hasn't reported on the commit,
-
-    or the check is still running,
+    or the check is still running outside Green's gate,
 
     the cell runs the line's command or judges the line as it did before.
 
@@ -4042,6 +4076,28 @@ Feature: Export invoices to CSV
     <li><b>Green's gate run (PBI 389).</b>
 
     Green's gate runs <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code> before the Definition of Done check runs at the same commit.
+
+    When the repo's <code>dod.md</code> names a CI check with a <code>ci:</code> line,
+
+    the gate pushes the commit and lets CI run them instead.
+
+    While CI runs,
+
+    Green ends its claim without charging the attempt,
+
+    and the item goes back to Queued at Green,
+
+    as a stage that waits on CI does.
+
+    Once CI on the commit has finished,
+
+    the item can be claimed again.
+
+    A pass counts as the gate passing at that commit,
+
+    and a failure goes back to Green with the scenarios CI reported failing.
+
+    A repo whose <code>dod.md</code> names no CI check runs the gate in the cell as before.
 
     When the gate passed at the commit being checked,
 
@@ -4090,6 +4146,14 @@ Feature: Export invoices to CSV
     and CI runs it again on the PR's head,
 
     which nothing merges without.
+
+    When CI ran Green's gate (PBI 550),
+
+    a line the gate covers passes on the CI check,
+
+    its reason naming the check and its run's URL,
+
+    and the self-reviewer's brief says the full suite passed in CI.
 
     <span class="tag call">My call</span></li>
 

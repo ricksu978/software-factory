@@ -268,6 +268,13 @@ describe("handBackNote", () => {
     assert.match(n, /Don't run the full suite\./);
     common(n);
   });
+  test("names the checks of an earlier claim's gate run on CI, with their URLs, and no counts", () => {
+    const n = handBackNote({ gate: { ...g, passed: 0, failed: 0, ci: [{ name: "ci", url: URL }] } }, sha, bdd, "@pbi-7");
+    assert.ok(n.includes(`The full suite passed in Green's gate on CI, in an earlier claim of this run: the CI check "ci" passed at c0ffee1: ${URL}.`), n);
+    assert.ok(!n.includes("0 scenarios passed"), n);
+    assert.match(n, /Don't run the full suite\./);
+    common(n);
+  });
   test("names a passed CI check, its line and URL", () => {
     const n = handBackNote({ check: { name: "ci", url: URL }, line: 1 }, sha, bdd, "@pbi-7");
     assert.ok(n.includes(`The full suite passed in the CI check "ci" at c0ffee1, which Definition of Done line 1 names: ${URL}`), n);

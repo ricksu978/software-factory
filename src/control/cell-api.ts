@@ -76,7 +76,8 @@ export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
 
 /**
  * Reads a passed `/stage` report's `gateRun` (PBI 680): the commit Green's gate passed at, its commands, at most 10, each
- * cut to 2,000 characters, and the counts of scenarios that passed and failed.
+ * cut to 2,000 characters, and the counts of scenarios that passed and failed. A gate CI ran (PBI 550) also names its
+ * checks as `ci`, at most 20, each with its run's URL.
  */
 export function gateRunOf(v: unknown): GateRun {
   const g = v as { sha?: unknown; commands?: unknown; passed?: unknown; failed?: unknown } | null;
@@ -85,7 +86,16 @@ export function gateRunOf(v: unknown): GateRun {
   if (!g || typeof g !== "object" || !isText(g.sha) || g.sha === "" || !Array.isArray(g.commands) || !g.commands.every(isText) || !count(g.passed) || !count(g.failed)) {
     throw new BadRequest("gateRun must be { sha, commands, passed, failed }");
   }
-  return { sha: g.sha.slice(0, 64), commands: (g.commands as string[]).slice(0, 10).map((c) => Array.from(c).slice(0, 2000).join("")), passed: g.passed as number, failed: g.failed as number };
+  // PBI 550: a gate CI ran names its checks, each with its run's URL.
+  const ci = (g as { ci?: unknown }).ci;
+  if (ci !== undefined && (!Array.isArray(ci) || !ci.every((x) => x && typeof x === "object" && isText(x.name) && isText(x.url)))) {
+    throw new BadRequest("gateRun.ci must be a list of { name, url }");
+  }
+  const cut = (x: string, n: number) => Array.from(x).slice(0, n).join("");
+  return {
+    sha: g.sha.slice(0, 64), commands: (g.commands as string[]).slice(0, 10).map((c) => cut(c, 2000)), passed: g.passed as number, failed: g.failed as number,
+    ...(ci ? { ci: (ci as { name: string; url: string }[]).slice(0, 20).map((x) => ({ name: cut(x.name, 500), url: cut(x.url, 2000) })) } : {}),
+  };
 }
 
 /**
@@ -490,7 +500,7 @@ const routes: Record<string, Route> = {
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
     // attempt with that attempt's findings, as a retry within one claim would.
     let retry: { stageId: string | null; tried: number; findings: string[] } | null =
-      l?.status === "failed" && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
+      (l?.status === "failed" || (l?.status === "stopped" && l.ci_wait)) && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
     // A pass back to green from open-pr, pr-review or address runs while the run is still at that stage, so its carry
     // is green's, or pr-review's own: the run's last attempt, at any stage but a claim's base merge, when that was green's and it failed
     // with a carry. The next claim goes back to green, through failedCiHeads or on the carry itself, and spends it there.
@@ -672,12 +682,14 @@ const routes: Record<string, Route> = {
       : (() => { throw new BadRequest("restates must be a list of { round, reason }"); })();
     const ciFailure = body.ciFailure === undefined ? null : JSON.stringify(ciFailureOf(body.ciFailure, run.repo_url));
     // PBI 393: a failed attempt that ends its claim at the attempt boundary hands the next claim its tries and findings.
-    const retryCarry = body.retryCarry === undefined || status !== "failed" ? null : JSON.stringify(retryCarryOf(body.retryCarry));
     // PBI 680: only a passed attempt's gate run counts. A malformed one is turned down on a passed report.
     const kept = keptGateRun(status, body.gateRun);
     const gateRun = kept === null ? null : JSON.stringify(kept);
     // PBI 515: read before anything is written, so a malformed one changes nothing.
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
+    // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
+    // tries hold across the claims its gate on CI spans.
+    const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
