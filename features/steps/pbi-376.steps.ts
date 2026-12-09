@@ -362,11 +362,14 @@ Then("the script says the run count must be a whole number above zero", function
 
 Then("each run failed because the second worker launched no cell for item {string} within {int} seconds", function (name: string, s: number) {
   const r = result(this);
-  // PBI 157's takeover Then times out with this, once its seconds from the lock loss are up.
-  const because = `timed out waiting until the second worker launches item ${name}'s cell`;
+  // PBI 157's takeover Then times out with the first, once its seconds from the lock loss are up. PBI 435's Then "the
+  // second worker has launched a cell for item" fails with the second (PBI 581).
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const because = new RegExp(`timed out waiting until the second worker launches item ${esc}'s cell`
+    + `|the second worker launched no cell for item ${esc} within ${s} seconds of the lock loss`, "g");
   const n = failedRuns(r.out).length;
   assert.ok(n > 0, `the script names no run as failed:\n${r.out}`);
-  const seen = r.out.split(because).length - 1;
+  const seen = [...r.out.matchAll(because)].length;
   assert.ok(seen >= n, `${seen} of the ${n} failed runs failed because the second worker launched no cell for item ${name} in time:\n${r.out}`);
   // And each run waited for this scenario's deadline: the inner run's hook below says what its Then waited for.
   const waits = [...r.out.matchAll(DEADLINE_LINE)].filter((m) => m[1] === name).map((m) => ({ deadline: Number(m[2]), gaveUpMs: Number(m[3]) }));
@@ -380,11 +383,11 @@ Then("each run failed because the second worker launched no cell for item {strin
 // ---- PBI 157's faults, read in the inner run ----
 
 /** The environment other features' scenarios hand the script's runs, which a run of the script doesn't inherit unless set. */
-const EXTRA_ENV = ["PBI435_LATE_NOTICE_S"];
+const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI"];
 
 /** The fault of the run: PBI376_FAULT in a run of the script, or the PBI 435 scenario's own. */
 const fault = (world: object, tags: readonly { name: string }[] = []) =>
-  (process.env[FAULT_ENV] as Fault | undefined) ?? (tags.some((t) => t.name === "@pbi-435") ? ctx(world).fault : undefined);
+  (process.env[FAULT_ENV] as Fault | undefined) ?? (tags.some((t) => t.name === "@pbi-435" || t.name === "@pbi-581") ? ctx(world).fault : undefined);
 const LOSS_STEP = "the first worker's lock connection is ended by Postgres";
 /** PBI 157's takeover Then, whose deadline the "never" and "late" faults make it wait out. */
 const TAKEOVER_STEP = /^within (\d+) seconds the second worker launches a cell for item "(.*)"$/;
@@ -398,7 +401,7 @@ const holders = new WeakMap<object, Holder>();
 
 // "never" and "late": a session of the test's own queues on the worker lock while the first worker still holds it.
 // Postgres grants a waiter as soon as the holder's session ends, and a standby's pg_try_advisory_lock fails while one waits.
-BeforeStep({ tags: "@pbi-157 or @pbi-435", ...long }, async function ({ pickle, pickleStep }) {
+BeforeStep({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))", ...long }, async function ({ pickle, pickleStep }) {
   const f = fault(this, pickle.tags);
   if ((f !== "never" && f !== "late") || pickleStep.text !== LOSS_STEP) return;
   const client = await need().pool.connect();
@@ -415,7 +418,7 @@ BeforeStep({ tags: "@pbi-157 or @pbi-435", ...long }, async function ({ pickle, 
   }
 });
 
-AfterStep({ tags: "@pbi-157 or @pbi-435", ...long }, async function ({ pickle, pickleStep }) {
+AfterStep({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))", ...long }, async function ({ pickle, pickleStep }) {
   if (fault(this, pickle.tags) !== "late" || pickleStep.text !== LOSS_STEP) return;
   const h = holders.get(this);
   if (!h) return;
@@ -427,6 +430,11 @@ AfterStep({ tags: "@pbi-157 or @pbi-435", ...long }, async function ({ pickle, p
   }, Math.max(lostAt + LATE_MS - Date.now(), 0));
 });
 
+/** Says, in an inner run, what deadline a takeover Then for item `name` waited for when it failed, and when it gave up. */
+export function sayDeadline(name: string, s: number, gaveUpMs: number): void {
+  process.stderr.write(`PBI376: the takeover Then for item "${name}" waited ${s} seconds and gave up ${gaveUpMs} ms after the lock loss\n`);
+}
+
 // Under a fault, says what deadline PBI 157's takeover Then waited for when it failed, so the outer Then can check it.
 AfterStep({ tags: "@pbi-157" }, function ({ pickleStep, result }) {
   if (!fault(this) || result.status !== "FAILED") return;
@@ -435,10 +443,10 @@ AfterStep({ tags: "@pbi-157" }, function ({ pickleStep, result }) {
   if (!m || lostAt === undefined) return;
   // On fake clocks (PBI 396) the Then's seconds are the workers' own time, so it gave up when they'd moved that far on.
   const ms = onFakeClocks(this) ? moved(this) - (p157(this).stoppedMoved ?? 0) : Date.now() - lostAt;
-  process.stderr.write(`PBI376: the takeover Then for item "${m[2]}" waited ${m[1]} seconds and gave up ${ms} ms after the lock loss\n`);
+  sayDeadline(m[2], Number(m[1]), ms);
 });
 
-After({ tags: "@pbi-157 or @pbi-435" }, async function () {
+After({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))" }, async function () {
   const h = holders.get(this);
   if (!h) return;
   clearTimeout(h.timer);
