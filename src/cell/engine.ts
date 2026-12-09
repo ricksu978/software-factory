@@ -20,7 +20,7 @@ import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, type Sop, type SopStage, type StageId } from "../config/sop.ts";
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
-import { LeaseLost, type CellApi, type CheckAnswer, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, type CellApi, type CheckAnswer, type GateLine, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
 import type { CarriedPr } from "../core/ci-wait.ts";
@@ -692,8 +692,28 @@ function ciVerdict(c: Criterion, checks: CiCheck[]): Verdict | "pending" | "canc
 /**
  * A Green gate run that passed (PBI 389): `bdd.run`, `commands.test` and `commands.lint` all passed at `sha`, and the
  * report held `passed` scenarios that passed and `failed` that didn't.
+ * PBI 550: with `ci`, CI ran the suite on Green's pushed commit `sha` instead of the cell, and each check named there,
+ * one the Definition of Done names, passed at its run's URL. The cell read no report, so `passed` and `failed` are 0.
  */
-export type GateRun = { sha: string; commands: string[]; passed: number; failed: number };
+export type GateRun = { sha: string; commands: string[]; passed: number; failed: number; ci?: { name: string; url: string }[] };
+
+/** PBI 550: what CI's checks that stood in for Green's gate say, such as `the CI check "ci" passed at c0ffee1: <url>`. */
+const ciPassed = (g: GateRun) => (g.ci ?? []).map((c) => `the CI check "${c.name}" passed at ${g.sha.slice(0, 7)}${c.url ? `: ${c.url}` : ""}`).join("; ");
+
+/**
+ * The verdict a passed Green attempt reports for each line of its gate (PBI 550): `bdd.run`, `commands.test` and
+ * `commands.lint`, each passed, with a reason that names where it ran: in the cell, or in CI with the check's name and URL.
+ */
+export function gateLines(g: GateRun): GateLine[] {
+  const short = g.sha.slice(0, 7);
+  return (["bdd.run", "commands.test", "commands.lint"] as const).map((line, i) => {
+    const command = g.commands[i] ?? "";
+    const reason = g.ci ? `CI ran \`${command}\` in place of the cell: ${ciPassed(g)}.`
+      : i === 0 ? `\`${command}\` ran in the cell at ${short}, with ${g.passed} scenarios passed and ${g.failed} failed.`
+        : `\`${command}\` exited 0 in the cell at ${short}.`;
+    return { line, command, status: "passed", reason };
+  });
+}
 
 const squash = (cmd: string) => cmd.trim().replace(/\s+/g, " ");
 
@@ -773,8 +793,9 @@ async function fileStamps(dir: string): Promise<string | null> {
 }
 
 /** What a line's reason says of the gate's run that stood in for its covered parts. */
-const gateReason = (g: GateRun, covered: string[]) =>
-  `Green's gate passed ${covered.map((c) => `\`${c}\``).join(" and ")} at ${g.sha.slice(0, 7)} with ${g.passed} scenarios passed and ${g.failed} failed.`;
+const gateReason = (g: GateRun, covered: string[]) => g.ci
+  ? `CI ran ${covered.map((c) => `\`${c}\``).join(" and ")} for Green's gate: ${ciPassed(g)}.`
+  : `Green's gate passed ${covered.map((c) => `\`${c}\``).join(" and ")} at ${g.sha.slice(0, 7)} with ${g.passed} scenarios passed and ${g.failed} failed.`;
 
 /**
  * The self-reviewer's note on Green's gate run (PBI 389): where the full suite passed, so the reviewer runs none, and how
@@ -786,7 +807,8 @@ export function gateNote(g: GateRun | null, tag: string): string {
   const short = g.sha.slice(0, 7);
   return [
     "## Green's gate",
-    `The full suite passed in Green's gate at ${short}: \`${bddRun}\` reported ${g.passed} scenarios passed and ${g.failed} failed, and \`${test}\` and \`${lint}\` passed there too.`,
+    g.ci ? `The full suite passed in CI for Green's gate at ${short}, in place of \`${bddRun}\`, \`${test}\` and \`${lint}\` in the cell: ${ciPassed(g)}.`
+      : `The full suite passed in Green's gate at ${short}: \`${bddRun}\` reported ${g.passed} scenarios passed and ${g.failed} failed, and \`${test}\` and \`${lint}\` passed there too.`,
     "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
     `To check a finding, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${bddRun} --tags "${tag} and @ac-1"\`.`,
     "You may also run single test files to check a finding.",
@@ -981,12 +1003,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 315: the CI failure this attempt found, on its failed report, so a later claim of the run knows the head
      *  failed even when this claim ends before Green starts. */
     ciFailure?: CiFailure;
-    /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. */
+    /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. PBI 550: a
+     *  green attempt stopped on running CI hands them on too, so Green's budget holds across its claims. */
     retryCarry?: { tried: number; findings: string[] };
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
     ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
+    /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
+    gate?: GateLine[];
   } | null = null;
   // PBI 515: the threads address's addresser marked fixed, with each one's comment count then, when its claim ends
   // while CI on the fix still runs. The stopped report hands them to the next claim, which resolves them once CI passes.
@@ -1077,9 +1102,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
-      ...(status === "failed" && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
+      ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
+      ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       // The SDK reports Unix seconds, and the cell API reads an ISO time.
       ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) });
     if (status !== "stopped") await uploads();
@@ -1296,11 +1322,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const checkDod = async (stageId: StageId, attempt: number): Promise<Verdict[]> => {
     const dod = policies.dod;
     // PBI 229: a dod.md `ci:` check stands in for its line once a PR exists. Before then, as at Green, CI hasn't
-    // judged the item's commits, and the cell API gives null for a commit the cell hasn't pushed.
+    // judged the item's commits, and the cell API gives null for a commit the cell hasn't pushed. PBI 550: a Green
+    // whose gate CI ran has pushed its commit and CI has judged it, so the check stands in for its line there too.
     const shared: { criterion: string; tests: string[] }[] = [];
     const sharedIdx = new Set<number>();
     let baseSha = "";
-    const ciChecks = (ctx.prNumber !== null || opened !== null) && api.ciChecks ? api.ciChecks.bind(api) : null;
+    const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci) && api.ciChecks ? api.ciChecks.bind(api) : null;
     const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
       dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes,
       judge: async (judged, earlier) => {
@@ -1641,6 +1668,76 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await end("passed");
   };
 
+  // Green's gate in the cell (PBI 389): `bdd.run`, `commands.test` and `commands.lint` at the head. Returns its findings,
+  // and sets gateRun when it passed.
+  const cellGate = async (): Promise<string[]> => {
+    const run = await bdd("run");
+    if (current) current.report = run.report;
+    keep(greenResults, run.report);
+    const classified = classify(run.report);
+    // A run that didn't finish is one finding, in place of the gate's verdicts on its unfinished scenarios, and the
+    // scenarios it did finish keep theirs, so a finished red one still shows (PBI 399).
+    const cut = bddRunUnfinished(run, config.bdd.run, limitMinutes);
+    const out = cut ? [cut, ...finishedFindings(classified, unfinishedRun(run.report)?.finished ?? classified.keys())] : greenGate(classified).findings;
+    for (const k of ["test", "lint"] as const) {
+      const r = await exec(config.commands[k]);
+      if (r.code !== 0) out.push(failedRun(`commands.${k}`, config.commands[k], r));
+    }
+    if (out.length) return out;
+    // PBI 389: the gate passed here, so the DoD check and self-review's brief take its run instead of the suite again.
+    // The gate reads bdd.run's report, not its exit, so a bdd.run that exited non-zero stands in for nothing.
+    const results = [...classified.values()];
+    if (run.code === 0) gateRun = {
+      sha: await git.head(), commands: gateCommands(),
+      passed: results.filter((x) => x.verdict === "green").length, failed: results.filter((x) => x.verdict !== "green").length,
+    };
+    return [];
+  };
+  const gateCommands = () => [config.bdd.run, config.commands.test, config.commands.lint];
+
+  // PBI 550: the CI checks the Definition of Done names. With any, CI runs Green's gate on Green's pushed commit, so a
+  // run of the full suite doesn't hold the cell and its WIP slot.
+  const gateChecks = [...new Set(policies.dod.criteria.flatMap((c) => (c.ci ? [c.ci] : [])))];
+  // PBI 550: Green's gate on CI. Green's commit is pushed and CI read on it, or CI on the commit an earlier claim's Green
+  // pushed when `waited` names it, as PBI 515's stages do: CI still running ends the claim, the attempt stopped with
+  // ciPending and charged nothing, and the 60-minute cap counts from when Green began waiting. A failure is the attempt's
+  // findings, each failed check with its URL and the scenarios the control plane read from its job log as failing, so
+  // the next attempt's brief names them. A pass sets gateRun with each check the Definition of Done names. Null when CI
+  // can't stand in, as when no CI ran on the commit or none of those checks did, so the gate runs in the cell.
+  const ciGate = async (waited: { sha: string; since: string } | null): Promise<string[] | null> => {
+    let sha: string;
+    let ci: CheckAnswer;
+    if (waited) ({ sha, ci } = await ciAfterWait(waited));
+    else {
+      await push();
+      sha = await git.head();
+      ci = await readCi(sha);
+    }
+    const short = sha.slice(0, 7);
+    if (ci.status === "failure") {
+      const f = await ciFailed(sha);
+      ciFailures.push(f);
+      fixing = f;
+      // The log's tail goes too only when CI named no failing scenario, so the brief names none that passed.
+      const findings = ciFindings(f, "Green's commit");
+      const logs = f.checks.some((c) => c.failingTests.length) ? null : ciLogs(`CI failed on ${sha}, Green's commit`, failedLogs.get(sha) ?? []);
+      return !logs ? findings : f.checks.length ? [...findings, logs] : [logs];
+    }
+    const inCell = (why: string) => {
+      if (current) current.notes = [...(current.notes ?? []), `${why}, so Green's gate ran in the cell.`];
+      return null;
+    };
+    if (ci.status !== "success") return inCell(`No CI ran on Green's commit ${short}`);
+    // Only a run of a check the Definition of Done names, seen passing on this commit, stands in for the gate. Checks
+    // that can't be read show none, so the gate runs in the cell rather than pass on no evidence.
+    const checks = api.ciChecks ? await orNull(api.ciChecks(sha)) : null;
+    if (!checks) return inCell(`CI passed on Green's commit ${short}, but its checks couldn't be read to confirm a run of ${gateChecks.map((n) => `"${n}"`).join(" or ")}`);
+    const passed = checks.filter((c) => gateChecks.includes(c.name) && c.conclusion === "success");
+    if (!passed.length) return inCell(`CI passed on Green's commit ${short} without a run of ${gateChecks.map((n) => `"${n}"`).join(" or ")}, the check the Definition of Done names`);
+    gateRun = { sha, commands: gateCommands(), passed: 0, failed: 0, ci: passed.map((c) => ({ name: c.name, url: c.url })) };
+    return [];
+  };
+
   // Green's attempts are counted across the run, so open-pr sending the item back to green spends the same budget.
   let greenTries = 0;
   const green = async (carried: string[]) => {
@@ -1654,33 +1751,37 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (from.spent || from.findings.length) { greenTries = Math.max(greenTries, from.spent); carried = from.findings; }
     if (greenTries >= max) throw new Exhausted(`Green failed after ${max} attempts:\n${carried.map((f) => `- ${f}`).join("\n")}`);
     fixing = fix;
+    // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
+    // takes it and reads CI there instead of running Green's agent again.
+    let wait = takeWait("green");
     const findings = await attempts("green", max, async (attempt, last) => {
+      // The tries spent before this one, and the findings that brief it, which a stop on running CI hands the next claim.
+      const before = greenTries;
+      const briefed = last.length ? last : carried;
       greenTries++;
-      const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), dodText, resumed("green"), retryNote(last.length ? last : carried)));
-      const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
-      if (undone.length) return undone;
-      if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());
       gateRun = null;
-      const run = await bdd("run");
-      if (current) current.report = run.report;
-      keep(greenResults, run.report);
-      const classified = classify(run.report);
-      // A run that didn't finish is one finding, in place of the gate's verdicts on its unfinished scenarios, and the
-      // scenarios it did finish keep theirs, so a finished red one still shows (PBI 399).
-      const cut = bddRunUnfinished(run, config.bdd.run, limitMinutes);
-      const out = cut ? [cut, ...finishedFindings(classified, unfinishedRun(run.report)?.finished ?? classified.keys())] : greenGate(classified).findings;
-      for (const k of ["test", "lint"] as const) {
-        const r = await exec(config.commands[k]);
-        if (r.code !== 0) out.push(failedRun(`commands.${k}`, config.commands[k], r));
+      const waited = wait;
+      wait = null;
+      if (!waited) {
+        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), dodText, resumed("green"), retryNote(briefed)));
+        const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
+        if (undone.length) return undone;
+        if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());
       }
+      // A claim that ends while CI on Green's commit still runs carries Green's budget over, as an attempt boundary does
+      // (PBI 393). The next claim's attempt reads that CI as this try, so it counts the tries before this one.
+      const viaCi = gateChecks.length ? await ciGate(waited).catch((e) => {
+        if (e instanceof CiRunning && current && (before || briefed.length)) current.retryCarry = { tried: before, findings: briefed };
+        throw e;
+      }) : null;
+      const out = viaCi ?? await cellGate();
       if (out.length) return out;
-      // PBI 389: the gate passed here, so the DoD check and self-review's brief take its run instead of the suite again.
-      // The gate reads bdd.run's report, not its exit, so a bdd.run that exited non-zero stands in for nothing.
-      const results = [...classified.values()];
-      if (run.code === 0) gateRun = {
-        sha: await git.head(), commands: [config.bdd.run, config.commands.test, config.commands.lint],
-        passed: results.filter((x) => x.verdict === "green").length, failed: results.filter((x) => x.verdict !== "green").length,
-      };
+      // The gates set gateRun, which TypeScript can't see through the calls, so it's read as either.
+      const passed = gateRun as GateRun | null;
+      if (current && passed) {
+        current.gate = gateLines(passed);
+        if (passed.ci) current.notes = [...(current.notes ?? []), `Green's gate ran in CI: ${ciPassed(passed)}.`];
+      }
       const dod = dodFindings(await checkDod("green", attempt));
       return dod.length ? dod : dodHeadHeld();
     }, { spent: greenTries, findings: [] });
