@@ -3290,6 +3290,22 @@ Feature: Export invoices to CSV
 
     It claims no item a standby may already be taking over.
 
+    A lock session can still end after that check, partway through a tick (PBI 582).
+
+    So the holder runs each claim's transaction on its lock connection,
+
+    in the very session that holds the worker lock.
+
+    When Postgres ends that session, it ends the claim with it:
+
+    the claim can't commit,
+
+    its row lock on the item goes at once,
+
+    and the worker launches no cell for it.
+
+    An item that was Queued before a takeover is therefore free for the new holder's first tick.
+
     A standby logs each step of a takeover with the time on its own clock:
 
     the retry that found the lock free,

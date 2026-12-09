@@ -19,8 +19,8 @@ import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { githubSources, missing, sop, type Source } from "../sources.ts";
 import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
-import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo } from "../scheduler/scheduler.ts";
-import { createPool } from "../store/db.ts";
+import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
+import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
@@ -174,9 +174,10 @@ async function anyQueued(pool: pg.Pool): Promise<boolean> {
 /**
  * Opens the worker's lock connection, a client of its own with its pool's settings, outside the pool, so the pool never
  * hands it out or drops it. `onClose` is called once if the connection errors or ends before close() is called, or if
- * holds() finds Postgres no longer lists its session as holding the lock.
+ * holds() finds Postgres no longer lists its session as holding the lock. The scheduler's claims run on it too (PBI
+ * 582). Exported for its tests.
  */
-async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string) => void) {
+export async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string) => void) {
   const client = new pg.Client({ ...(pool.options as pg.ClientConfig), keepAlive: true, query_timeout: LOCK_CHECK_MS * 2 });
   let closing = false;
   let closed = false;
@@ -188,6 +189,14 @@ async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string
   client.on("error", (e) => lost(e.message));
   client.on("end", () => lost("the connection ended"));
   await client.connect();
+  // A claim's transaction and the check's query take turns on the connection, so the check's query never lands inside
+  // a claim, where a failed statement would make it fail too.
+  let turn: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
+    const mine = turn.catch(() => {}).then(fn);
+    turn = mine.catch(() => {});
+    return mine;
+  };
   return {
     /** Takes the worker lock if no other session holds it. True when this connection now holds it. */
     async tryLock(): Promise<boolean> {
@@ -232,8 +241,19 @@ async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string
      */
     async check(): Promise<void> {
       if (closing || closed) return;
-      await client.query("select 1");
+      await inTurn(() => client.query("select 1"));
       await this.holds();
+    },
+    /**
+     * Runs `fn` in a transaction on this connection, so in the session that holds the worker lock (PBI 582). When
+     * Postgres ends that session, it ends the transaction with it: the claim's row locks go at once, and it can't
+     * commit. A connection already closed runs nothing.
+     */
+    claim<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+      return inTurn(() => {
+        if (closing || closed) throw new Error("the worker's lock connection has closed, so it claims nothing");
+        return withTxOn(client, fn);
+      });
     },
     /**
      * Gives the lock back, then closes the connection. Postgres frees a closed session's locks only once its backend
@@ -313,6 +333,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // Before each tick the holder asks Postgres whether its session still holds the lock, so a holder that hears of its
   // lost lock late claims no item a standby may already be taking over (PBI 435).
   const holding = () => held.holds();
+  // Each claim runs on the lock connection, so a claim the lock check let through still can't outlast the lock (PBI 582).
+  const claimTx = <T>(fn: (c: pg.PoolClient) => Promise<T>) => held.claim(fn);
 
   /** Sets up the egress proxy, then starts the jobs. Called once the worker holds the lock. */
   const work = async () => {
@@ -325,7 +347,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
       throw new Error(`the egress proxy couldn't be set up, so the worker starts no cell: ${e instanceof Error ? e.message : e}`, { cause: e });
     }
     if (state !== "holding") return;
-    stopJobs = jobs(fenced, clock, runs, log, holding);
+    stopJobs = jobs(fenced, clock, runs, log, holding, claimTx);
     checkLater();
   };
   // Each check is set once the one before it has answered, so a fake clock waits for its query.
@@ -385,7 +407,10 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
 }
 
 /** Starts the outbox loop, the tick and one poll loop per board. Returns the call that stops them all. */
-function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>): () => Promise<void> {
+function jobs(
+  d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>,
+  claimTx: NonNullable<TickDeps["claimTx"]>,
+): () => Promise<void> {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -403,7 +428,7 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours,
-        slow,
+        slow, claimTx,
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
