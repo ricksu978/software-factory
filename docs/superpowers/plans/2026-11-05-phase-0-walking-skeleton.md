@@ -1337,8 +1337,9 @@ aspire-apphost/apphost.mts         Aspire app host for Phase 0a, with aspire.con
 config/sources.yml                 the repos and boards migrate upserts
 .factory/config.yml, dod.md, dor.md   this repo's own policy as a target
 features/*.feature, features/steps/*.ts   Gherkin scenarios and step definitions
-.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push
-.github/workflows/deploy.yml       amd64 images to ACR, bicep deploy
+.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push, each run titled "CI - #<run number>"
+.github/workflows/deploy.yml       amd64 images to ACR, bicep deploy, each run titled "Deploy - #<run number>"
+.github/workflows/prose.yml        the prose lint on every push, each run titled "Prose - #<run number>"
 infra/main.bicep, infra/main.bicepparam
 db/migrations/001_init.sql
 src/core/states.ts                 state machine, pure
@@ -1522,6 +1523,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
+  Keep `reports/bdd.ndjson` as the run's `bdd-report` artifact, whether the scenarios passed or failed,
+  so the factory can later judge a commit's scenarios from CI's run.
   Add `reports/` to `.gitignore`.
   Once `ci.yml` is on `main`,
   add its job to `main`'s required status checks beside `lint`.
@@ -5427,6 +5430,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `src/worker/takeover.test.ts` and `src/worker/main.test.ts` cover it.
   PBI 435's steps hold back the first worker's lock-loss events by a set number of real seconds,
   and in a run of `bdd:repeat` they read that number from `PBI435_LATE_NOTICE_S`.
+  PBI 581 has the second worker in PBI 435's steps tick its scheduler every second on its clock,
+  so a takeover late in the 30 seconds still leaves it ticks to claim the item.
+  A standby that takes the lock runs its first scheduler tick within the retry timer's work,
+  so a fake clock waits for that tick before it moves on,
+  and the next tick comes one interval later on the worker's clock.
+  When PBI 435's check that the second worker launched an item's cell fails,
+  its message says whether the second worker took the worker lock, and when on its clock,
+  and lists each scheduler tick it ran after taking it, with its clock's time and the items that tick claimed.
+  `src/bdd/standby-ticks.ts` writes that list, and `src/bdd/standby-ticks.test.ts` covers it.
+  PBI 581's steps also keep the second worker's scheduler from claiming an item by holding it once it's queued,
+  and in a run of `bdd:repeat` they read that item from `PBI581_KEEP_FROM_CLAIMING`.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.
