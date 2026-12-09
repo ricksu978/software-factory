@@ -30,6 +30,7 @@ import { After, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber
 import assert from "node:assert/strict";
 import pg from "pg";
 import type { Clock } from "../../src/clock.ts";
+import type { FakeClock } from "../../src/clock.ts";
 import { passUntil, workerClock } from "../support/worker-clocks.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17, newItem } from "./pbi-17.steps.ts";
@@ -83,6 +84,43 @@ function ctx(world: object): Ctx {
 
 const pool = () => need().pool;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---- Moving the clocks on past a paused tick ----
+//
+// A fake clock's advance() waits for the work of each timer it fires, so a tick paused at the claim would hold up
+// worker-clocks.ts's passUntil, and every move of every clock after it, until the pause is let go. These steps move the
+// scenario's clocks on themselves instead: each clock a chunk at a time, and a clock whose last move hasn't ended, as the
+// paused worker's, is left where it is until it has, while the others go on.
+
+const CHUNK_MS = 250;
+const moving = new WeakSet<FakeClock>();
+
+function clocksOf(world: object): FakeClock[] {
+  const all = [
+    w156(world).deps?.clock as FakeClock | undefined,
+    ...p157(world).workers.map((w) => w.clock),
+    ctx(world).second?.clock,
+  ];
+  return [...new Set(all.filter((c): c is FakeClock => !!c && typeof c.advance === "function"))];
+}
+
+function nudge(world: object): void {
+  for (const c of clocksOf(world)) {
+    if (moving.has(c)) continue;
+    moving.add(c);
+    void c.advance(CHUNK_MS).catch(() => {}).finally(() => moving.delete(c));
+  }
+}
+
+/** Waits until `ok` holds, within `realMs` real milliseconds, moving every clock on that isn't held by a paused tick. */
+async function moveUntil(world: object, what: string, ok: () => boolean | Promise<boolean>, realMs = 30_000): Promise<void> {
+  const end = Date.now() + realMs;
+  while (!(await ok())) {
+    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
+    nudge(world);
+    await sleep(10);
+  }
+}
 
 // ---- The pause ----
 
@@ -220,7 +258,7 @@ function gate(world: object): Gate {
 async function reachPause(world: object): Promise<void> {
   const g = gate(world);
   await rehome(world);
-  await passUntil(world, `${g.who}'s tick reaches the pause`, () => g.reached);
+  await moveUntil(world, `${g.who}'s tick reaches the pause`, () => g.reached);
 }
 
 /** Lets the paused claim go on, and waits for the tick it was in to end. */
@@ -228,7 +266,7 @@ async function goOn(world: object): Promise<void> {
   const g = gate(world);
   g.release();
   const n = g.ticksAtReach ?? 0;
-  await passUntil(world, `${g.who}'s paused tick ends`, () => ticksOf(world, g.who) > n, 30_000);
+  await moveUntil(world, `${g.who}'s paused tick ends`, () => ticksOf(world, g.who) > n);
   await learnItems(world);
 }
 
@@ -372,14 +410,14 @@ When("the second worker takes the lock", long, async function () {
   const w = ctx(this).second;
   assert.ok(w?.running, "no second worker is running");
   await rehome(this);
-  await passUntil(this, "the second worker takes the worker lock", async () => (await lockSessions(w.app)).length > 0, 60_000);
+  await moveUntil(this, "the second worker takes the worker lock", async () => (await lockSessions(w.app)).length > 0, 60_000);
 });
 
 When("the second worker runs its first tick", long, async function () {
   const c = ctx(this);
   const w = c.second!;
   const ticks = () => w.running?.runs.get("scheduler tick") ?? 0;
-  await passUntil(this, "the second worker ends its first tick", () => ticks() >= 1, 60_000);
+  await moveUntil(this, "the second worker ends its first tick", () => ticks() >= 1, 60_000);
   c.firstTick = [...w.launched];
   await learnItems(this);
 });
