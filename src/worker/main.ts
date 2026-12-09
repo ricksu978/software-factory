@@ -237,11 +237,32 @@ export async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why:
     },
     /**
      * Checks the lock connection with a timed query first, so a dead connection is caught even while the pool hangs,
-     * then asks whether Postgres still lists its session as holding the lock.
+     * then asks whether Postgres still lists its session as holding the lock. The timed query waits its turn behind a
+     * claim in progress, and a claim can spend a while on GitHub calls when it pins a run. So the wait is given up after
+     * LOCK_CHECK_MS on the worker's clock: a claim still in progress counts as a live connection, the query is skipped
+     * rather than queued, and the check goes on to ask Postgres through the pool. A slow GitHub can't hold up the lock
+     * check that way (PBI 435). Once the query has its turn, its own query_timeout bounds it.
      */
     async check(): Promise<void> {
       if (closing || closed) return;
-      await inTurn(() => client.query("select 1"));
+      let timer: unknown;
+      let gaveUp = false;
+      const asked = inTurn(async () => {
+        if (gaveUp) return;
+        clock.clearTimeout(timer);
+        await client.query("select 1");
+      });
+      const busy = new Promise<void>((resolve) => {
+        timer = clock.setTimeout(() => {
+          gaveUp = true;
+          resolve();
+        }, LOCK_CHECK_MS);
+      });
+      try {
+        await Promise.race([asked, busy]);
+      } finally {
+        clock.clearTimeout(timer);
+      }
       await this.holds();
     },
     /**

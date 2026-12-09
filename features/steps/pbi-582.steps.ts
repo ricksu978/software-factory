@@ -299,17 +299,29 @@ async function stateOf(id: string): Promise<string | undefined> {
 Given("the worker is running", long, async function () {
   await holdQueued(this);
   await startWorker156(this, 1);
-  watch(w156(this).worker, p157(this).single!);
+  const worker = w156(this).worker;
+  assert.ok(worker, "the worker didn't start");
+  watch(worker, p157(this).single!);
 });
+
+/** Asserts that each named item was created Queued. */
+async function assertQueued(world: object, names: string[]): Promise<void> {
+  for (const name of names) assert.equal(await stateOf(itemId(world, name)), "Queued", `item ${name} wasn't created Queued`);
+}
 
 Given("items {string}, {string} and {string} are queued", long, async function (a: string, b: string, cc: string) {
   for (const name of [a, b, cc]) await newItem(p17(this), name, "Queued");
+  await assertQueued(this, [a, b, cc]);
 });
 
 Given("items {string} and {string} are queued, {string} first in claim order", long, async function (a: string, b: string, firstName: string) {
   const [one, two] = firstName === a ? [a, b] : [b, a];
   await newItem(p17(this), one, "Queued", { rank: 1 });
   await newItem(p17(this), two, "Queued", { rank: 2 });
+  await assertQueued(this, [one, two]);
+  const ranks = (await pool().query<{ id: string }>(
+    "select id from item where id = any($1) order by backlog_rank", [[itemId(this, one), itemId(this, two)]])).rows.map((r) => r.id);
+  assert.deepEqual(ranks, [itemId(this, one), itemId(this, two)], `item ${firstName} isn't first in claim order`);
 });
 
 Given("item {string} is queued with an open run whose next stage is {string}", long, async function (name: string, stage: string) {
@@ -317,25 +329,41 @@ Given("item {string} is queued with an open run whose next stage is {string}", l
   const run = (await pool().query<{ id: string }>(
     "insert into run (item_id, next_stage, branch) values ($1, $2, 'factory/pbi-x-r1') returning id", [id, stage])).rows[0].id;
   await pool().query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'understand', 1, 'passed')", [run]);
+  await assertQueued(this, [name]);
+  const open = (await pool().query<{ next_stage: string }>(
+    "select next_stage from run where item_id = $1 and ended_at is null", [id])).rows.map((r) => r.next_stage);
+  assert.deepEqual(open, [stage], `item ${name} hasn't one open run whose next stage is ${stage}`);
 });
 
+/** Sets the pause, then asserts it is set, not yet reached, on the named worker's connections. */
+async function pause(world: object, who: Gate["who"], mode: Gate["mode"]): Promise<void> {
+  await setPause(world, who, mode);
+  const g = gate(world);
+  assert.equal(g.app, appOf(world, who), `the pause isn't set on ${who}'s connections`);
+  assert.deepEqual(g.mode, mode);
+  assert.equal(g.reached, false, `${who}'s claim was paused before the pause was set`);
+}
+
 Given("the worker's next tick will pause after its lock check and before it claims", long, async function () {
-  await setPause(this, "the worker", { before: true });
+  await pause(this, "the worker", { before: true });
 });
 
 Given("the first worker's next tick will pause after its lock check and before it claims", long, async function () {
-  await setPause(this, "the first worker", { before: true });
+  await pause(this, "the first worker", { before: true });
 });
 
 Given("the worker's next claim will pause while it holds item {string}'s row lock", long, async function (name: string) {
-  await setPause(this, "the worker", { after: itemId(this, name) });
+  await pause(this, "the worker", { after: itemId(this, name) });
 });
 
 Given("the first worker's next claim will pause while it holds item {string}'s row lock", long, async function (name: string) {
-  await setPause(this, "the first worker", { after: itemId(this, name) });
+  await pause(this, "the first worker", { after: itemId(this, name) });
 });
 
 Given("the first worker's claim stays paused until the test lets it go", function () {
+  const g = gate(this);
+  assert.equal(g.who, "the first worker", "the pause isn't on the first worker's claim");
+  assert.ok("after" in g.mode, "no pause on a held row lock was set first");
   ctx(this).stay = true;
 });
 

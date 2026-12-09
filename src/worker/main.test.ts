@@ -11,7 +11,7 @@ import { createPool, withTx } from "../store/db.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { LOCK_RETRY_MS, lockConnection, startWorker, type Worker, type WorkerDeps } from "./main.ts";
+import { LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
@@ -300,6 +300,40 @@ describe("the worker lock", dbTest, () => {
         assert.equal((await db.pool.query(`select claimed from ${table} where n = 1`)).rows[0].claimed, false);
         await until("the lock connection reports it closed", () => closed.length > 0);
       } finally {
+        await l.close();
+      }
+    });
+
+    test("doesn't hold up the lock check for longer than a check's time, however long it waits on GitHub", async () => {
+      const { d } = deps("claim-slow");
+      const clock = fakeClock();
+      const closed: string[] = [];
+      const l = await lockConnection(d.pool, clock, (why) => void closed.push(why));
+      assert.ok(await l.tryLock());
+      let letGo!: () => void;
+      const github = new Promise<void>((resolve) => void (letGo = resolve));
+      let inClaim!: () => void;
+      const entered = new Promise<void>((resolve) => void (inClaim = resolve));
+      try {
+        const claim = l.claim(async (c) => {
+          await c.query(`select n from ${table} where n = 1 for update`);
+          inClaim();
+          await github;
+        });
+        await entered;
+        let checked = false;
+        const check = l.check().then(() => void (checked = true));
+        await clock.advance(LOCK_CHECK_MS - 1);
+        assert.equal(checked, false, "the check gave up its wait before LOCK_CHECK_MS");
+        await clock.advance(1);
+        await until("the check gives up its wait and answers", () => checked);
+        await check;
+        assert.deepEqual(closed, [], "a claim still in progress counts as a live connection");
+        letGo();
+        await claim;
+        assert.equal(clock.pending(), 0, "the check left a timer behind");
+      } finally {
+        letGo();
         await l.close();
       }
     });
