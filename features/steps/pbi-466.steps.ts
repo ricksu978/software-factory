@@ -24,6 +24,7 @@
 // proxy's 403, not the other program's answer.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { cleanUp, ctx as p223, startScenarioProxy, type ProxyHooks } from "./pbi-223.steps.ts";
@@ -57,6 +58,7 @@ function takeFirst(world: object, n: number): void {
     picks += 1;
     if (picks <= n) await takePort(s, port);
   };
+  assert.ok(c.hooks.picked, "the other program isn't set to take a port");
 }
 
 /** A plain request through the proxy port the scenario's later steps call, for a port no allowlist names. */
@@ -103,16 +105,19 @@ Given(
 );
 
 Given("the egress proxy the scenario starts will neither listen on any port nor exit", function () {
+  assert.ok(existsSync(SILENT_PROXY), `the silent proxy fixture ${SILENT_PROXY} isn't there`);
   ctx(this).hooks.main = SILENT_PROXY;
 });
 
 Given("the file the scenario starts its egress proxy from isn't there", function () {
+  assert.ok(!existsSync(MISSING_PROXY), `${MISSING_PROXY} is there, so the scenario would start a proxy from it`);
   ctx(this).hooks.main = MISSING_PROXY;
 });
 
 Given(
   "the egress proxy the scenario starts will write {string} to its output, write {string} to its error output, and exit with code {int}",
   function (out: string, err: string, code: number) {
+    assert.ok(existsSync(FAILING_PROXY), `the failing proxy fixture ${FAILING_PROXY} isn't there`);
     const c = ctx(this);
     c.hooks.main = FAILING_PROXY;
     c.hooks.env = { PBI_466_OUT: out, PBI_466_ERR: err, PBI_466_CODE: String(code) };
@@ -120,6 +125,7 @@ Given(
 );
 
 Given("the egress proxy the scenario starts will write {string} to its error output, and exit with code {int}", function (err: string, code: number) {
+  assert.ok(existsSync(FAILING_PROXY), `the failing proxy fixture ${FAILING_PROXY} isn't there`);
   const c = ctx(this);
   c.hooks.main = FAILING_PROXY;
   c.hooks.env = { PBI_466_ERR: err, PBI_466_CODE: String(code) };
