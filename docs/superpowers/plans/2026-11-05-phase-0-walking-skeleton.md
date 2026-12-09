@@ -5509,12 +5509,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and no argv word containing the owner's token or any other control plane secret.
     - **Caps (PBI 519).**
       Each cell starts with `--label factory.cell=1`,
+      `--cpus 2` (PBI 548),
       `--memory 4g`,
       `--memory-swap 4g` and `--pids-limit 4096`,
       from `CELL_CAPS` in `src/scheduler/launcher.ts`,
       the same for a fresh cell and a resumed one.
       4 GiB is a cell's memory in Azure,
       and with swap equal to it a cell can't swap past its memory cap.
+      2 CPUs is a cell's CPUs in Azure,
+      so one cell's suite can't take the Docker VM's CPUs from the cells beside it.
+      A Docker that refuses a limit fails the start with its reason,
+      and the launcher never retries without the limit.
       A full `npm run bdd` fits under it in 2 BDD workers,
       which `cell/Dockerfile` sets with `ENV BDD_WORKERS=2`
       and `commandEnv` passes to the `dod.md` commands
