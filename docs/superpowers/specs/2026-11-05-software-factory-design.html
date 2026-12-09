@@ -1925,6 +1925,12 @@ stateDiagram-v2
 
       Green's next claim reads CI on that commit without its agent running again.
 
+      Green's retries hold across the claims a CI wait spans:
+
+      the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
+
+      so a Green whose CI keeps failing still runs out of retries.
+
       When the check passed, Green checks <code>dod.md</code> at that commit,
 
       and each of the gate's lines passes with the check's name and its run's URL as its reason.
@@ -1937,7 +1943,7 @@ stateDiagram-v2
 
       and its claim asks the pending-CI question.
 
-      When no CI ran on the commit, or none of the checks <code>dod.md</code> names did, the gate runs in the cell,
+      When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 
       as it does for a <code>dod.md</code> that names no CI check.</td>
       

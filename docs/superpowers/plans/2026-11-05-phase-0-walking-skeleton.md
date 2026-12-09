@@ -475,6 +475,7 @@ A task that touches one of them follows this section and does not restate it.
      so the next claim at that stage starts it afresh.
    - `retry`,
      which is `{ stageId, tried, findings }` when the last attempt at `nextStage` is `failed` with a `retry_carry`,
+     or, since PBI 550, `stopped` with a `ci_wait` and a `retry_carry`,
      and null otherwise (PBI 393).
      Its cell ended the claim at that attempt boundary,
      under a drain or a restart being prepared,
@@ -582,7 +583,16 @@ A task that touches one of them follows this section and does not restate it.
    so the next attempt's brief names them and links the run.
    The log's tail goes with them only when no check named a failing test,
    so the brief names no scenario that passed.
-   `none`, or a pass with no run of a check `dod.md` names, runs the gate in the cell,
+   Green's budget holds across the claims a CI wait spans.
+   An attempt that stops on running CI reports `retryCarry` with `tried`,
+   the tries Green spent before it,
+   and `findings`,
+   the ones that briefed it,
+   so the next claim spends only the tries left and its brief still carries those findings.
+   The waiting attempt's own try isn't in `tried`,
+   since the next claim's first attempt reads that CI as the same try.
+   A Green whose CI keeps failing reaches `retries_exhausted` instead of looping.
+   `none`, a pass with no run of a check `dod.md` names, or a pass whose checks can't be read runs the gate in the cell,
    and the attempt's message says why.
    `CellDeps.holdClaimOnPendingCi` keeps the wait inside the claim, for PBI 234's scenarios,
    and no cell sets it.
@@ -2509,10 +2519,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
     under a drain or a restart being prepared,
+    or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
     as `{ tried: 0, findings }` with the note in one finding (PBI 365).
-    `POST /stage` takes it as `retryCarry` on a `failed` report only,
+    `POST /stage` takes it as `retryCarry` on a `failed` report,
+    or on a `stopped` one that has `ciPending` (PBI 550),
+    and drops it on any other report,
     keeping at most 50 findings of 4,000 characters each,
     and gives 400 for one of another shape.
     `/context` reads it off the next stage's last attempt for `retry`,
