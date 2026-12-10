@@ -12,12 +12,16 @@
 // cucumber-js exits. A guard in a session of its own does the same once the pipe from this process closes, so a run
 // killed as a whole, SIGKILL included, still leaves no server running. A server another run, or no run, started is in
 // no registry of this run's, so it's left alone.
+//
+// The run lists the processes its scenarios start in a directory of its own, named to cucumber-js in RUN_PROCESSES, and
+// once cucumber-js has ended, however it ended, it kills any still running (PBI 468, src/bdd/scenario-processes.ts).
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
+import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
 const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
@@ -58,7 +62,12 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
   const registry = mkdtempSync(join(tmpdir(), "bdd-pg-"));
   const guard = startGuard(registry);
   const bin = join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], { cwd, env: { ...env, [REGISTRY_ENV]: registry }, stdio: "inherit" });
+  const listed = mkdtempSync(join(tmpdir(), "bdd-run-processes-"));
+  const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], {
+    cwd,
+    env: { ...env, [REGISTRY_ENV]: registry, [RUN_PROCESSES]: listed },
+    stdio: "inherit",
+  });
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
   const handlers = (["SIGINT", "SIGTERM"] as const).map((s) => [s, forward(s)] as const);
   for (const [s, h] of handlers) process.on(s, h);
@@ -73,6 +82,8 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     if (guard.pid === undefined) rmSync(registry, { recursive: true, force: true });
     guard.stdin?.end();
     for (const [s, h] of handlers) process.off(s, h);
+    const left = await endRunProcesses(listed);
+    if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
   }
 }
 
