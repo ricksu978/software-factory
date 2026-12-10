@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { principalGrants } from "./migrate-cli.ts";
+import { localOwnerSeed, principalGrants } from "./migrate-cli.ts";
 
 // Redesign §08: each service's Entra principal maps onto its own role, and FACTORY_APP_PRINCIPAL is today's single mapping.
 test("each service's principal setting maps onto its role", () => {
@@ -32,4 +32,16 @@ test("once any service's principal is set, FACTORY_APP_PRINCIPAL is left alone",
 
 test("with nothing set, no principal is mapped", () => {
   assert.deepEqual(principalGrants({}), []);
+});
+
+// PBI 485: locally the realm's test owner is always a product owner, so whoever signs in through Keycloak can sign off.
+const owner = { issuer: "http://localhost:7430/realms/factory", subject: "5f0c" };
+
+test("with no dev login, the local test owner is seeded as a product owner with no GitHub login", () => {
+  assert.deepEqual(localOwnerSeed(owner, {}), [`issuer=${owner.issuer}`, "subject=5f0c", "product-owner"]);
+  assert.deepEqual(localOwnerSeed(owner, { FACTORY_DEV_LOGIN: "" }), [`issuer=${owner.issuer}`, "subject=5f0c", "product-owner"]);
+});
+
+test("with a dev login, the local test owner holds it as its GitHub login and is a product owner", () => {
+  assert.deepEqual(localOwnerSeed(owner, { FACTORY_DEV_LOGIN: "octo" }), [`issuer=${owner.issuer}`, "subject=5f0c", "github-login=octo", "product-owner"]);
 });
