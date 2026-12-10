@@ -33,7 +33,7 @@ import type { RetroImprovement } from "../../src/control/retro.ts";
 import {
   fileDueRetros, fileRetro, type RepoLabel, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "../../src/control/retro-filing.ts";
-import { ctx as retroCtx, item, now, onSweep, setNow, sweep } from "./pbi-451.steps.ts";
+import { ctx as retroCtx, item, now, onSweep, ranStages, setNow, sweep } from "./pbi-451.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -151,7 +151,7 @@ onSweep.push(async (world) => {
   if ((world as { pbi452?: Ctx }).pbi452) await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710" }, function () {
   ctx(this);
 });
 
@@ -166,17 +166,25 @@ Given("the factory's opt-in label is {string}", function (label: string) {
   ctx(this).optInLabel = label;
 });
 
-async function addPbi(world: object, title: string, number: number, name: string, records: { stage: string; record: string }[]): Promise<void> {
+/**
+ * Adds the PBI, issue `number` in the repo `name`, in `state`, whose run has `records`: a stage attempt for each
+ * record of a stage (PBI 451's ranStages). PBI 710 adds one whose run holds no stage attempt.
+ */
+export async function addPbi(
+  world: object, title: string, number: number, name: string, records: { stage: string; record: string }[], state = "Accepted",
+): Promise<string> {
   const c = retroCtx(world);
   repo(world, name);
   // The filing sweep files every recorded Retro in the database, so the Retros earlier scenarios recorded count as filed.
   await need().pool.query("update retro set filed_at = now() where recorded_at is not null and filed_at is null");
   const ext = await c.board.seed({ externalId: String(number), title, labels: [ctx(world).optInLabel || "factory"], status: "In Progress", repo: name });
   const id = (await need().pool.query<{ id: string }>(
-    "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, 'Accepted', $4) returning id", [c.sourceId, ext, title, name],
+    "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, $5, $4) returning id", [c.sourceId, ext, title, name, state],
   )).rows[0].id;
   c.items.set(title, { id, ext });
   c.records.set(title, records);
+  await ranStages(id, records);
+  return id;
 }
 
 Given("a PBI {string}, issue {int} in {string}, whose run has these records:", long,
@@ -440,6 +448,11 @@ Then("the request to write the retro PBI for {string} lists every criterion of t
 });
 
 // ---- comments ----
+
+/** Every issue in every fake repo of the scenario, the ones it seeded and the retro PBIs filed. */
+export function allIssues(world: object): Issue[] {
+  return [...ctx(world).repos.values()].flatMap((r) => [...r.issues.values()]);
+}
 
 export function issue(world: object, name: string, n: number): Issue {
   const i = repo(world, name).issues.get(n);
