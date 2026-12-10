@@ -8905,6 +8905,12 @@ from spec §6 rows 1 to 7:
   A Retro with no improvements says "Nothing to improve".
 - Tests: `src/control/retro-filing.test.ts`, `web/src/page.test.ts` and `features/pbi-453-item-page-retro-section.feature`.
 
+**Issue references in the judge-mode writers' prompts (PBI 568).**
+`ISSUE_REFERENCE_RULE` in `src/core/issue-refs.ts` is one line: reference an issue as `#N`, never as "PBI N", and put no closing word (fix, close or resolve, in any tense) right before `#N`.
+- `writerPrompt`, `retroPrompt`, `splitPrompt` and `rewritePrompt` each add it as a line of its own after the reply's shape, outside any fenced data, since these agents run in judge mode and never load the repo's `CLAUDE.md`.
+- The line is part of `splitPrompt`'s template, which `splitKey` and the readiness logic's fingerprint cover, so it counts as a split prompt change as PBI 159 describes.
+- Tests: `src/core/issue-refs.test.ts` and `features/pbi-568-judge-mode-writers-reference-issues-as-hash-n.feature`.
+
 ---
 
 ### Task 18: First live item, locally

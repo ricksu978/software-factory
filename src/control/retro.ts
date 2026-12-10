@@ -27,6 +27,7 @@
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
 import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
@@ -339,6 +340,7 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "Reply with one JSON object and nothing else, in this shape:",
     `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "process"}]}`,
     `The kind is "mistake" or "inefficiency", and the about is "process" or "code". Both keys are required, and a section with nothing in it holds an empty list.`,
+    ISSUE_REFERENCE_RULE,
   ].join("\n");
 }
 

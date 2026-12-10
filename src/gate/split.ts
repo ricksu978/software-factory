@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import type { FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { fenced } from "../core/fence.ts";
+import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import type { FileSplitDeps } from "./file-split.ts";
 import { jsonLines } from "../policy/policy.ts";
 import type { Effort } from "../store/effort.ts";
@@ -88,6 +89,7 @@ export function splitPrompt(item: FactoryItem, dor?: SplitDor): string {
     ...(dor ? ["Write each child's body so it meets every criterion of the dor.md above."] : []),
     "Every parent criterion goes to exactly one child.",
     'Give each child a "needs" list: the 1-based numbers of the earlier children it needs, or [] when it needs none. A child never needs itself or a later child.',
+    ISSUE_REFERENCE_RULE,
     'Answer one JSON line {"children":[{"title":"...","body":"...","criteria":[1,2],"needs":[]}, ...]}. Write nothing else.',
   ].join("\n");
 }

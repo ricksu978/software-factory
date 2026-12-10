@@ -8,6 +8,7 @@
 // never rewritten: the comment says what the owner has to do.
 import type { FactoryItem } from "../adapters/types.ts";
 import { fenced } from "../core/fence.ts";
+import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { jsonLines, type Policy, type Verdict } from "../policy/policy.ts";
 import { factoryFiled, withoutSection, type IssueAuthorship } from "./file-split.ts";
 
@@ -59,6 +60,7 @@ export function rewritePrompt(child: FactoryItem, dor: Policy, failed: Verdict[]
     "Rewrite the body so it meets every criterion of the dor.md above, the failed ones above all, with the same scope and title.",
     ...(of === "item" ? ["Keep the body's other sections, such as a \"## Changes the factory's rules\" section, unless a failed criterion is about one."] : []),
     `Leave acceptance criteria out of the body: the factory keeps the ${of === "child" ? "child's" : "item's"} acceptance criteria itself, word for word.`,
+    ISSUE_REFERENCE_RULE,
     'Answer one JSON line {"body":"..."}. Write nothing else.',
   ].join("\n");
 }
