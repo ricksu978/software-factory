@@ -8052,6 +8052,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The dashboard asks for any parameter with no value and can save it to user secrets.
 
+    <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
+    Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+
     The one exception is the GitHub App key,
 
     which arrives as the path to its <code>.pem</code>,
