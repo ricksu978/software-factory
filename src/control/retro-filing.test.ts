@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
-import { SPEC_PATH } from "../gate/rule-changes.ts";
+import { RULES_HEADING, SPEC_PATH } from "../gate/rule-changes.ts";
 import type { Policy } from "../policy/policy.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
@@ -60,11 +60,17 @@ describe("where a retro PBI goes and what it says", () => {
     await assert.rejects(readFactoryRules(tracker, "acme/factory"), (e: Error) => e.message.includes(SPEC_PATH));
   });
 
-  test("a written PBI holding the placeholder anywhere is caught (PBI 752)", () => {
+  test("a placeholder Before or After of a rule change is caught, and the words elsewhere aren't (PBI 752)", () => {
     const w = { title: "t", body: "b", acceptanceCriteria: ["c"] };
+    const change = (before: string, after: string) =>
+      `Why.\n\n${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> ${before}\n\n**After**\n\n> ${after}`;
     assert.equal(holdsPlaceholder(w), false);
-    assert.equal(holdsPlaceholder({ ...w, body: "**Before**\n\n> To be filled in" }), true);
-    assert.equal(holdsPlaceholder({ ...w, acceptanceCriteria: ["to be filled in"] }), true);
+    assert.equal(holdsPlaceholder({ ...w, body: change("To be filled in", "New rule.") }), true);
+    assert.equal(holdsPlaceholder({ ...w, body: change("Old rule.", "to be filled in.") }), true);
+    assert.equal(holdsPlaceholder({ ...w, body: change("Old rule.", "New rule.") }), false);
+    // Outside the rules heading, as in a code PBI for an item's repo, the words are the PBI's own.
+    assert.equal(holdsPlaceholder({ ...w, body: "**Before**\n\n> To be filled in" }), false);
+    assert.equal(holdsPlaceholder({ title: "The address field is to be filled in before checkout", body: "The address is to be filled in.", acceptanceCriteria: ["to be filled in"] }), false);
   });
 
   test("reads the writer's PBI, and turns down one without a title or a criterion", () => {
@@ -466,7 +472,7 @@ describe("filing a Retro", dbTest, () => {
   test("a writer's PBI that holds the placeholder isn't filed, and the filing is tried again (PBI 752)", async () => {
     const id = await recorded([{ ...imp, about: "process" }]);
     const t = fake();
-    await fileDueRetros(deps(t, [], at, {}, `**Before**\n\n> ${PLACEHOLDER}`));
+    await fileDueRetros(deps(t, [], at, {}, `${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> ${PLACEHOLDER}`));
     assert.equal(t.issues.length, 0);
     const { rows } = await db.pool.query<{ filing_tries: number }>("select filing_tries from retro where item_id = $1", [id]);
     assert.equal(rows[0].filing_tries, 1);

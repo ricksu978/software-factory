@@ -484,10 +484,14 @@ Then("a Retro on {string} is waiting to finish", long, async function (title: st
   assert.equal((await retrosOf(pool(), id)).length, 0, `"${title}" already has a Retro recorded`);
 });
 
-/** PBI 752: a recorded Retro whose filing (PBI 452) is neither finished nor given up, so a later sweep tries it again. */
+/**
+ * PBI 752: a recorded Retro whose filing (PBI 452) has been tried at least once and is neither finished nor given up, so a
+ * later sweep tries it again. A Retro no filing has been tried on isn't waiting to be tried *again*.
+ */
 async function filingWaiting(itemId: string): Promise<boolean> {
   const r = await pool().query(
-    "select 1 from retro where item_id = $1 and recorded_at is not null and filed_at is null and filing_given_up_at is null", [itemId],
+    "select 1 from retro where item_id = $1 and recorded_at is not null and filing_tries > 0 and filed_at is null and filing_given_up_at is null",
+    [itemId],
   );
   return (r.rowCount ?? 0) > 0;
 }

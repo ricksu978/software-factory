@@ -30,7 +30,7 @@ import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
-import { RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
+import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
 import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.ts";
 import { currentEffort } from "../store/effort.ts";
 import { MAX_TRIES, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
@@ -226,9 +226,13 @@ export function parseWrittenPbi(text: string): WrittenPbi | null {
   return { title: title.trim().replace(/\s+/g, " "), body: body.trim(), acceptanceCriteria: criteria };
 }
 
-/** PBI 752: true when the writer's PBI still holds a "To be filled in" placeholder anywhere. */
+/**
+ * PBI 752: true when a Before or an After of a rule change, as the readiness check reads them under the rules heading,
+ * is the "To be filled in" placeholder. Text elsewhere, such as a code PBI's own prose, is never taken for one.
+ */
 export function holdsPlaceholder(w: WrittenPbi): boolean {
-  return [w.title, w.body, ...w.acceptanceCriteria].some((t) => t.toLowerCase().includes(PLACEHOLDER.toLowerCase()));
+  const isPlaceholder = (t: string | null) => t !== null && t.replace(/[.\s]+$/, "").toLowerCase() === PLACEHOLDER.toLowerCase();
+  return parseRuleChanges(w.body).some((c) => isPlaceholder(c.before) || isPlaceholder(c.after));
 }
 
 /** The body of a retro PBI: the writer's body, its acceptance criteria, and where the problem came from. */
