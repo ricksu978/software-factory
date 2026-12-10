@@ -30,6 +30,7 @@ import { apiApp } from "../../src/api/main.ts";
 import { createBff } from "../../src/bff/app.ts";
 import { pgSessions, SESSION_COOKIE } from "../../src/bff/session.ts";
 import { applyComment } from "../../src/control/decisions.ts";
+import { BadRequest } from "../../src/http/server.ts";
 import type { RewriteDeps } from "../../src/control/rewrite-acceptance.ts";
 import { startShell, type ShellPage } from "../../web/src/shell.ts";
 import { startProvider, type Provider } from "../fixtures/pbi-288-provider.ts";
@@ -100,6 +101,11 @@ export async function startDashboard(d: DashboardDeps): Promise<Dashboard> {
       if (d.cell && (await d.cell(req, res))) return;
       await toApi(req, res);
     })().catch((e) => {
+      // A request a handler refuses gets its BadRequest's status, as the cell API's own server answers it (src/http/server.ts).
+      if (e instanceof BadRequest) {
+        if (!res.headersSent) res.writeHead(e.status, { "content-type": "application/json" }).end(JSON.stringify({ error: e.message }));
+        return;
+      }
       console.error("the front server failed:", e);
       if (!res.headersSent) res.writeHead(500).end();
     });

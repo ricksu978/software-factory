@@ -9,7 +9,7 @@ import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
-import { LeaseLost } from "./api-client.ts";
+import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
@@ -764,6 +764,50 @@ describe("runCell", () => {
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
     assert.deepEqual(h.transitions(), []);
     assert.ok(!h.routes().includes("/repo/requestReviewers"));
+  });
+
+  // PBI 784: a stage report the cell API turns down with 400 blocks the item, so it leaves InProgress at once.
+  const refusing = (h: ReturnType<typeof harness>, refuse: (b: any) => boolean) => {
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      await stage(b);
+      if (refuse(b)) throw new Refused(`POST /stage: 400 {"error":"no good"}`, "no good");
+    };
+  };
+
+  test("a stopped report on running CI turned down with 400 reports the attempt failed and blocks the item, without crashing (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    refusing(h, (b) => b.status === "stopped");
+    assert.equal(await h.run(), "waiting");
+    const ended = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(ended.map((b) => b.status), ["stopped", "failed"]);
+    assert.equal(ended[1]!.attempt, ended[0]!.attempt);
+    assert.equal(ended[1]!.ciPending, undefined, "the failed report carries none of what was turned down");
+    assert.match(ended[1]!.message, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+    const [blocked] = h.transitions();
+    assert.equal(blocked.event, "blocked");
+    assert.equal(blocked.question.kind, "needs_input");
+    assert.match(blocked.question.body, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+  });
+
+  test("a failed report turned down with 400 still blocks the item when its plain failed report is turned down too (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    refusing(h, (b) => b.status !== "started");
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+  });
+
+  test("a started report turned down with 400 reports the attempt failed and blocks the item, without crashing (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    refusing(h, (b) => b.status === "started");
+    assert.equal(await h.run(), "waiting");
+    const sent = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr").map((c) => c.body);
+    assert.deepEqual(sent.map((b) => b.status), ["started", "failed"]);
+    assert.equal(sent[1]!.attempt, sent[0]!.attempt);
+    assert.match(sent[1]!.message, /turned down open-pr attempt \d+'s started report with 400: no good/);
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
   });
 
   test("with holdClaimOnPendingCi the cell waits on CI in its claim, as before PBI 515", async () => {

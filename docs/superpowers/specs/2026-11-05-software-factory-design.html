@@ -1946,6 +1946,11 @@ stateDiagram-v2
       the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
 
       so a Green whose CI keeps failing still runs out of retries.
+      A first try briefed with findings,
+      such as one PR review sent back to Green,
+      has spent no tries before it,
+      so it hands on zero tries and those findings,
+      and the cell API records them (PBI 784).
 
       When the check passed, Green checks <code>dod.md</code> at that commit,
 
@@ -7801,6 +7806,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    When the cell API turns down an attempt's <code>started</code> stage report,
+    or the one that ends it,
+    with 400,
+    the report changed nothing,
+    and sending it again would get the same answer (PBI 784).
+    The cell reports the attempt failed instead,
+    without what was turned down,
+    and blocks the item with a question that quotes the cell API's reason.
+    The item leaves InProgress at once,
+    so its WIP slot goes to the next item at the next tick rather than at lease expiry,
+    and a person looks at the fault before a later claim sends the report again.
 
     When GitHub answers the cell API 5xx or can't be reached,
 
