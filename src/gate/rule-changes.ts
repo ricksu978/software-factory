@@ -129,14 +129,22 @@ function comparable(s: string): string {
  */
 export function ruleText(source: string, place: RulePlace): string | null {
   if (place.kind === "policy") return comparable(source);
-  const n = Number(place.section.slice(1));
-  for (const part of source.split(/<section\b/i).slice(1)) {
+  return specSections(source).find((s) => s.section === place.section)?.text ?? null;
+}
+
+/** A section of the spec as the readiness check reads it: "§N", its heading, and its body's text as a Before is compared with it. */
+export type SpecSection = { section: string; title: string; text: string };
+
+/** PBI 752: each numbered section of the spec's HTML, in order, its text read as ruleText reads it. */
+export function specSections(html: string): SpecSection[] {
+  const out: SpecSection[] = [];
+  for (const part of html.split(/<section\b/i).slice(1)) {
     const h = /<h2\b[^>]*>\s*<span class="n">\s*(\d+)\s*<\/span>([\s\S]*?)<\/h2>/i.exec(part);
-    if (!h || Number(h[1]) !== n) continue;
+    if (!h) continue;
     const body = part.slice(h.index + h[0].length).split(/<\/section>/i)[0];
-    return comparable(htmlText(body));
+    out.push({ section: `§${Number(h[1])}`, title: comparable(htmlText(h[2])), text: comparable(htmlText(body)) });
   }
-  return null;
+  return out;
 }
 
 const wordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
