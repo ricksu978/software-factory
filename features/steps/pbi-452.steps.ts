@@ -16,7 +16,9 @@
 //   - Each repo holds its labels. createLabel adds one, and is counted. A repo "refuses" an issue by throwing from
 //     fileIssue, once.
 //   - readFile answers the repo's ".factory/dor.md" as one "- [ ] " line per criterion a scenario gives it, and null
-//     when the scenario gives none, so the factory's default policy/dor.md applies.
+//     when the scenario gives none, so the factory's default policy/dor.md applies. Since PBI 752 it answers the
+//     factory's repo's spec as the spec in this checkout reads, unless a scenario sets a file's text on main (or its
+//     absence) itself, which then wins for that path.
 // - deps.covering answers, of the candidates it's given, the issues a scenario says cover the improvement's text,
 //   whatever their labels or state. deps.writer replies with one JSON object, {"title", "body", "acceptanceCriteria"},
 //   whatever it is asked, and records each request with the repo it is for.
@@ -26,6 +28,8 @@
 //   PBI "has acceptance criteria" when its body has an "Acceptance criteria" heading with at least one list item after.
 import { Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { SPEC_PATH } from "../../src/gate/rule-changes.ts";
 import type { AgentArgs, AgentResult } from "../../src/agent/run.ts";
 import { issueUrl } from "../../src/core/links.ts";
 import { loadPolicy } from "../../src/policy/policy.ts";
@@ -40,7 +44,11 @@ const DAY_MS = 24 * 3600 * 1000;
 const DEFAULT_LABEL: RepoLabel = { name: "retro", color: "ededed", description: "" };
 
 type Issue = RetroIssue & { comments: string[]; filed: boolean; seq: number };
-type Repo = { issues: Map<number, Issue>; labels: Map<string, RepoLabel>; created: RepoLabel[]; dor: string[] | null; refuse: number };
+type Repo = {
+  issues: Map<number, Issue>; labels: Map<string, RepoLabel>; created: RepoLabel[]; dor: string[] | null; refuse: number;
+  /** PBI 752: a file's text on main as a scenario sets it, or null when the scenario says main holds none. */
+  files: Map<string, string | null>;
+};
 type WriteRequest = { repo: string; prompt: string };
 
 type Ctx = {
@@ -57,25 +65,27 @@ type Ctx = {
   thatComment?: string;
   thatRepo?: string;
   seq: number;
+  /** PBI 752: the writer's reply to a request, when a scenario scripts one in place of the fixed reply. */
+  write?: (prompt: string, repo: string) => string;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi452?: Ctx };
   w.pbi452 ??= { factoryRepo: "", optInLabel: "", repos: new Map(), covers: new Map(), writes: [], seq: 0 };
   return w.pbi452;
 }
 
-function repo(world: object, name: string): Repo {
+export function repo(world: object, name: string): Repo {
   const c = ctx(world);
   let r = c.repos.get(name);
   if (!r) {
-    r = { issues: new Map(), labels: new Map(), created: [], dor: null, refuse: 0 };
+    r = { issues: new Map(), labels: new Map(), created: [], dor: null, refuse: 0, files: new Map() };
     c.repos.set(name, r);
   }
   return r;
 }
 
-function tracker(world: object): RetroTracker {
+export function tracker(world: object): RetroTracker {
   const c = ctx(world);
   return {
     async issuesWithLabel(name, label) {
@@ -115,6 +125,8 @@ function tracker(world: object): RetroTracker {
     },
     async readFile(name, path) {
       const r = repo(world, name);
+      if (r.files.has(path)) return r.files.get(path) ?? null;
+      if (path === SPEC_PATH && name === c.factoryRepo) return readFileSync(new URL(`../../${SPEC_PATH}`, import.meta.url), "utf8");
       if (path !== ".factory/dor.md" || r.dor === null) return null;
       return ["# Definition of Ready", "", ...r.dor.map((t) => `- [ ] ${t}`), ""].join("\n");
     },
@@ -125,7 +137,7 @@ function writer(world: object): RetroFilingDeps["writer"] {
   const c = ctx(world);
   return async (a: AgentArgs, name: string): Promise<AgentResult> => {
     c.writes.push({ repo: name, prompt: a.prompt });
-    const text = JSON.stringify({
+    const text = c.write ? c.write(a.prompt, name) : JSON.stringify({
       title: "Stop the problem the Retro found from happening again",
       body: "The factory keeps making the mistake the Retro found. Change the stage so it doesn't.",
       acceptanceCriteria: ["Given the stage runs again on a like PBI, the problem doesn't happen."],
@@ -151,7 +163,7 @@ onSweep.push(async (world) => {
   if ((world as { pbi452?: Ctx }).pbi452) await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-752" }, function () {
   ctx(this);
 });
 

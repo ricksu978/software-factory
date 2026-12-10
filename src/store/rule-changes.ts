@@ -3,7 +3,7 @@
 import type pg from "pg";
 import { ruleChangesHash, type RuleChangeRead } from "../gate/rule-changes.ts";
 import { transitionItem } from "./items.ts";
-import { appendEvent } from "./events.ts";
+import { actorJoin, appendEvent } from "./events.ts";
 
 /** Where a rule lives: a section of the factory's spec, such as "§6", or one of its policy files, such as "policy/dor.md". */
 export type RulePlace = { kind: "spec"; section: string } | { kind: "policy"; path: string };
@@ -45,7 +45,7 @@ export type RuleApproval = { rulesHash: string; by: string; at: Date };
 export async function latestApproval(pool: pg.Pool | pg.ClientBase, itemId: string): Promise<RuleApproval | null> {
   const r = await pool.query<{ hash: string | null; by: string | null; at: Date }>(
     `select e.payload->>'rulesHash' as hash, coalesce(u.github_login, u.email, u.subject, e.actor_id) as by, e.at
-     from event e left join "user" u on u.id::text = e.actor_id
+     from event e ${actorJoin()}
      where e.item_id = $1 and e.kind = $2 order by e.at desc, e.id desc limit 1`,
     [itemId, RULE_CHANGE_APPROVED],
   );
