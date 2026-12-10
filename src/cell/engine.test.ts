@@ -1321,6 +1321,26 @@ describe("runCell", () => {
     assert.match(briefed, /main renamed github-app-key/);
   });
 
+  // PBI 500: a question Specify asked after an unlock or /changes was answered. The brief carries the request and the
+  // answer, and Specify must still change a feature file.
+  for (const [kind, text, finding] of [
+    ["unlocked", "the refund rule changed", /an operator unlocked the scenarios, and no feature file changed/],
+    ["changes", "Refunds over 500 EUR need a second approval", /the owner asked for changes, and no feature file changed/],
+  ] as const) {
+    test(`after ${kind} and an answer, Specify's brief carries both, and leaving every feature file as it was blocks`, async () => {
+      let briefed = "";
+      const s = harness({ nextStage: "specify", signedOff: true, ctx: { decision: { kind, text, answer: "Yes, partial refunds count" } },
+        script: (a, stage) => { if (stage === "specify") briefed = a.prompt; } });
+      assert.equal(await s.run(), "waiting");
+      assert.ok(briefed.includes(text), "the brief holds the request");
+      assert.match(briefed, /The Product Owner answered your question/);
+      assert.ok(briefed.includes("Yes, partial refunds count"), "the brief holds the answer");
+      const t = s.transitions().at(-1);
+      assert.equal(t.event, "blocked");
+      assert.match(t.question.body, finding);
+    });
+  }
+
   // PBI 105: a cell that resumed past green started from a fresh clone, so open-pr's dod.md check exited 127.
   test("commands.setup runs in the checkout before any stage, even on a resume at open-pr", async () => {
     const h = harness({ nextStage: "open-pr" });
