@@ -223,7 +223,7 @@ export type RetroImprovementData = {
 
 /**
  * PBI 453: an item's Retro (src/control/retro-filing.ts's RetroView): pending until it runs, given up after its calls
- * kept failing, none for a closed item that gets no Retro, or recorded with both its sections. `filing` says whether a
+ * kept failing, none for a closed item that gets no Retro (a split parent, or one that ran no stage, PBI 710), or recorded with both its sections. `filing` says whether a
  * later try may still file an improvement with no PBI (`due`) or none will (`done`, `given up`).
  */
 export type RetroData =

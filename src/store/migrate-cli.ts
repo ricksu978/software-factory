@@ -68,6 +68,17 @@ async function localOwner(env: NodeJS.ProcessEnv): Promise<{ issuer: string; sub
   return { issuer: await localIssuer(env, owner.realm), subject: owner.subject };
 }
 
+/**
+ * The seed-owner words for the local realm's test owner. It is always a product owner, with or without a dev login, so
+ * whoever signs in to a local factory can sign off scenarios (PBI 485). With FACTORY_DEV_LOGIN it also holds that login
+ * as its GitHub login, so its /approve comments and reviews count (step 9). Only a local run calls this, so a published
+ * migrate makes no one a product owner.
+ */
+export function localOwnerSeed(owner: { issuer: string; subject: string }, env: NodeJS.ProcessEnv): string[] {
+  const login = env.FACTORY_DEV_LOGIN ? [`github-login=${env.FACTORY_DEV_LOGIN}`] : [];
+  return [`issuer=${owner.issuer}`, `subject=${owner.subject}`, ...login, "product-owner"];
+}
+
 export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (args[0] === "seed-owner") {
     const pool = createPool(env.FACTORY_DB_URI);
@@ -101,9 +112,7 @@ export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<numb
     const sources = env.FACTORY_SOURCES ?? "config/sources.yml";
     if (existsSync(sources)) await upsertSources(pool, sources);
     if (local) {
-      // The owner holds FACTORY_DEV_LOGIN as its GitHub login, so its /approve comments and reviews count (step 9).
-      const login = env.FACTORY_DEV_LOGIN ? [`github-login=${env.FACTORY_DEV_LOGIN}`, "product-owner"] : [];
-      await seedOwner(pool, [`issuer=${local.issuer}`, `subject=${local.subject}`, ...login]);
+      await seedOwner(pool, localOwnerSeed(local, env));
       // Keeps PBI 2's restart scenario working: each local run adds one probe row.
       await pool.query("create table if not exists probe_runs (id serial primary key, at timestamptz not null default now())");
       await pool.query("insert into probe_runs default values");

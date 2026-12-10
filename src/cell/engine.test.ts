@@ -9,7 +9,7 @@ import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
-import { LeaseLost } from "./api-client.ts";
+import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
@@ -755,6 +755,50 @@ describe("runCell", () => {
     assert.ok(!h.routes().includes("/repo/requestReviewers"));
   });
 
+  // PBI 784: a stage report the cell API turns down with 400 blocks the item, so it leaves InProgress at once.
+  const refusing = (h: ReturnType<typeof harness>, refuse: (b: any) => boolean) => {
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      await stage(b);
+      if (refuse(b)) throw new Refused(`POST /stage: 400 {"error":"no good"}`, "no good");
+    };
+  };
+
+  test("a stopped report on running CI turned down with 400 reports the attempt failed and blocks the item, without crashing (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    refusing(h, (b) => b.status === "stopped");
+    assert.equal(await h.run(), "waiting");
+    const ended = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(ended.map((b) => b.status), ["stopped", "failed"]);
+    assert.equal(ended[1]!.attempt, ended[0]!.attempt);
+    assert.equal(ended[1]!.ciPending, undefined, "the failed report carries none of what was turned down");
+    assert.match(ended[1]!.message, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+    const [blocked] = h.transitions();
+    assert.equal(blocked.event, "blocked");
+    assert.equal(blocked.question.kind, "needs_input");
+    assert.match(blocked.question.body, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+  });
+
+  test("a failed report turned down with 400 still blocks the item when its plain failed report is turned down too (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    refusing(h, (b) => b.status !== "started");
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+  });
+
+  test("a started report turned down with 400 reports the attempt failed and blocks the item, without crashing (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    refusing(h, (b) => b.status === "started");
+    assert.equal(await h.run(), "waiting");
+    const sent = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr").map((c) => c.body);
+    assert.deepEqual(sent.map((b) => b.status), ["started", "failed"]);
+    assert.equal(sent[1]!.attempt, sent[0]!.attempt);
+    assert.match(sent[1]!.message, /turned down open-pr attempt \d+'s started report with 400: no good/);
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+  });
+
   test("with holdClaimOnPendingCi the cell waits on CI in its claim, as before PBI 515", async () => {
     let reads = 0;
     const h = harness({ nextStage: "open-pr", deps: { holdClaimOnPendingCi: true } });
@@ -1287,6 +1331,26 @@ describe("runCell", () => {
     assert.match(briefed, /An operator unlocked the signed-off scenarios/);
     assert.match(briefed, /main renamed github-app-key/);
   });
+
+  // PBI 500: a question Specify asked after an unlock or /changes was answered. The brief carries the request and the
+  // answer, and Specify must still change a feature file.
+  for (const [kind, text, finding] of [
+    ["unlocked", "the refund rule changed", /an operator unlocked the scenarios, and no feature file changed/],
+    ["changes", "Refunds over 500 EUR need a second approval", /the owner asked for changes, and no feature file changed/],
+  ] as const) {
+    test(`after ${kind} and an answer, Specify's brief carries both, and leaving every feature file as it was blocks`, async () => {
+      let briefed = "";
+      const s = harness({ nextStage: "specify", signedOff: true, ctx: { decision: { kind, text, answer: "Yes, partial refunds count" } },
+        script: (a, stage) => { if (stage === "specify") briefed = a.prompt; } });
+      assert.equal(await s.run(), "waiting");
+      assert.ok(briefed.includes(text), "the brief holds the request");
+      assert.match(briefed, /The Product Owner answered your question/);
+      assert.ok(briefed.includes("Yes, partial refunds count"), "the brief holds the answer");
+      const t = s.transitions().at(-1);
+      assert.equal(t.event, "blocked");
+      assert.match(t.question.body, finding);
+    });
+  }
 
   // PBI 105: a cell that resumed past green started from a fresh clone, so open-pr's dod.md check exited 127.
   test("commands.setup runs in the checkout before any stage, even on a resume at open-pr", async () => {
@@ -3300,6 +3364,68 @@ test("ciLogs keeps the whole finding under CI_LOGS_CHARS however many checks fai
   assert.ok(finding.includes(`CI failed ${100 - LOGGED_CHECKS - NAMED_CHECKS} more checks`));
 });
 
+describe("the PR review at a commit the repo host has (PBI 727)", () => {
+  // Pushes a commit to origin's main, so the claim's base merge makes a merge commit only the cell's clone holds.
+  const moveMain = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "other");
+    git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "base.txt"), "moved on\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "main moves on");
+    git(other, "push", "-q", "origin", "main");
+  };
+  const held = (h: ReturnType<typeof harness>, sha: string) => {
+    try { git(h.origin, "merge-base", "--is-ancestor", sha, BRANCH); return true; } catch { return false; }
+  };
+
+  test("a claim resuming at pr-review after its base merge made a commit pushes it, then reads the diff and posts the review there", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    const reads: { sha: string; held: boolean }[] = [];
+    h.deps.repoHost.diffLines = async (_r, _n, sha) => (reads.push({ sha, held: held(h, sha) }), [{ path: "app.txt", from: 1, to: 10 }]);
+    assert.equal(await h.run(), "done");
+    const head = git(h.origin, "rev-parse", BRANCH);
+    assert.notEqual(git(h.origin, "rev-parse", "main"), head);
+    assert.ok(held(h, git(h.origin, "rev-parse", "main")), "the base merge is on the PR's branch");
+    assert.deepEqual(reads, [{ sha: head, held: true }]);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body.commitSha), [head]);
+    assert.ok(h.calls.some((c) => c.route === "/checks" && c.body.sha === head), "CI is read on the pushed merge");
+    assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed"));
+  });
+
+  test("CI failing on the pushed base merge goes back to Green before any review, and hands nothing over", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let merged: string | null = null;
+    h.deps.api.checks = async (sha) => {
+      h.calls.push({ route: "/checks", body: { sha } });
+      if (merged === null && sha !== before) merged = sha;
+      return { status: sha === merged ? "failure" : "success", failedChecks: [] };
+    };
+    await h.run().catch(() => {});
+    assert.ok(merged, "CI is read on the pushed merge");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(failed.body.message, new RegExp(`CI failed on ${merged}, the claim's merge of \`origin/main\``));
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview" && c.body.commitSha === merged), "the failed head is never reviewed");
+    assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
+  });
+
+  test("a repo host that doesn't have the commit fails the attempt with its message", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    h.deps.repoHost.diffLines = async (_r, _n, sha) => { throw new Error(`The repo host doesn't have commit ${sha}.`); };
+    await h.run().catch(() => {});
+    const head = git(h.origin, "rev-parse", BRANCH);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(failed.body.message, new RegExp(`doesn't have commit ${head}`));
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview"));
+  });
+});
+
 describe("a test run a stage's agent starts in the background (PBI 437)", () => {
   test("a run that sent its output to a file and appended its own exit line is pointed at that file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "r437-"));
@@ -3502,22 +3628,49 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already pushed to the branch on GitHub/);
   });
 
-  test("a self-review fix pass that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+  test("a self-review fix pass that amends its fix into a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
     let reviews = 0;
     const h = harness({ nextStage: "self-review", script: (a) => {
       if (a.agent === "factory-self-reviewer") {
         reviews++;
-        if (reviews === 1) return { text: "1. the last commit's message names a PBI\nOPEN: 1" };
+        if (reviews === 1) return { text: "1. app.txt reads wrong\nOPEN: 1" };
       }
-      if (a.prompt.startsWith("# Fix review findings")) git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+      if (a.prompt.startsWith("# Fix review findings")) {
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--amend", "--no-edit");
+      }
     } });
     assert.equal(await h.run(), "done");
     assert.equal(reviews, 2);
     const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
     assert.match(first!.prompt, /## Commits already on GitHub/);
     assert.match(first!.prompt, /No finding you hold open may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(first!.prompt, /The messages of commits already pushed aren't findings/);
     assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
-    assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "fixed");
+  });
+
+  test("a self-review fix pass that rewords a pushed commit fails the attempt and pushes nothing (PBI 741)", async () => {
+    let reviews = 0;
+    let tip = "";
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: "1. the last commit's message names a PBI\nOPEN: 1" };
+      }
+      if (a.prompt.startsWith("# Fix review findings")) {
+        tip = git(a.cwd, "rev-parse", "HEAD");
+        git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+      }
+    } });
+    await h.run().catch(() => {});
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), tip);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed");
+    const message = String(failed?.body.message ?? "");
+    assert.match(message, /history was rewritten/);
+    assert.ok(message.includes(tip.slice(0, 7)), message);
+    assert.ok(message.includes(git(h.dir, "rev-parse", "--short=7", "HEAD")), message);
   });
 
   test("a PR review addresser that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
