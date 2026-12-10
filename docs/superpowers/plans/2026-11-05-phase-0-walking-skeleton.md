@@ -7168,8 +7168,12 @@ from spec §6 rows 1 to 7:
     `finish` waits at most 2 seconds for the line to go out.
     A cell that fails prints why and exits 1 through `fail`, as before.
     Both first send SIGKILL to the process group of every command `sh` ran,
-    since a cell run outside a container isn't process 1,
-    whose exit would take every other process with it.
+    since a cell run outside a container has nothing else to stop them.
+    In a container,
+    tini is process 1 and the cell is its child,
+    so tini exits when the cell does
+    and the container's PID namespace goes with it,
+    taking any leftover along.
 - [ ] **Step 6:
   Update `cell/Dockerfile`** from Task 2,
   which already has `git`,

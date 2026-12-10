@@ -338,7 +338,9 @@ const leftGroups = new Set<number>();
 
 /**
  * PBI 503: stops what the commands sh ran left running, each command's whole process group, as the cell exits. In a
- * container the cell is process 1, so its exit takes every other process with it; elsewhere, this does.
+ * container tini is process 1 and the cell is its child, so tini exits when the cell does and the container's PID
+ * namespace goes with it, taking any leftover along. A cell run outside a container has no such end, so this is what
+ * stops its leftovers there, and it runs in a container too.
  */
 export function stopLeftovers(): void {
   for (const pid of leftGroups) {
