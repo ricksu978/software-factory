@@ -77,15 +77,19 @@ async function created(world: object, name: string, at: Date): Promise<void> {
   ctx(world).dated.add(name);
 }
 
-// An item set up without a creation time gets the next one, so issues were created in the order the items were set up.
-AfterStep({ tags: "@pbi-514" }, async function () {
-  if (!p89(this).fake) return;
-  const m = ctx(this);
-  for (const name of p265(this).items.keys()) {
+/** Gives each item set up without a creation time the next one, so issues were created in the order the items were set up. */
+export async function dateUndated(world: object): Promise<void> {
+  if (!p89(world).fake) return;
+  const m = ctx(world);
+  for (const name of p265(world).items.keys()) {
     if (m.dated.has(name)) continue;
-    await created(this, name, new Date(m.next));
+    await created(world, name, new Date(m.next));
     m.next += 60_000;
   }
+}
+
+AfterStep({ tags: "@pbi-514" }, async function () {
+  await dateUndated(this);
 });
 
 Given(re(`the issues of items ${LIST} were created in that order`), async function (list: string) {

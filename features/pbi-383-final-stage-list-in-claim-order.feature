@@ -1,4 +1,4 @@
-@pbi-383
+@pbi-383 @regression
 Feature: Floor lists the final-stage items in the order the claim takes them
   The factory claims the final-stage group by priority from 1 to 5. Within one priority it takes the "bug" items
   first, then answered items, then the rest in the factory queue's order. Floor should show the owner the
