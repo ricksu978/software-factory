@@ -109,7 +109,7 @@ export const refExpr = (strings, ...values) => ({ [REF]: true, strings: [...stri
 
 const FAKE_NODE_START = `export async function runAppHostStart(_repo, startResources) { await startResources(); }\n`;
 
-type Wiring = { resources: { name: string; kind: string; env: Record<string, string> }[] };
+export type Wiring = { resources: { name: string; kind: string; env: Record<string, string> }[] };
 type Ac1 = { floatPorts: boolean; wiring?: Wiring; error?: string };
 
 function ac1(world: object): Ac1 {
@@ -118,8 +118,11 @@ function ac1(world: object): Ac1 {
   return w.pbi84;
 }
 
-/** Runs the real apphost.mts, as `aspire run` would (run mode), against the stand-in, and returns what it wired up. */
-function readWiring(floatPorts: boolean): Wiring {
+/**
+ * Runs the real apphost.mts against the stand-in, as `aspire run` would (run mode), or as `aspire publish` would when
+ * `runMode` is false (PBI 485), and returns what it wired up.
+ */
+export function readWiring(floatPorts: boolean, runMode = true): Wiring {
   const dir = mkdtempSync(join(tmpdir(), "pbi-84-apphost-"));
   try {
     const hostDir = join(dir, "aspire-apphost");
@@ -135,7 +138,7 @@ function readWiring(floatPorts: boolean): Wiring {
     const r = spawnSync(process.execPath, [join(hostDir, "apphost.mts")], {
       cwd: hostDir,
       encoding: "utf8",
-      env: { ...process.env, WIRING_OUT: out, FAKE_RUN_MODE: "1", FACTORY_FLOAT_PORTS: floatPorts ? "1" : "" },
+      env: { ...process.env, WIRING_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FACTORY_FLOAT_PORTS: floatPorts ? "1" : "" },
     });
     assert.equal(r.status, 0, `apphost.mts failed against the stand-in for Aspire:\n${r.stderr}${r.stdout}`);
     return JSON.parse(readFileSync(out, "utf8")) as Wiring;
