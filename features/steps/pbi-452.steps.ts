@@ -12,7 +12,7 @@
 // - deps.factoryRepo is the factory's own repo, deps.optInLabel its opt-in label, and deps.tracker a fake issue host:
 //   - Each repo holds issues by number, each with its title, body, labels, whether it is open, and its comments in
 //     order. A retro PBI filed is an issue fileIssue made; a comment is one comment made. issuesWithLabel answers the
-//     issues carrying the label, open and closed.
+//     issues carrying the label, open and closed, and openIssues (PBI 547) every open issue, whatever its labels.
 //   - Each repo holds its labels. createLabel adds one, and is counted. A repo "refuses" an issue by throwing from
 //     fileIssue, once.
 //   - readFile answers the repo's ".factory/dor.md" as one "- [ ] " line per criterion a scenario gives it, and null
@@ -83,6 +83,11 @@ function tracker(world: object): RetroTracker {
         .filter((i) => i.labels.includes(label))
         .map(({ repo: r, number, title, body, open, labels }) => ({ repo: r, number, title, body, open, labels: [...labels] }));
     },
+    async openIssues(name) {
+      return [...repo(world, name).issues.values()]
+        .filter((i) => i.open)
+        .map(({ repo: r, number, title, body, open, labels }) => ({ repo: r, number, title, body, open, labels: [...labels] }));
+    },
     async fileIssue(name, { title, body, labels }) {
       const r = repo(world, name);
       if (r.refuse > 0) {
@@ -146,7 +151,7 @@ onSweep.push(async (world) => {
   if ((world as { pbi452?: Ctx }).pbi452) await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547" }, function () {
   ctx(this);
 });
 
@@ -189,7 +194,12 @@ Given("{string} and {string} each already have a `retro` label", function (a: st
   for (const name of [a, b]) repo(this, name).labels.set("retro", { ...DEFAULT_LABEL });
 });
 
+// PBI 547 reads this as an outcome too, after the factory acted: then it checks the repo has none, and changes nothing.
 Given("{string} has no `retro` label", function (name: string) {
+  if ((this as { stepType?: string }).stepType === "Outcome") {
+    assert.ok(!repo(this, name).labels.has("retro"), `${name} has a retro label`);
+    return;
+  }
   repo(this, name).labels.delete("retro");
 });
 
@@ -207,7 +217,7 @@ Given("{string} has no {string}", function (name: string, path: string) {
   repo(this, name).dor = null;
 });
 
-function seedIssue(world: object, name: string, number: number, title: string, open: boolean, labels: string[]): void {
+export function seedIssue(world: object, name: string, number: number, title: string, open: boolean, labels: string[]): void {
   const c = ctx(world);
   repo(world, name).issues.set(number, { repo: name, number, title, body: `${title}.`, open, labels, comments: [], filed: false, seq: ++c.seq });
   c.lastIssue = { repo: name, number };
@@ -306,7 +316,7 @@ function onlyOne(world: object, name: string): Issue {
   return filed[0];
 }
 
-function that(world: object): Issue {
+export function that(world: object): Issue {
   const i = ctx(world).thatPbi;
   assert.ok(i, "no retro PBI was named before");
   return i;
@@ -431,7 +441,7 @@ Then("the request to write the retro PBI for {string} lists every criterion of t
 
 // ---- comments ----
 
-function issue(world: object, name: string, n: number): Issue {
+export function issue(world: object, name: string, n: number): Issue {
   const i = repo(world, name).issues.get(n);
   assert.ok(i, `no issue ${n} in ${name}`);
   return i;
