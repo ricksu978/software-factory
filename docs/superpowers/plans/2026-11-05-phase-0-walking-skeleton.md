@@ -4989,6 +4989,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and so does one it places on main,
     since the branch starts from main and main's commits are its ancestors too.
     So a cell can't ask about main's green head.
+    Before that 400,
+    `/checks` asks `RepoHost.onBranch` again after each wait in `ON_BRANCH_WAITS_MS`,
+    1, 2, 3 and 4 seconds and then 5 seconds four times,
+    30 seconds in all,
+    since GitHub can take a few seconds to show a commit that was just pushed and a 400 is never retried (PBI 617).
+    A sha the branch shows by then is answered with its checks,
+    and a sha the branch already shows is answered at once.
+    The waits go through `CellApiDeps.sleep`,
+    so a test moves its own clock in place of waiting.
+    The run's row stays locked while it waits,
+    which holds up a lease renewal by 30 seconds at most.
+    The other routes that take the `/checks` rule ask once.
   - `POST /rerun-checks` takes `{ sha, checks: string[] }` and re-runs the named checks that failed on that commit through `RepoHost.rerunChecksOnSha`,
     answering `{ ok: true, rerun, refused }`,
     the checks re-run and each refused check with why (PBI 233).

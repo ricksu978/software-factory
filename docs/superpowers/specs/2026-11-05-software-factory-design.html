@@ -7674,6 +7674,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     such as a rejected push.
 
+    Because the 400 for a commit that isn't on the run's branch is never retried,
+
+    the cell API asks again before it gives one on <code>/checks</code> (PBI 617).
+
+    GitHub can take a few seconds to show a commit that was just pushed,
+
+    so when it says the branch doesn't hold the commit,
+
+    the cell API waits and asks again,
+
+    after 1,
+
+    2,
+
+    3 and 4 seconds and then 5 seconds four times,
+
+    30 seconds in all.
+
+    A commit that shows up in that time is answered with its checks,
+
+    and one that never does gets the 400 naming the commit and the branch.
+
+    A commit the branch already holds is answered at once.
+
     A call still failing after its tries ends the attempt as any other error does,
 
     and the attempt's message names the call and says it failed on a network or GitHub error after so many tries.
