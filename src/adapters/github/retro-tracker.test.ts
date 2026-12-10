@@ -31,6 +31,19 @@ test("lists the issues carrying the label, open and closed, without pull request
   assert.deepEqual(calls[0].params, { owner: "acme", repo: "shop", labels: "retro", state: "all", per_page: 100, page: 1 });
 });
 
+test("lists every open issue whatever its labels, without pull requests (PBI 547)", async () => {
+  const { tracker, calls } = stub(() => [
+    { number: 1, title: "a", body: null, state: "open", labels: [] },
+    { number: 2, title: "b", body: "x", state: "open", labels: [{ name: "enhancement" }] },
+    { number: 3, title: "pr", state: "open", labels: [], pull_request: {} },
+  ]);
+  assert.deepEqual(await tracker.openIssues("acme/shop"), [
+    { repo: "acme/shop", number: 1, title: "a", body: "", open: true, labels: [] },
+    { repo: "acme/shop", number: 2, title: "b", body: "x", open: true, labels: ["enhancement"] },
+  ]);
+  assert.deepEqual(calls[0].params, { owner: "acme", repo: "shop", state: "open", per_page: 100, page: 1 });
+});
+
 test("files an issue with its labels and answers its number, and comments", async () => {
   const { tracker, calls } = stub((route) => (route.startsWith("POST /repos/{owner}/{repo}/issues") ? { number: 42 } : {}));
   assert.equal(await tracker.fileIssue("acme/shop", { title: "t", body: "b", labels: ["factory", "retro"] }), 42);
