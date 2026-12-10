@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { httpCellApi, LeaseLost } from "./api-client.ts";
+import { httpCellApi, LeaseLost, Refused } from "./api-client.ts";
 import { NetworkError } from "./retry.ts";
 
 const cfg = { controlUrl: "http://cell-api.test", runId: "r1", runToken: "t", generation: 1 };
@@ -50,6 +50,13 @@ for (const status of [400, 401, 403, 404]) {
     assert.equal(s.tries.length, 2);
   });
 }
+
+test("a 400 is Refused, with why the cell API turned the call down, and isn't tried again (PBI 784)", async () => {
+  const s = scripted([400]);
+  await assert.rejects(s.api.stage({ stageId: "green", attempt: 1, status: "stopped", model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 }),
+    (e: unknown) => e instanceof Refused && e.why === "answered 400" && /^POST \/stage: 400 /.test(e.message));
+  assert.equal(s.tries.length, 1);
+});
 
 test("a 409 after a 503 is LeaseLost at once", async () => {
   const s = scripted([503, 409]);
