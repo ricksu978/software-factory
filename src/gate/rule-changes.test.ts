@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkRuleChanges, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, wordDiff,
+  checkRuleChanges, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, wordDiff,
 } from "./rule-changes.ts";
 
 const section = (s: string) => `Lead.\n\n## Acceptance criteria\n\n- One\n\n${s}\n`;
@@ -52,6 +52,14 @@ test("a spec section's rule text is its HTML read as prose, inline markup droppe
   const t = ruleText(spec, { kind: "spec", section: "§6" });
   assert.equal(t, "Claiming. The scheduler renews it every 60 seconds and the item goes back to Queued, branch intact. Next rule.");
   assert.equal(ruleText(spec, { kind: "spec", section: "§9" }), null);
+});
+
+test("the spec's sections are each read as ruleText reads it, with their headings (PBI 752)", () => {
+  const sections = specSections(spec);
+  const six = sections.find((s) => s.section === "§6");
+  assert.ok(six);
+  assert.equal(six.text, ruleText(spec, { kind: "spec", section: "§6" }));
+  assert.equal(specSections("no sections here").length, 0);
 });
 
 test("the check holds each Before to main word for word and names the entry that's off", async () => {

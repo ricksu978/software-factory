@@ -1625,6 +1625,18 @@ stateDiagram-v2
 
     its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
 
+    A retro PBI for the factory's own repo is written with the factory's rules as <code>main</code> holds them when it is filed (PBI 752):
+
+    the spec, each section's text as the readiness check reads it,
+
+    and each policy file under <code>policy/</code> and <code>.factory/</code> that <code>main</code> holds,
+
+    so a rule change's Before quotes <code>main</code> word for word.
+
+    A spec that can't be read from <code>main</code> fails that filing with an error naming the spec's path,
+
+    and a writer reply that still holds a "To be filled in" placeholder isn't filed.
+
     The factory adds the problem's text,
 
     kind,
@@ -1651,7 +1663,9 @@ stateDiagram-v2
 
     One that a repo refuses,
 
-    or whose writer reply can't be read,
+    or whose writer reply can't be read or holds a placeholder,
+
+    or whose filing found no spec on <code>main</code>,
 
     is tried again with the Retro's backoff,
 
