@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { parseCriteria, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
-import { checkDefinitionOfDone, gateCover, gateNote, type CiCheck, type GateRun } from "./engine.ts";
+import { checkDefinitionOfDone, gateCover, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -215,6 +215,77 @@ describe("gateNote", () => {
   });
   test("is empty with no gate run", () => {
     assert.equal(gateNote(null, "@pbi-7"), "");
+  });
+});
+
+// PBI 680: a self-review claim with no gate run of its own finds where the full suite passed at the commit under review.
+describe("suitePassedAt", () => {
+  const head = "c0ffee1aaaa";
+  const g: GateRun = { sha: head, commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 };
+  const dodOf = (...lines: string[]): Policy => {
+    const text = lines.map((l) => `- [ ] ${l}`).join("\n");
+    return { name: "dod", source: "repo", sha: "s", text, criteria: parseCriteria(text) };
+  };
+  const named = dodOf("Tests pass. `run: npm test` `ci: ci`");
+  const passed: CiCheck = { name: "ci", conclusion: "success", url: URL };
+
+  test("takes the last earlier gate run at the head before a passed check", () => {
+    const later = { ...g, passed: 13 };
+    assert.deepEqual(suitePassedAt(head, [g, { ...g, sha: "other" }, later], named, [passed]), { gate: later });
+  });
+  test("a gate run at another commit stands in for nothing", () => {
+    assert.equal(suitePassedAt(head, [{ ...g, sha: "beef002" }], dodOf("Tests pass. `run: npm test`"), null), null);
+  });
+  test("takes the check a ci: line names when it passed on the head", () => {
+    assert.deepEqual(suitePassedAt(head, [], named, [passed]), { check: { name: "ci", url: URL }, line: 1 });
+  });
+  for (const conclusion of ["failure", "pending", "cancelled"] as const) {
+    test(`a check that is ${conclusion} doesn't stand in`, () => {
+      assert.equal(suitePassedAt(head, [], named, [{ ...passed, conclusion }]), null);
+    });
+  }
+  test("a check run twice whose other run failed doesn't stand in", () => {
+    assert.equal(suitePassedAt(head, [], named, [passed, { ...passed, conclusion: "failure" }]), null);
+  });
+  test("a passed check no ci: line names doesn't stand in", () => {
+    assert.equal(suitePassedAt(head, [], named, [{ ...passed, name: "lint" }]), null);
+    assert.equal(suitePassedAt(head, [], dodOf("Tests pass. `run: npm test`"), [passed]), null);
+  });
+});
+
+describe("handBackNote", () => {
+  const sha = "c0ffee1aaaa";
+  const bdd = `npm run bdd -- --tags "not @local"`;
+  const g: GateRun = { sha, commands: [bdd, "npm test", "npm run lint"], passed: 12, failed: 0 };
+  const common = (n: string) => {
+    assert.ok(n.includes(`\`${bdd} --tags "@pbi-7 and @ac-1"\``), n);
+    assert.match(n, /single test files/);
+  };
+  test("names an earlier claim's gate run, its command and counts, and says to run no full suite", () => {
+    const n = handBackNote({ gate: g }, sha, bdd, "@pbi-7");
+    assert.ok(n.includes("The full suite passed in Green's gate at c0ffee1, in an earlier claim of this run"), n);
+    assert.ok(n.includes(`\`${bdd}\` reported 12 scenarios passed and 0 failed`), n);
+    assert.match(n, /Don't run the full suite\./);
+    common(n);
+  });
+  test("names the checks of an earlier claim's gate run on CI, with their URLs, and no counts", () => {
+    const n = handBackNote({ gate: { ...g, passed: 0, failed: 0, ci: [{ name: "ci", url: URL }] } }, sha, bdd, "@pbi-7");
+    assert.ok(n.includes(`The full suite passed in Green's gate on CI, in an earlier claim of this run: the CI check "ci" passed at c0ffee1: ${URL}.`), n);
+    assert.ok(!n.includes("0 scenarios passed"), n);
+    assert.match(n, /Don't run the full suite\./);
+    common(n);
+  });
+  test("names a passed CI check, its line and URL", () => {
+    const n = handBackNote({ check: { name: "ci", url: URL }, line: 1 }, sha, bdd, "@pbi-7");
+    assert.ok(n.includes(`The full suite passed in the CI check "ci" at c0ffee1, which Definition of Done line 1 names: ${URL}`), n);
+    assert.match(n, /Don't run the full suite\./);
+    common(n);
+  });
+  test("with no suite passed, says to run none and that the Definition of Done check will", () => {
+    const n = handBackNote(null, sha, bdd, "@pbi-7");
+    assert.match(n, /Don't run the full suite: the Definition of Done check will run it/);
+    assert.ok(!n.includes("c0ffee1"), n);
+    common(n);
   });
 });
 
