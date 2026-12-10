@@ -8,7 +8,7 @@
 // cell for from that tick's start until the next tick's.
 //
 // "The second worker's scheduler is kept from claiming item H": once the step that queues H has run, H is held, so no
-// scheduler claims it. The first worker has lost the lock by then, so only the second worker ticks. The second worker
+// scheduler claims it. PBI 798's @ac-3 scenarios set it on PBI 157's own workers, through the same Given and hook. The first worker has lost the lock by then, so only the second worker ticks. The second worker
 // takes the lock and ticks as usual. In a run of bdd:repeat, "in every run" passes the item's name to each run in
 // PBI581_KEEP_FROM_CLAIMING, and the same hook holds it there for PBI 435's scenarios.
 //
@@ -44,10 +44,10 @@ const CI_ENV = "PBI581_CI";
 /** The longest the second worker may go between ticks, on its clock. */
 const MAX_GAP_MS = 1_000;
 
-type Check = { error?: Error; ticks: Tick[]; launched: string[]; tookAt?: Date };
+export type Check = { error?: Error; ticks: Tick[]; launched: string[]; tookAt?: Date };
 type Ctx = { check?: Check };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi581?: Ctx };
   w.pbi581 ??= {};
   return w.pbi581;
@@ -94,7 +94,7 @@ Before({ tags: "@pbi-435" }, function () {
 });
 
 // Holds the item the second worker's scheduler is kept from, once it's queued.
-AfterStep({ tags: "@pbi-435 or (@pbi-581 and @ac-3)", ...long }, async function ({ pickleStep }) {
+AfterStep({ tags: "@pbi-435 or (@pbi-581 and @ac-3) or (@pbi-798 and @ac-3)", ...long }, async function ({ pickleStep }) {
   const keep = p435(this).keepFrom;
   if (!keep || pickleStep.text !== `item "${keep}" is queued`) return;
   const id = p17(this).items[keep];

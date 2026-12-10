@@ -239,7 +239,7 @@ function result(world: object): NonNullable<Ctx["result"]> {
 }
 
 /** The runs the script named as failed. */
-function failedRuns(out: string): number[] {
+export function failedRuns(out: string): number[] {
   return [...new Set([...out.matchAll(/\brun (\d+) of \d+ failed\b/gi)].map((m) => Number(m[1])))].sort((a, b) => a - b);
 }
 
