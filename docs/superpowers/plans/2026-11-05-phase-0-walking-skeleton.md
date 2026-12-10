@@ -5169,7 +5169,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose `checksOnSha` answers `failure` too,
     when `ciChecksOnSha` on the commit still has a check `pending`,
     since the item's claim would count that as CI still running.
-    and Floor's "Production Line" reads such an item as "Waiting on CI".
+    `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
+    once per repo and commit however many items wait on it (PBI 728),
+    so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.
+    A read that fails leaves only the items on its commit claimable.
+    Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,

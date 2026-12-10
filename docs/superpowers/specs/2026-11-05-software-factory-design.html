@@ -2364,6 +2364,12 @@ stateDiagram-v2
 
       and claims it in its own place in the claim order once that run finishes.
 
+      It reads CI for every item waiting on it at once, once per commit however many items wait on it,
+
+      so the Floor and the scheduler wait about one answer from the repo host, not one per item,
+
+      and a read that fails leaves only the items on its commit claimable (PBI 728).
+
       Its next claim goes on from that CI read,
 
       without the stage's agent running again:
