@@ -243,10 +243,13 @@ const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} 
 // A priority-1 item, its own or inherited, gets past the brake (PBI 320), though never past a hold or a blocker.
 // $2 is the items passed over while CI on their stage's commit still runs (PBI 515), which the claim's order skips.
 // $3 is `bugOnly` (PBI 562): while main is red, only the bug item of a break that still stands is claimable.
+// $4 is `startNowOnly` (PBI 712): only an item marked Start now is claimable, for a cell over the WIP limit. Start now
+// gets an item past the brake too, though never past a hold, a blocker, CI it waits on or a red main.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($2::uuid[])) and (not $3 or ${MAIN_BREAK_BUG})
+       and (not $4 or ${START_NOW})
        and ((i.state = 'Queued'
-           and (not $1 or k.p = 1 or exists (select from run r join stage_run s on s.run_id = r.id where r.item_id = i.id and r.ended_at is null)))
+           and (not $1 or k.p = 1 or ${START_NOW} or exists (select from run r join stage_run s on s.run_id = r.id where r.item_id = i.id and r.ended_at is null)))
          or ${ANSWERED})
      ${ORDER}`;
 
@@ -440,8 +443,8 @@ function decMid(a: string, b: string): string {
 export async function nextUp(
   c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean; bugOnly?: boolean; skip?: Iterable<string> } = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $4`,
-    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false, limit])).rows;
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $5`,
+    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false, false, limit])).rows;
 }
 
 /**
@@ -486,13 +489,14 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
  * With `bugOnly`, only the bug item of a standing break is claimed (PBI 562). With `resumeOnly`, the waiting-count brake is on, so a Queued item counts only when its open run already has a
  * stage behind it, such as one back from changes_requested. Answered items always count (Run contract 3), and so does
- * a Queued item at claim priority 1 (PBI 320).
+ * a Queued item at claim priority 1 (PBI 320) or marked Start now (PBI 712). With `startNowOnly`, only an item marked
+ * Start now is claimed (PBI 712).
  */
 export async function claimNext(
-  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean; bugOnly?: boolean; skip?: Iterable<string> } = {},
+  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean; bugOnly?: boolean; startNowOnly?: boolean; skip?: Iterable<string> } = {},
 ): Promise<{ itemId: string; runId: string; generation: number } | null> {
   const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`,
-    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false]);
+    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false, opts.startNowOnly ?? false]);
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
   await transitionItem(c, itemId, "claimed", system(owner));

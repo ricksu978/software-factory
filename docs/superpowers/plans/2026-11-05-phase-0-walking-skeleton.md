@@ -5957,12 +5957,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     in any case.
     Labels aren't in the readiness hash,
     so adding or removing it doesn't re-gate the item.
-  - `claimNext(c, owner, now, { resumeOnly })`.
+  - `claimNext(c, owner, now, { resumeOnly, startNowOnly })`.
     With `resumeOnly`,
     a Queued item counts only when its open run has a `stage_run` row,
     which is Run contract 3's brake,
-    or when its claim priority is 1 (PBI 320).
+    when its claim priority is 1 (PBI 320),
+    or when it has an active `start_now` override (PBI 712).
     `tick` passes it while the waiting count is at `review_capacity`.
+    With `startNowOnly`,
+    only an item with an active `start_now` override counts (PBI 712).
 
 - [ ] **Step 1:
   Write failing tests** with `fakeLauncher` and the test DB:
@@ -5978,6 +5981,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     one `tick` starts two and leaves the third Queued.
     With the running count at or over a lowered `current_wip`,
     `tick` starts nothing and stops no cell.
+  - **Start now over the limit (PBI 712).**
+    Before it fills free slots,
+    `tick` claims every claimable item with an active `start_now` override through `claimNext` with `startNowOnly`,
+    each in its own cell,
+    even with the running count at or over `current_wip` and with the waiting count at `review_capacity`.
+    It stops no running cell for them.
+    Each counts as running,
+    so the free slots it then fills are `current_wip` less the running count,
+    the Start now items included,
+    and an item without Start now waits until fewer items are in flight than `current_wip`.
+    Drain,
+    Pause,
+    the kill switch,
+    a usage pause and a run waiting for its usage reset still start nothing.
+    A red `main` still claims only its break's bug item,
+    and an item whose stage waits on CI is still passed over (PBI 515).
+    `tick` reads CI on those waiting items only when it has something to claim,
+    so a full factory with no Start now item asks the repo host nothing.
     A pin failure or a start that throws ends that tick's starts,
     so an item sent back to Queued isn't claimed again in the same tick.
   - **Review Focus 5.**

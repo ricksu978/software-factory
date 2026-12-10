@@ -5554,7 +5554,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     up to the new limit and no further (PBI 177).
 
-    A WIP override from the dashboard applies at once and skips the damping.</li>
+    A WIP override from the dashboard applies at once and skips the damping.
+
+    A Start now item is the one exception to the limit (PBI 712):
+
+    the scheduler claims it on its next tick in a cell over the limit when every slot is taken,
+
+    and stops no running cell for it.
+
+    Current WIP doesn't change.
+
+    The Start now item counts among the items in flight,
+
+    so once the factory is over the cap,
+
+    no item without Start now is claimed until fewer items are in flight than current WIP.</li>
 
     <li><b>Cold start.</b>
 
@@ -6590,7 +6604,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>Start now,
 
-      taking the next free slot ahead of backlog order.
+      claimed on the scheduler's next tick ahead of backlog order,
+
+      in a cell over the WIP limit when every slot is taken,
+
+      and past the brake that holds new work back while the waiting count is at <code>review_capacity</code> (PBI 712).
 
       Hold,
 
@@ -6637,6 +6655,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       a hold or an open blocker:
 
       a NotReady item marked Start now is claimed first once it passes readiness.
+
+      Nor does Start now get an item past Drain,
+
+      Pause,
+
+      the kill switch,
+
+      a usage pause,
+
+      a red <code>main</code>,
+
+      where only the break's bug item is claimed (PBI 562),
+
+      or CI still running on the commit its stage waits on (PBI 515):
+
+      it's claimed on the tick after CI finishes (PBI 712).
 
       Floor's "Production Line" shares the claim order,
 

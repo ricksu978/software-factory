@@ -59,6 +59,16 @@ describe("queue order", dbTest, () => {
     assert.deepEqual(await order(), ["B"]);
   });
 
+  test("startNowOnly claims only a Start now item, and the brake doesn't hold one back (PBI 712)", async () => {
+    await item("A", "Queued", 1);
+    const b = await item("B", "Queued", 2);
+    const claim = (o: { resumeOnly?: boolean; startNowOnly?: boolean }) => withTx(db.pool, (c) => claimNext(c, "scheduler", new Date(), o));
+    assert.equal(await claim({ startNowOnly: true }), null);
+    await press(b, "start_now");
+    assert.equal((await claim({ resumeOnly: true, startNowOnly: true }))?.itemId, b);
+    assert.equal(await claim({ startNowOnly: true }), null);
+  });
+
   test("a cleared Start now gives the item back its board place", async () => {
     await item("A", "Queued", 1);
     const b = await item("B", "Queued", 2);
