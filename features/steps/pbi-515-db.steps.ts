@@ -136,7 +136,7 @@ async function schedulerTick(world: object): Promise<void> {
 // ---- the control plane, the Floor's API and the repo ----
 
 /** The Floor's API, built once the Background said how the factory runs, with the scenario's fake repo host. */
-async function floorApi(world: object): Promise<void> {
+export async function floorApi(world: object): Promise<void> {
   const f = p175(world);
   const c = p89(world);
   c.host ??= fakeRepoHost();
@@ -171,9 +171,12 @@ export const host = (world: object) => {
   return h;
 };
 
+/** The repo CI steps read, octo/repo unless a feature that reuses them (PBI 728) names its own as `ciRepo`. */
+const ciRepo = (world: object) => (world as { ciRepo?: string }).ciRepo ?? REPO;
+
 export function ciRunning(world: object, sha: string, check = "ci"): void {
   const h = host(world);
-  const key = `${REPO}@${sha}`;
+  const key = `${ciRepo(world)}@${sha}`;
   h.checks.set(key, "pending");
   h.pendingChecks.set(key, [...new Set([...(h.pendingChecks.get(key) ?? []), check])]);
   const others = (h.ciChecks.get(key) ?? []).filter((x) => x.name !== check);
@@ -182,7 +185,7 @@ export function ciRunning(world: object, sha: string, check = "ci"): void {
 
 function ciPassed(world: object, sha: string, check = "ci"): void {
   const h = host(world);
-  const key = `${REPO}@${sha}`;
+  const key = `${ciRepo(world)}@${sha}`;
   const pending = (h.pendingChecks.get(key) ?? []).filter((x) => x !== check);
   h.pendingChecks.set(key, pending);
   const checks: CiCheck[] = [...(h.ciChecks.get(key) ?? []).filter((x) => x.name !== check),
