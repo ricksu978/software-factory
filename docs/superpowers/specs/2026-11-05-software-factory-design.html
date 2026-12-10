@@ -4021,6 +4021,10 @@ Feature: Export invoices to CSV
 
     It names node's failing tests and each scenario cucumber lists as failed, ambiguous, undefined or pending.
 
+    When a scenario runs cucumber inside it, the inner run's list comes first in the log,
+    and only the outer run's scenarios are named,
+    so a scenario that fails on purpose inside another isn't named as a failing test.
+
     A failed line's reason names those tests,
 
     so the stage's retry says which tests to fix.

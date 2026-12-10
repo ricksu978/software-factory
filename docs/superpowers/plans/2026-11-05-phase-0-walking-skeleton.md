@@ -1068,6 +1068,11 @@ A task that touches one of them follows this section and does not restate it.
       the `<name>` of each `N) <name> # <path>:<line>` entry under its "Failed scenarios:", "Ambiguous scenarios:", "Undefined scenarios:" and "Pending scenarios:" blocks,
       skipping the indented step and error lines under each,
       up to the first line that isn't indented, such as the `N scenarios (...)` summary.
+      Each cucumber run ends with that summary,
+      and a scenario that runs cucumber inside it prints the inner run's blocks and summary before the outer run's,
+      so only the scenarios listed after the last summary but one,
+      the outer run's, are named (PBI 567).
+      A log with one cucumber run names all it lists, as before.
       It drops GitHub's timestamps and the reporters' colours first.
       A failed `run:` line's reason names the tests on a line of its own before the output,
       `exit N. Failing tests: "a", "b".`,
