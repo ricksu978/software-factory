@@ -2493,7 +2493,15 @@ stateDiagram-v2
 
       and a claim's base merge may make one only the cell holds,
 
-      so each round pushes the head it reviews before it reads the diff and posts there (PBI 727).
+      so the stage pushes that merge before its first round
+
+      and judges it as it would any head the PR gets.
+
+      CI failing on it goes back to Green,
+
+      CI still running ends the claim waiting on it,
+
+      and the Definition of Done is checked at it before <code>pr-reviewer</code> looks (PBI 727).
 
       A diff GitHub can't give because it doesn't have the commit fails the attempt with a message that names the commit and says GitHub doesn't have it.
 
