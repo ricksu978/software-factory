@@ -178,6 +178,7 @@ function rulesPart(rules: RulesFile[] | undefined): string[] {
     'Under it, each rule changed gets a "### Spec §N" heading for a spec section, or a "### `<path>`" heading for a policy file, then a "**Before**" line',
     'and an "**After**" line, each followed by its text as "> " quote lines. The Before is copied word for word from the rule\'s text below, a run of',
     `words from one section or one line, without Markdown marks. Never write "${PLACEHOLDER}" or any other placeholder: a PBI holding one isn't filed.`,
+    `When the text below doesn't hold a rule the fix changes word for word, leave out the "${RULES_HEADING}" section and say in the body which rule should change and that its current text couldn't be quoted.`,
     "The factory's rules as main holds them now, each file in its own block:",
     ...rules.flatMap((f) => ["", `<factory-rules path="${f.path}">`, f.text.trim(), "</factory-rules>"]),
   ];
@@ -228,10 +229,10 @@ export function parseWrittenPbi(text: string): WrittenPbi | null {
 
 /**
  * PBI 752: true when a Before or an After of a rule change, as the readiness check reads them under the rules heading,
- * is the "To be filled in" placeholder. Text elsewhere, such as a code PBI's own prose, is never taken for one.
+ * opens with the "To be filled in" placeholder, once leading marks such as `*(` are dropped. Text elsewhere, such as a code PBI's own prose, is never taken for one.
  */
 export function holdsPlaceholder(w: WrittenPbi): boolean {
-  const isPlaceholder = (t: string | null) => t !== null && t.replace(/[.\s]+$/, "").toLowerCase() === PLACEHOLDER.toLowerCase();
+  const isPlaceholder = (t: string | null) => t !== null && t.replace(/^[^\p{L}]+/u, "").toLowerCase().startsWith(PLACEHOLDER.toLowerCase());
   return parseRuleChanges(w.body).some((c) => isPlaceholder(c.before) || isPlaceholder(c.after));
 }
 

@@ -49,6 +49,7 @@ describe("where a retro PBI goes and what it says", () => {
     assert.ok(p.includes(`<factory-rules path="${SPEC_PATH}">\n§6 Leases\nA lease lasts ten minutes & renews.\n</factory-rules>`), p);
     assert.ok(p.includes('<factory-rules path=".factory/dor.md">\n- [ ] Testable.\n</factory-rules>'), p);
     assert.ok(p.includes("## Changes the factory's rules") && p.includes(PLACEHOLDER));
+    assert.ok(p.includes("couldn't be quoted"), p);
     assert.ok(!writerPrompt({ source, imp, repo: "acme/shop", dor, closed: [] }).includes("<factory-rules"));
   });
 
@@ -68,6 +69,11 @@ describe("where a retro PBI goes and what it says", () => {
     assert.equal(holdsPlaceholder({ ...w, body: change("To be filled in", "New rule.") }), true);
     assert.equal(holdsPlaceholder({ ...w, body: change("Old rule.", "to be filled in.") }), true);
     assert.equal(holdsPlaceholder({ ...w, body: change("Old rule.", "New rule.") }), false);
+    // The form #749 was filed with: marks before the phrase, and sentences after it.
+    const filed749 = "*(To be filled in before approval: the CI row of the spec §6 stage table, quoted word for word from `main`. The author of this item could not read `main` when writing it, so the current text is not reproduced here rather than paraphrased.)*";
+    assert.equal(holdsPlaceholder({ ...w, body: change(filed749, "New CI row.") }), true);
+    // A rule that only mentions the phrase isn't one.
+    assert.equal(holdsPlaceholder({ ...w, body: change('A PBI that still holds a "To be filled in" placeholder isn\'t filed.', "New rule.") }), false);
     // Outside the rules heading, as in a code PBI for an item's repo, the words are the PBI's own.
     assert.equal(holdsPlaceholder({ ...w, body: "**Before**\n\n> To be filled in" }), false);
     assert.equal(holdsPlaceholder({ title: "The address field is to be filled in before checkout", body: "The address is to be filled in.", acceptanceCriteria: ["to be filled in"] }), false);
