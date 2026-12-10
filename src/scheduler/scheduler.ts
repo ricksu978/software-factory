@@ -50,6 +50,12 @@ export type TickDeps = {
   filesMemo?: FilesMemo;
   /** PBI 369: each repo's `failed_recheck_hours` kept across ticks. Absent, each pass reads config.yml afresh. */
   recheckHours?: RecheckHoursMemo;
+  /**
+   * The transaction each claim runs in, its pick, lease and pins (PBI 582). The worker runs it on its lock connection,
+   * so a claim holds an item's row lock only while the worker's lock session lives, and can't commit once that session
+   * has ended. withTx on the pool by default.
+   */
+  claimTx?: <T>(fn: (c: pg.PoolClient) => Promise<T>) => Promise<T>;
 };
 export type TickResult = { started: string[]; stopped: string[]; expired: string[] };
 
@@ -812,7 +818,8 @@ async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | nul
 }
 
 async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
-  return withTx(d.pool, async (c) => {
+  const tx = d.claimTx ?? (<T>(fn: (c: pg.PoolClient) => Promise<T>) => withTx(d.pool, fn));
+  return tx(async (c) => {
     const claim = await claimNext(c, "scheduler", d.now, opts);
     if (!claim) return null;
     const run = (await c.query<{ next_stage: string; config_sha: string | null; source_id: string; external_id: string }>(

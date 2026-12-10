@@ -3,7 +3,8 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import type { CheckRun } from "../adapters/types.ts";
 import { runToken } from "../control/cell-api.ts";
-import { withTx } from "../store/db.ts";
+import { withTx, withTxOn } from "../store/db.ts";
+import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
@@ -132,6 +133,28 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), []);
     await run(new Date(since.getTime() + 10 * 60_000));
     assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
+
+  // PBI 582: the worker runs each claim on its lock connection, so a claim can't commit once its lock session ends.
+  test("each claim runs in the transaction claimTx gives, and one that fails there claims nothing and starts no cell", async () => {
+    const a = await item("1", "Queued");
+    const tx: string[] = [];
+    const claimTx = async <T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> => {
+      const c = await db.pool.connect();
+      try {
+        tx.push("claim");
+        return await withTxOn(c, fn);
+      } finally {
+        c.release();
+      }
+    };
+    const deps = { pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1" };
+    await assert.rejects(tick({ ...deps, claimTx: async () => { throw new Error("the lock session ended"); } }), /the lock session ended/);
+    assert.equal(started.length, 0);
+    assert.equal((await state(a)).state, "Queued");
+    await tick({ ...deps, claimTx });
+    assert.deepEqual(tx, ["claim"]);
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [a]);
   });
 
   test("a cell gets exactly the six Run contract 5 variables, and the first claim pins the run", async () => {
