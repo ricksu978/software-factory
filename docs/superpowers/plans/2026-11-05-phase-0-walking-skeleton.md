@@ -1691,6 +1691,10 @@ Azure comes in Task 19.
     On `aspire run` the Aspire dashboard asks for each parameter with no value,
     and its **Save to user secrets** box writes it into that checkout's file (issue #207).
     `pwsh scripts/set-local-secrets.ps1` changes a value later.
+    Aspire CLI 17 answers `aspire secret path` with `<profile>\.aspire\secrets\aspire-<hash>\Development.json`,
+    so the script saves to `<appdata>\Microsoft\UserSecrets\aspire-<hash>\secrets.json`,
+    the file the AppHost reads, and keeps the file's other keys (issue #483).
+    It refuses a path inside the checkout and writes nothing then.
   - A `migrate` Node resource,
     `addNodeApp("migrate", "..", "spike/db-probe.ts")`,
     that waits for the database with `waitFor`.
@@ -1741,8 +1745,13 @@ Azure comes in Task 19.
     It has four parts:
     - The `dashboard` client,
       a public client with PKCE,
-      whose redirects cover `http://localhost:7403/*` and `http://localhost:7400/*`,
-      so the BFF's move at the cut-over doesn't break sign-in.
+      whose redirect URIs,
+      web origins and post-logout redirect URIs name only `http://localhost:7400`.
+      Until #482 they covered 7403 too,
+      so the BFF's move at the cut-over didn't break sign-in,
+      but nothing has listened on 7403 since step 9a (#281),
+      and anything that later did would be handed people's sign-ins.
+      The untagged scenarios in `features/pbi-482-dashboard-client-only-7400.feature` read the realm import.
     - The `factory-e2e` client,
       a public client with direct access grants on,
       so tests get a real token with no browser.
@@ -2244,6 +2253,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   so each run makes progress even while another user still stops 025.
   After the migrations, migrate seeds the Keycloak owner with `FACTORY_DEV_LOGIN` as its GitHub login and as a product owner,
   and no longer upserts a dev owner.
+  PBI 485 makes the Keycloak owner a product owner on every local run,
+  with or without `FACTORY_DEV_LOGIN`,
+  so whoever signs in to a local factory can sign off scenarios.
+  A test owner an earlier run left without product owner becomes one on the next run.
+  Without a dev login it still has no GitHub login.
+  `localOwnerSeed()` in `src/store/migrate-cli.ts` builds the seed's words.
+  A published migrate has no `FACTORY_ENV=local`,
+  so it seeds no test owner and makes no one a product owner unless `seed-owner` is told `product-owner`.
 
 **Interfaces:**
 - Consumes:
@@ -8883,8 +8900,10 @@ from spec §6 rows 1 to 7:
 - The sweep claims each due Retro by moving `filing_due_at` past the filing, as the Retro sweep does.
   `fileRetro` handles one item's Retros at once, and files nothing an earlier handling did.
 - `repoFor` sends a `process` improvement to the factory's repo and a `code` one to the item's.
-  The candidates are the repo's issues carrying `retro`, open and closed, less those this Retro filed for its other improvements.
-  An open one that `covering` names gets `retroComment`, and nothing is filed.
+  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less those this Retro filed for its other improvements and the issue of the item the Retro is on.
+  `agentCovering` asks about every candidate in one call, and an ordinary open issue gets 200 characters of body in the prompt, a `retro` one 800.
+  A closed issue without `retro` is never a candidate.
+  An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.
   Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
   `retroPbiBody` adds the criteria under "Acceptance criteria", then the problem, the link back (`issueUrl`), each closed covering issue and `filingMarker`.
   The `retro` label is created with `RETRO_LABEL_DEF` just before filing when the repo lacks it.
@@ -8893,7 +8912,7 @@ from spec §6 rows 1 to 7:
   After `MAX_TRIES` (8) sweeps that left some improvement unhandled, as when a repo has issues turned off, the filing is given up:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
-- Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts` and `features/pbi-452-retro-files-or-comments.feature`.
+- Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature` and `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`.
 
 **The item page's Retro section (PBI 453).**
 `retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.

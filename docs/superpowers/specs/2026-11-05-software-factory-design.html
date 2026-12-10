@@ -1595,9 +1595,9 @@ stateDiagram-v2
 
     and a code problem goes to the PBI's repo.
 
-    There the factory reads every issue carrying the <code>retro</code> label,
+    There the factory reads every open issue in the repo
 
-    open and closed,
+    and every closed issue carrying the <code>retro</code> label,
 
     and one agent call on the coding model says which of them cover the problem.
 
@@ -1641,7 +1641,9 @@ stateDiagram-v2
 
     and a repo that only gets a comment gets none.
 
-    An issue in that repo without the <code>retro</code> label never counts as covering a problem.
+    A closed issue in that repo without the <code>retro</code> label never counts as covering a problem.
+
+    Nor does the issue of the PBI the Retro was on.
 
     Each improvement handled is recorded,
 
@@ -1689,7 +1691,7 @@ stateDiagram-v2
 
     Beside each improvement is a link to the PBI the Retro filed for it, marked as filed,
 
-    or to the open retro PBI it commented on, marked as commented on.
+    or to the open issue it commented on, marked as commented on.
 
     An improvement whose filing hasn't been done yet says so and has no link until a later try files it.
 
@@ -2896,7 +2898,7 @@ stateDiagram-v2
 
       with the factory's opt-in label and a <code>retro</code> label.
 
-      A problem an open <code>retro</code> PBI already covers gets a comment there instead of a new PBI.</td>
+      A problem an open issue already covers, a <code>retro</code> PBI or an ordinary one, gets a comment there instead of a new PBI.</td>
       
       <td>Retry.
 
@@ -8051,6 +8053,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     set from user secrets or <code>Parameters__&lt;name&gt;</code> environment variables with each dash written as an underscore (<a href="https://aspire.dev/fundamentals/external-parameters/" target="_blank" rel="noopener">aspire.dev</a>).
 
     The dashboard asks for any parameter with no value and can save it to user secrets.
+
+    <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
+    Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
 
     The one exception is the GitHub App key,
 
