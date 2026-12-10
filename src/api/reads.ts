@@ -143,6 +143,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PR work is claimed.
   const work = await prWork(pool);
   const prs = work.filter((w) => w.pr).length;
+  // The items waiting on a person are shown apart from review capacity, which caps the open factory PRs alone.
   const waitingCount = asked.length + featureChanges.length + reviews.length;
   const queue = await factoryQueue(pool);
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
@@ -187,7 +188,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   });
   const failedList: FailedRow[] = withRepo(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
   return {
-    ...lists, failed: failedList, waitingCount, capacity, factory, keys,
+    ...lists, failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
     restart, running, cellImage: await readCellImage(pool),
   };

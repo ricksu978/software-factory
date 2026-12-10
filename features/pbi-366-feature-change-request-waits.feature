@@ -29,7 +29,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       When the scheduler ticks
       Then a cell starts for item "B"
       And item "482" is "FeatureChangeRequest"
-      And Floor shows "1 of 3 waiting"
+      And Floor shows "1 waiting."
 
   Rule: An item in FeatureChangeRequest counts toward review capacity
 
@@ -43,7 +43,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       When the scheduler ticks
       Then no cell starts
       And item "B" is "Queued"
-      And Floor shows "3 of 3 waiting"
+      And Floor shows "3 waiting."
 
     @ac-1 @db
     Scenario: Each item in FeatureChangeRequest counts once toward review capacity
@@ -53,7 +53,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       And item "B" is queued
       When the scheduler ticks
       Then a cell starts for item "B"
-      And Floor shows "2 of 3 waiting"
+      And Floor shows "2 waiting."
 
     @ac-1 @db
     Scenario: An item whose request the owner has decided no longer counts, while one still waiting does
@@ -61,7 +61,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       And item "482" moved to FeatureChangeRequest 3 hours ago, then the Product Owner approved the change and it is "Queued"
       And item "483" moved to FeatureChangeRequest 1 hour ago
       When a viewer opens Floor
-      Then Floor shows "1 of 3 waiting"
+      Then Floor shows "1 waiting."
 
   Rule: The factory reminds the owner on the PBI 2 days and 4 days after the item moved to FeatureChangeRequest, once each
 
@@ -153,7 +153,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       When the scheduler ticks
       Then item "482" is "FeatureChangeRequest"
       And item "482" has never been moved to Abandoned
-      And Floor shows "1 of 3 waiting"
+      And Floor shows "1 waiting."
 
     @ac-1 @db
     Scenario: An item that has waited 30 days stays in FeatureChangeRequest and still holds no slot
@@ -174,7 +174,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       When the scheduler ticks
       Then item "S" is "Abandoned"
       And item "482" is "FeatureChangeRequest"
-      And Floor shows "1 of 3 waiting"
+      And Floor shows "1 waiting."
 
     @ac-1 @db
     Scenario: An item that has waited a week still shows under "Waiting on you"
