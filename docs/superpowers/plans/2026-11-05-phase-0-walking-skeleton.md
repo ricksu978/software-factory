@@ -5472,6 +5472,23 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   The holder calls it before each scheduler tick and each lock check,
   and a session no longer listed counts as a closed lock connection.
   A pool that can't answer leaves it to the lock connection's own events and checks.
+  PBI 582 runs each of the scheduler's claims on the lock connection, through its `claim()`,
+  which the worker hands the tick as `claimTx`.
+  The claim's transaction, its pick, lease and pins, lives in the session that holds the worker lock,
+  so when Postgres ends that session the claim can't commit and its row lock goes with it.
+  A claim and the lock check's query take turns on the connection,
+  and a closed lock connection runs no claim.
+  A claim can spend a while on GitHub calls when it pins a run,
+  so `check()` waits at most `LOCK_CHECK_MS`, 5 seconds on the worker's clock, for its turn.
+  If a claim still holds the connection by then,
+  the check skips its `select 1` rather than queue it,
+  counts the connection as live,
+  and goes on to ask `holds()` through the pool.
+  So while a claim runs, `holds()` alone stands for the lock check,
+  with the connection's `error` and `end` events.
+  Once the query has its turn, the connection's `query_timeout` of twice `LOCK_CHECK_MS` bounds it.
+  `withTxOn` in `src/store/db.ts` runs a transaction on a client the caller holds,
+  and a tick without `claimTx` claims through `withTx` on its pool as before.
   `src/worker/takeover.ts` holds the takeover log.
   Each line shows the time on the worker's clock:
   the retry that found the lock free,
