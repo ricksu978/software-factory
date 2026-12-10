@@ -7,7 +7,7 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, COVERING_BATCH, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, coveringPrompt, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -352,16 +352,16 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(t.issues.length, 2, "a retro PBI is filed");
   });
 
-  test("the coverage check splits a long list of candidates across calls, and joins their answers (PBI 547)", async () => {
-    const candidates = Array.from({ length: COVERING_BATCH * 2 + 1 }, (_, n) => ({ ...issue(n + 1), labels: [] }));
+  test("the coverage check asks about every candidate in one call, however many there are (PBI 547)", async () => {
+    const candidates = Array.from({ length: 201 }, (_, n) => ({ ...issue(n + 1), labels: [] }));
     const calls: AgentArgs[] = [];
     const covering = agentCovering(async (a) => {
       calls.push(a);
-      const text = JSON.stringify({ covering: [1, COVERING_BATCH + 1, COVERING_BATCH * 2 + 1] });
+      const text = JSON.stringify({ covering: [1, 101, 201] });
       return { ok: true, text, model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null };
     }, "m", db.pool);
-    assert.deepEqual(await covering(imp, candidates), [1, COVERING_BATCH + 1, COVERING_BATCH * 2 + 1]);
-    assert.equal(calls.length, 3);
+    assert.deepEqual(await covering(imp, candidates), [1, 101, 201]);
+    assert.equal(calls.length, 1);
   });
 
   test("a refused filing is tried again after the backoff, and files nothing twice", async () => {

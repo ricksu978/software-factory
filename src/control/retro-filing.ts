@@ -197,8 +197,6 @@ export function retroComment(p: { imp: RetroImprovement; source: RetroSource; ma
 /** The most body characters a coverage prompt gives a `retro` issue, and an ordinary open one. */
 const RETRO_CLIP = 800;
 const ORDINARY_CLIP = 200;
-/** The most candidates one coverage call reads; a longer list is split across several calls. */
-export const COVERING_BATCH = 100;
 
 /** The request to say which of `candidates` cover the problem. */
 export function coveringPrompt(imp: RetroImprovement, candidates: RetroIssue[]): string {
@@ -229,22 +227,17 @@ export function parseCovering(text: string, candidates: RetroIssue[]): number[] 
   return o.covering.filter((n): n is number => typeof n === "number" && known.has(n));
 }
 
-/** The coverage check as one agent call per COVERING_BATCH candidates, as the worker runs it. A call that fails or can't be read throws. */
+/** The coverage check as one agent call over every candidate, as the worker runs it. A call that fails or can't be read throws. */
 export function agentCovering(agent: (a: AgentArgs) => Promise<AgentResult>, model: string, pool: pg.Pool): RetroFilingDeps["covering"] {
   return async (imp, candidates) => {
     if (candidates.length === 0) return [];
     const effort = await currentEffort(pool);
-    const covering: number[] = [];
-    for (let at = 0; at < candidates.length; at += COVERING_BATCH) {
-      const batch = candidates.slice(at, at + COVERING_BATCH);
-      const r = await agent({
-        prompt: coveringPrompt(imp, batch), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
-      });
-      const numbers = r.ok ? parseCovering(r.text, batch) : null;
-      if (!numbers) throw new Error(`the coverage check ${r.ok ? "replied with something that isn't a list of issues" : `failed: ${r.text}`}`);
-      covering.push(...numbers);
-    }
-    return covering;
+    const r = await agent({
+      prompt: coveringPrompt(imp, candidates), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
+    });
+    const numbers = r.ok ? parseCovering(r.text, candidates) : null;
+    if (!numbers) throw new Error(`the coverage check ${r.ok ? "replied with something that isn't a list of issues" : `failed: ${r.text}`}`);
+    return numbers;
   };
 }
 
