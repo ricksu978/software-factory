@@ -31,8 +31,11 @@ import type { Git } from "./git.ts";
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
   externalId: string; title: string; acceptanceCriteria: string[]; nextStage: string;
-  /** `unlocked` (PBI 358): an operator unlocked the signed-off scenarios since the last decision, for the reason in text. */
-  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string } | null; lockSha: string | null;
+  /**
+   * `unlocked` (PBI 358): an operator unlocked the signed-off scenarios since the last decision, for the reason in text.
+   * `answer` (PBI 500), with `changes` or `unlocked` only: the Product Owner's newest answer to a question asked since.
+   */
+  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null; lockSha: string | null;
   lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   /**
@@ -1649,12 +1652,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         : "";
     // After /changes or an unlock the signed-off file is already on the branch, so this stage must change one.
     const mustChange = ctx.decision?.kind === "changes" || ctx.decision?.kind === "unlocked";
+    // PBI 500: a question this stage asked since then was answered. The request above still holds, with the answer.
+    const answered = mustChange && ctx.decision?.answer !== undefined
+      ? `## The Product Owner answered your question\n\nYou asked a question while rewriting the scenarios for the request above. The answer follows.\n\n${fenced(ctx.decision.answer)}`
+      : "";
     const guide = `## The team's guide to writing scenarios\n\n${policies.scenarios.text}`;
     // Taken once for the stage, not per attempt, so a retry is judged against the stage's start, which an earlier
     // attempt's commit already moved past.
     const stageStart = await features(dir);
     const findings = await attempts("specify", retriesOf("specify") + 1, async (_attempt, last) => {
-      const r = await say("specify", brief(await promptOf("specify"), item(), note, guide, resumed("specify"), retryNote(last)));
+      const r = await say("specify", brief(await promptOf("specify"), item(), note, answered, guide, resumed("specify"), retryNote(last)));
       await git.commitAll(`specify(${tag}): scenarios`);
       const after = await features(dir);
       const out: string[] = r.ok ? [] : [`the agent didn't finish: ${r.text.slice(0, 500)}`];
