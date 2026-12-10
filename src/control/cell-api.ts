@@ -44,6 +44,11 @@ export type CellApiDeps = {
   /** True while the kill switch's env flag is on. Defaults to reading FACTORY_KILL=1. */
   killSwitch?: () => boolean;
   now?: () => Date;
+  /**
+   * Waits `ms` before the cell API asks the repo host again whether a just-pushed commit is on the run's branch
+   * (PBI 617). Defaults to a real timer; a test passes one that moves its own clock.
+   */
+  sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
 };
