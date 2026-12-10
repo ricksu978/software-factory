@@ -10,6 +10,8 @@ Feature: A Retro files a retro PBI for each mistake or inefficiency, or comments
   When an open `retro` PBI in that repo already covers the problem, the Retro comments on it with the new occurrence
   instead, and files nothing. When the problem's earlier `retro` PBI is closed, the Retro files a new one that links
   to the closed one. A repo without a `retro` label gets one the first time the factory files there.
+  Since #547 an open issue without the `retro` label that covers the problem gets the comment too
+  (features/pbi-547-retro-comments-on-open-ordinary-pbi.feature), so this file's issues without the label are closed ones.
   Every scenario runs the factory against a fake board, fake repos and a fake Retro agent, so it needs no model and
   no network.
 
@@ -213,15 +215,15 @@ Feature: A Retro files a retro PBI for each mistake or inefficiency, or comments
       And issue 78 in "acme/factory" gets no comment
 
     @ac-3
-    Scenario: An open issue that covers the problem but has no retro label doesn't count, so a retro PBI is filed
-      Given "acme/shop" has an open issue 301 "Green ignores lint rules it was told about" without the label "retro"
-      And issue 301 covers the problem "Green broke the lint rule it was told about"
+    Scenario: A closed issue that covers the problem but has no retro label doesn't count, so a retro PBI is filed
+      Given "acme/shop" has a closed issue 280 "Green ignores lint rules it was told about" without the label "retro"
+      And issue 280 covers the problem "Green broke the lint rule it was told about"
       And the Retro agent replies with a Retro whose improvements are:
         | text                                        | kind    | stage | record                     | about |
         | Green broke the lint rule it was told about | mistake | Green | Green attempt 1 transcript | code  |
       When "Checkout redesign" closes as Done
       Then one retro PBI is filed in "acme/shop"
-      And issue 301 in "acme/shop" gets no comment
+      And issue 280 in "acme/shop" gets no comment
 
     @ac-3
     Scenario: An open retro PBI about a different problem gets no comment, and a retro PBI is filed
