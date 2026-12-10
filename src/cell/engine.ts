@@ -252,7 +252,7 @@ class CiRunning extends Error {
 }
 
 /**
- * PBI 784: the cell API turned an attempt's closing `/stage` report down with 400. The report changed nothing, so the
+ * PBI 784: the cell API turned an attempt's `/stage` report down with 400, its `started` report or its closing one. The report changed nothing, so the
  * item would stay InProgress, holding its WIP slot, until its lease ran out, and every later claim would send the same
  * report. The cell reports the attempt failed with this message instead, without the parts that were turned down, and
  * blocks the item with it as a question, so the item leaves InProgress at once and waits on a person.
@@ -1164,8 +1164,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     lastAttempt.set(stageId, attempt);
     current = { stageId, attempt, report: null };
     meter.open(stageId, attempt);
-    await api.stage({ stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
-      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) });
+    // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
+    // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
+    const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
+      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) };
+    await api.stage(report).catch((e: unknown) => {
+      if (!(e instanceof Refused)) throw e;
+      current = null;
+      meter.close();
+      throw new ReportRefused(report, e.why);
+    });
     return attempt;
   };
   // Run contract 9: /stage, then every upload. The caller sends /pr and the transition after. A stopped attempt is
@@ -2752,7 +2760,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   }
 
   /**
-   * PBI 784: an attempt's closing report was turned down. The attempt is reported failed without what was turned down,
+   * PBI 784: an attempt's `started` or closing report was turned down. The attempt is reported failed without what was turned down,
    * best effort, so no attempt is left looking as if it still runs, and the item is blocked with why, which ends the
    * claim at once.
    */

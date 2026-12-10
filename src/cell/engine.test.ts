@@ -788,6 +788,17 @@ describe("runCell", () => {
     assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
   });
 
+  test("a started report turned down with 400 reports the attempt failed and blocks the item, without crashing (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    refusing(h, (b) => b.status === "started");
+    assert.equal(await h.run(), "waiting");
+    const sent = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr").map((c) => c.body);
+    assert.deepEqual(sent.map((b) => b.status), ["started", "failed"]);
+    assert.equal(sent[1]!.attempt, sent[0]!.attempt);
+    assert.match(sent[1]!.message, /turned down open-pr attempt \d+'s started report with 400: no good/);
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+  });
+
   test("with holdClaimOnPendingCi the cell waits on CI in its claim, as before PBI 515", async () => {
     let reads = 0;
     const h = harness({ nextStage: "open-pr", deps: { holdClaimOnPendingCi: true } });
