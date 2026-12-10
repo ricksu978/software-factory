@@ -489,7 +489,9 @@ Before({ tags: "@pbi-157" }, function () {
     let s = standInOf.get(c);
     if (!s) {
       const params = (c as unknown as { connectionParameters: pg.ClientConfig }).connectionParameters;
-      const sub = new pg.Client({ ...params });
+      // pg keeps `password` non-enumerable on both the client and its parameters, so a spread drops it; pass it on.
+      const password = (c as unknown as { password?: pg.ClientConfig["password"] }).password ?? params.password;
+      const sub = new pg.Client({ ...params, password });
       sub.on("error", () => {});
       s = sub.connect().then(() => sub);
       standInOf.set(c, s);
