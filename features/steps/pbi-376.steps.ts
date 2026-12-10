@@ -30,7 +30,7 @@ import { After, AfterAll, AfterStep, Before, BeforeStep, Given, Then, When } fro
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -180,7 +180,7 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
 // "first-keeps-working" is left out until #571: its scenario is @local, so CI would run it ahead with nothing to read
 // it. Its scenario still runs it first, through `order` below. Put it back when #571 removes the tag.
-const FAULTS: Fault[] = ["never", "late"];
+export const FAULTS: Fault[] = ["never", "late"];
 /** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
 const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
 /** The runs this worker started ahead, which it waits for once the suite ends. */
@@ -383,7 +383,7 @@ Then("each run failed because the second worker launched no cell for item {strin
 // ---- PBI 157's faults, read in the inner run ----
 
 /** The environment other features' scenarios hand the script's runs, which a run of the script doesn't inherit unless set. */
-const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI"];
+const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT"];
 
 /** The fault of the run: PBI376_FAULT in a run of the script, or the PBI 435 scenario's own. */
 const fault = (world: object, tags: readonly { name: string }[] = []) =>
@@ -458,6 +458,7 @@ After({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))" }, async
 // The worker also asks Postgres through its pool whether its lock session still holds the lock (PBI 435), so the first
 // worker's pool clients answer that question for the lock session as Postgres would were the session still alive:
 // it holds the lock. Without that, the worker hears of its lost lock from the pool and stops, and the fault is gone.
+// PBI 571's "lets the news through" fault undoes one of those three for the run: newsThrough() below.
 // The lock session is known by its pid from its first lock query, not from its error or end: those reach the client
 // late (PBI 435), and a pool check in between would hear the truth. Any lock-client query that fails is swallowed the
 // same way and marks the client dead, as when the timed check's `select 1` is under way when Postgres ends the session.
@@ -473,9 +474,28 @@ function deadLockQuery(text: string): boolean {
   return text.includes("advisory") || text.trim() === "select 1";
 }
 
+/**
+ * The way PBI 571's "lets the news through" fault passes the lost lock on to the first worker in this run, if any:
+ * PBI571_NEWS_THROUGH names it, and PBI571_NEWS_RUN, when set, limits it to that run of bdd:repeat. The runs are counted
+ * in the file PBI571_RUN_COUNT names, one line per run, since each run is its own process.
+ */
+type NewsWay = "error" | "end" | "pg_locks";
+function newsThrough(): NewsWay | undefined {
+  const way = process.env.PBI571_NEWS_THROUGH as NewsWay | undefined;
+  if (!way) return undefined;
+  const only = process.env.PBI571_NEWS_RUN;
+  if (!only) return way;
+  const counter = process.env.PBI571_RUN_COUNT;
+  assert.ok(counter, "PBI571_NEWS_RUN is set without PBI571_RUN_COUNT");
+  appendFileSync(counter, "run\n");
+  const run = readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
+  return String(run) === only ? way : undefined;
+}
+
 Before({ tags: "@pbi-157" }, function () {
   if (fault(this) !== "first-keeps-working") return;
   const world = this;
+  const through = newsThrough();
   const proto = pg.Client.prototype as unknown as Patched;
   patched = { query: proto.query, emit: proto.emit };
   const original = patched;
@@ -514,7 +534,7 @@ Before({ tags: "@pbi-157" }, function () {
     }
     const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
     const pid = Number(values?.[0]);
-    if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && lockPids.has(pid)) {
+    if (through !== "pg_locks" && app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && lockPids.has(pid)) {
       const held = { rows: [{ "?column?": 1 }], rowCount: 1 };
       const cb = args.find((a) => typeof a === "function") as ((e: Error | null, r: unknown) => void) | undefined;
       if (cb) return void setImmediate(() => cb(null, held));
@@ -522,15 +542,17 @@ Before({ tags: "@pbi-157" }, function () {
     }
     const out = (original.query as (...a: unknown[]) => unknown).apply(this, args);
     if (!lockClients.has(this) || !(out instanceof Promise)) return out;
-    return out.catch(() => {
+    return out.catch((e: unknown) => {
       dead.add(this);
+      // Let through, a failed query is an error on the lock connection the worker hears of.
+      if (through === "error") throw e;
       return deadAnswer;
     });
   } as pg.Client["query"];
   proto.emit = function (this: pg.Client, event: string | symbol, ...args: unknown[]) {
     if (lockClients.has(this) && (event === "error" || event === "end")) {
       dead.add(this);
-      return true;
+      if (through !== event) return true;
     }
     return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
   } as pg.Client["emit"];
