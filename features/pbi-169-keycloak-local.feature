@@ -6,8 +6,8 @@ Feature: Keycloak runs locally under Aspire with the realm import
   the `dashboard` client people sign in through, an audience mapper that puts the API's audience in access
   tokens, a test owner, and an e2e client that tests use to get a real token with no browser.
   Only the e2e client may trade a username and password for a token directly. The `dashboard` client
-  accepts redirects to 7403, where the new sign-in front end runs until the cut-over, and to 7400, where it
-  moves at the cut-over, so the move doesn't break sign-in.
+  accepted redirects to 7403, where the new sign-in front end ran until the cut-over, and to 7400, where it
+  moved at the cut-over, so the move didn't break sign-in. Since #482 it accepts only 7400.
   Migrate seeding the test owner is not part of this step.
   Scenarios without a tag read the realm import and the AppHost, so CI and cells run them. The scenarios
   tagged @local need Docker, the Aspire CLI and the owner's secrets, so the owner runs them and the PR records the run.
@@ -88,13 +88,12 @@ Feature: Keycloak runs locally under Aspire with the realm import
       And the token's "aud" claim holds the API_AUDIENCE value the AppHost sets
       And the token's "iss" claim is the realm's issuer on port 7430
 
-  Rule: The dashboard client accepts redirects to both 7403 and 7400
+  Rule: The dashboard client accepts redirects to 7400
 
     @ac-4
-    Scenario: The dashboard client's redirect addresses cover 7403 and 7400
+    Scenario: The dashboard client's redirect addresses cover 7400
       When I read the realm import the AppHost gives Keycloak
-      Then the "dashboard" client accepts redirects to "http://localhost:7403"
-      And the "dashboard" client accepts redirects to "http://localhost:7400"
+      Then the "dashboard" client accepts redirects to "http://localhost:7400"
 
     @ac-4 @local @serial
     Scenario Outline: Keycloak starts sign-in for the dashboard client on port <port>
@@ -104,7 +103,6 @@ Feature: Keycloak runs locally under Aspire with the realm import
 
       Examples:
         | port |
-        | 7403 |
         | 7400 |
 
     @ac-4 @local @serial
