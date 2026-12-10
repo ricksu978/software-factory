@@ -217,8 +217,10 @@ Given("{int} items wait on a person: unanswered sign-offs, unanswered questions 
 
 When(re(`item "([^"]+)" is done and its cell ends its claim`), long, async function (name: string) {
   const id = itemOf(this, name).id;
-  await withTx(pool(), (c) => overrideItem(c, id, "Done", { actor: "system", actorId: "pbi-712" }, "the scenario finishes the item"));
-  await pool().query("update item set lease_owner = null, lease_expires = null where id = $1", [id]);
+  const to = await withTx(pool(), (c) => overrideItem(c, id, "Done", { actor: "system", actorId: "pbi-712" }, "the scenario finishes the item"));
+  assert.equal(to, "Done", `item "${name}" moved to ${to}, not Done`);
+  const ended = await pool().query("update item set lease_owner = null, lease_expires = null where id = $1", [id]);
+  assert.equal(ended.rowCount, 1, `ending item "${name}"'s claim changed ${ended.rowCount} row(s), not one`);
 });
 
 // ---- CI ----
@@ -269,6 +271,12 @@ When("CI passes on a later {string} commit and the break is cleared", long, asyn
 
 async function factoryOverride(world: object, kind: "pause" | "resume" | "drain" | "kill", reason: string): Promise<void> {
   await setOverride(pool(), { scope: "factory", targetId: null, kind, reason, createdBy: await operator(world), expiresAt: null });
+  const active = (await pool().query<{ kind: string }>(
+    `select kind::text as kind from override where scope = 'factory' and cleared_at is null
+       and (expires_at is null or expires_at > now()) and kind in ('pause', 'drain', 'kill')`,
+  )).rows.map((r) => r.kind);
+  if (kind === "resume") assert.deepEqual(active, [], `the factory still has an active ${active.join(", ")} after resuming`);
+  else assert.ok(active.includes(kind), `no active factory ${kind} was set`);
 }
 
 Given("an operator pauses the factory with the reason {string}", long, async function (reason: string) {
