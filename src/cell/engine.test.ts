@@ -1288,6 +1288,26 @@ describe("runCell", () => {
     assert.match(briefed, /main renamed github-app-key/);
   });
 
+  // PBI 500: a question Specify asked after an unlock or /changes was answered. The brief carries the request and the
+  // answer, and Specify must still change a feature file.
+  for (const [kind, text, finding] of [
+    ["unlocked", "the refund rule changed", /an operator unlocked the scenarios, and no feature file changed/],
+    ["changes", "Refunds over 500 EUR need a second approval", /the owner asked for changes, and no feature file changed/],
+  ] as const) {
+    test(`after ${kind} and an answer, Specify's brief carries both, and leaving every feature file as it was blocks`, async () => {
+      let briefed = "";
+      const s = harness({ nextStage: "specify", signedOff: true, ctx: { decision: { kind, text, answer: "Yes, partial refunds count" } },
+        script: (a, stage) => { if (stage === "specify") briefed = a.prompt; } });
+      assert.equal(await s.run(), "waiting");
+      assert.ok(briefed.includes(text), "the brief holds the request");
+      assert.match(briefed, /The Product Owner answered your question/);
+      assert.ok(briefed.includes("Yes, partial refunds count"), "the brief holds the answer");
+      const t = s.transitions().at(-1);
+      assert.equal(t.event, "blocked");
+      assert.match(t.question.body, finding);
+    });
+  }
+
   // PBI 105: a cell that resumed past green started from a fresh clone, so open-pr's dod.md check exited 127.
   test("commands.setup runs in the checkout before any stage, even on a resume at open-pr", async () => {
     const h = harness({ nextStage: "open-pr" });
@@ -3502,22 +3522,49 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already pushed to the branch on GitHub/);
   });
 
-  test("a self-review fix pass that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+  test("a self-review fix pass that amends its fix into a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
     let reviews = 0;
     const h = harness({ nextStage: "self-review", script: (a) => {
       if (a.agent === "factory-self-reviewer") {
         reviews++;
-        if (reviews === 1) return { text: "1. the last commit's message names a PBI\nOPEN: 1" };
+        if (reviews === 1) return { text: "1. app.txt reads wrong\nOPEN: 1" };
       }
-      if (a.prompt.startsWith("# Fix review findings")) git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+      if (a.prompt.startsWith("# Fix review findings")) {
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--amend", "--no-edit");
+      }
     } });
     assert.equal(await h.run(), "done");
     assert.equal(reviews, 2);
     const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
     assert.match(first!.prompt, /## Commits already on GitHub/);
     assert.match(first!.prompt, /No finding you hold open may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(first!.prompt, /The messages of commits already pushed aren't findings/);
     assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
-    assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "fixed");
+  });
+
+  test("a self-review fix pass that rewords a pushed commit fails the attempt and pushes nothing (PBI 741)", async () => {
+    let reviews = 0;
+    let tip = "";
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: "1. the last commit's message names a PBI\nOPEN: 1" };
+      }
+      if (a.prompt.startsWith("# Fix review findings")) {
+        tip = git(a.cwd, "rev-parse", "HEAD");
+        git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+      }
+    } });
+    await h.run().catch(() => {});
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), tip);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed");
+    const message = String(failed?.body.message ?? "");
+    assert.match(message, /history was rewritten/);
+    assert.ok(message.includes(tip.slice(0, 7)), message);
+    assert.ok(message.includes(git(h.dir, "rev-parse", "--short=7", "HEAD")), message);
   });
 
   test("a PR review addresser that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {

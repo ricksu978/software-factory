@@ -1459,6 +1459,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   4 when it's unset
   (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 6 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
+  It makes a registry for the run's local Postgres servers and names it in `FACTORY_TEST_PG_REGISTRY` for cucumber-js (PBI 486).
+  Once cucumber-js exits it stops every server still recorded there.
+  It also starts `src/bdd/pg-guard.ts` in a session of its own, reading a pipe it holds,
+  and the guard stops what is still recorded once that pipe closes,
+  so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
   a scenario tagged `@serial`,
@@ -2005,7 +2010,10 @@ Azure comes in Task 19.
   Cell container probes.**
   Write `cell/Dockerfile` on `node:26.13.0-bookworm` with `git`,
   `curl`,
-  `bubblewrap` and `socat`.
+  `bubblewrap`,
+  `socat` and `tini`.
+  `ENTRYPOINT ["/usr/bin/tini", "--"]` makes tini the cell's first process (PBI 486),
+  so it collects every process handed to it once it exits and runs the image's `CMD`, the cell's own program.
   Build it for this machine's own architecture:
   `docker build -f cell/Dockerfile -t factory-cell:local .`.
   That image stays local and is never pushed.
@@ -2251,6 +2259,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   gives the named user that issuer and subject in place through `factory_rekey_user` from `024_user_rekey.sql`,
   and commits that with the seed before it runs 025,
   so each run makes progress even while another user still stops 025.
+  Each fold that deletes a user, 025's of the dev owner or the function's of a provider-only user,
+  records the deleted user's id and the user it moved onto in `user_moved` (PBI 489, `024_user_rekey_moved.sql`).
+  An event names its human actor by user id and is never rewritten,
+  so the activity log, a rule change approval and a feature change decision
+  read the actor through `actorJoin` in `src/store/events.ts`,
+  and what the deleted user did shows the surviving user's name.
   After the migrations, migrate seeds the Keycloak owner with `FACTORY_DEV_LOGIN` as its GitHub login and as a product owner,
   and no longer upserts a dev owner.
   PBI 485 makes the Keycloak owner a product owner on every local run,
@@ -2405,6 +2419,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     which `pg` reads as a socket directory.
     It runs `migrate`,
     and `stop` stops the server and deletes the directory.
+    Inside `npm run bdd`,
+    it records the server in the run's registry before it starts it,
+    the directory `FACTORY_TEST_PG_REGISTRY` names (`src/store/test-db-registry.ts`, PBI 486),
+    and `stop` takes the record out.
     Each call gets its own server either way,
     and `stop` drains the pool the same way before stopping either kind.
     It imports `@testcontainers/postgresql` only on the container path,
@@ -4896,6 +4914,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `/context` returns `decision.kind` `unlocked` instead,
   with the override's reason as `text`,
   when the item's latest `unlock_scenarios` override in this run is newer than the run's last decided question (PBI 358).
+  An unlock or a `changes` decision holds until an `approve` comes after it,
+  so an answer to a question Specify asked since then doesn't replace it:
+  `decision` keeps the kind and text of the newer of the two,
+  and adds `answer`, the newest answer since, when there is one (PBI 500).
+  `decisionOf` in `src/control/cell-api.ts` decides it.
 - Produces the routes below,
   all under `/internal/cells/:runId`,
   all with `Authorization: Bearer <runToken>`.
@@ -5166,7 +5189,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose `checksOnSha` answers `failure` too,
     when `ciChecksOnSha` on the commit still has a check `pending`,
     since the item's claim would count that as CI still running.
-    and Floor's "Production Line" reads such an item as "Waiting on CI".
+    `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
+    once per repo and commit however many items wait on it (PBI 728),
+    so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.
+    A read that fails leaves only the items on its commit claimable.
+    Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
@@ -5898,6 +5925,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so the next claim at its stage starts the stage afresh.
     The next Specify claim gets `decision.kind` `unlocked` with the reason,
     so it must change a feature file.
+    A later claim after Specify's own question is answered still does, with the answer as `decision.answer` (PBI 500).
     It locks the item row before the run's,
     in the order `transitionItem`, `decide` and the merge handlers take them,
     so an unlock racing a merge waits rather than deadlocking.
@@ -6505,7 +6533,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
 
 ```ts
 type CellContext = { externalId: string; title: string; acceptanceCriteria: string[]; nextStage: string;
-  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string } | null;   // unlocked is PBI 358's
+  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null;   // unlocked is PBI 358's, answer PBI 500's
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   scenarioNotes?: string[];   // the run's kept self-review scenario notes (PBI 152)
@@ -6519,7 +6547,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
-  commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string> };
+  commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string>;
+  historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites"> };   // how HEAD's history stands to the pushed tip (PBI 741)
 function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent; git: Git; dir: string;
   repoHost: ReturnType<typeof cellRepoHost>; sop: Sop; config: RepoConfig;
   policies: { scenarios: Policy; prReview: Policy; risk: Policy; dod: Policy }; now: () => Date;
@@ -6659,6 +6688,19 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Pr-review does the same.
   Each round's PR reviewer brief gets `pushedReviewNote("post")`,
   which says no finding it posts may ask for a commit already pushed to the branch on GitHub to be reworded, amended, squashed or otherwise rewritten.
+  `pushedReviewNote` also says the messages of commits already pushed aren't findings, even where they break a rule the repo sets for commit messages,
+  and names `pushedTip` as the last pushed commit (PBI 741).
+  Self-review builds it afresh each round.
+  Self-review's fix pass doesn't put every rewrite back (PBI 741).
+  After the fix pass's session ends, the engine calls `git.historyFrom(pushedTip)`.
+  It answers "adds" when HEAD's history holds the tip.
+  It answers "amends" when each pushed commit HEAD's history lost has a commit with the same message in its place, in order, as after an amend.
+  It answers "rewrites" when a pushed commit was reworded, squashed or dropped.
+  On "rewrites" the engine throws `HistoryRewritten`, so nothing is pushed and the attempt fails with a message naming the local HEAD, the branch head on GitHub and that the branch's history was rewritten.
+  On "amends" `keepPushed` puts the work back on top, as for the other stages.
+  The engine's `push` makes the same check first, and throws `HistoryRewritten` unless the answer is "adds".
+  Each brief that carries the note on commits already on GitHub gets it from `commitNote()`,
+  which adds a "Commit messages" section quoting each paragraph or list item of the repo's root `CLAUDE.md` that mentions commit messages, read as the brief is written (`src/cell/commit-rules.ts`, PBI 741).
   Its fix pass runs `keepPushed` after the addresser's session ends and before `keepLock`,
   and when that put rewritten work back, the next round's reviewer brief carries the note naming the rewritten commits as `rewroteNote`, under "Edits the factory undid".
   Understand and specify skip the lock restore,
@@ -6698,7 +6740,7 @@ from spec §6 rows 1 to 7:
 | Stage | Exit check in code | On failure |
 |---|---|---|
 | understand | Agent output lists each criterion with an `@ac-N` tag | `blocked`, with the agent's question |
-| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
+| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
 | sign-off | No cell runs it. `decide` moves `next_stage` to `red` or back to `specify`, per Run contract 1 | none |
 | red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `bdd.run`, which overwrites the report, and `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
 | green | `greenGate`, `commands.test` and `commands.lint` pass, and no locked feature file needed restoring. The green report is uploaded the same way. Then the `dod.md` criteria are checked per Run contract 11: the engine runs the `run:` lines, an agent judges the rest, and the verdicts go to `POST /policy-results`. A `failed` `dod.md` verdict counts as a green failure. A `person` verdict goes to the PR checklist unticked and doesn't fail green. When a `dod.md` line names a `ci:` check, Green pushes its commit and CI's checks on it stand in for `greenGate`, `commands.test` and `commands.lint`, and CI still running ends the claim at green, charging nothing (PBI 550) | 3 retries, then `retries_exhausted` |
