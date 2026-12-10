@@ -10,6 +10,7 @@ import { runAgent } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { httpCellApi } from "./api-client.ts";
 import { loadInputs, runCell } from "./engine.ts";
+import { fail, finish } from "./exit.ts";
 import { cloneRun, shellGit } from "./git.ts";
 import { resumeOnImageSop } from "./sop-move.ts";
 
@@ -28,7 +29,8 @@ async function credential(action: string | undefined) {
   process.stdout.write(`username=x-access-token\npassword=${await api().githubToken()}\n`);
 }
 
-async function main() {
+/** The cell's claim from start to end, and its outcome, which `finish` prints as the cell's last line. */
+async function main(): Promise<string> {
   const cell = api();
   const ctx = await cell.context();
   const dir = join(await mkdtemp(join(tmpdir(), "cell-")), "repo");
@@ -51,27 +53,29 @@ async function main() {
   const sop = loadSop(await readFile(join(import.meta.dirname, "..", "..", "sop", "default.yml"), "utf8"));
   if ("blocked" in inputs) {
     await cell.transition({ event: "blocked", question: { kind: "needs_input", body: inputs.blocked } });
-    console.log("waiting");
-    return;
+    return "waiting";
   }
   // PBI 173: a run pinned to an older SOP moves to this image's SOP, unless the image's SOP lacks its next stage.
   const run = await resumeOnImageSop(cell, ctx, sop);
   if (!run) {
-    console.log("waiting");
-    return;
+    return "waiting";
   }
   const outcome = await runCell({
     api: cell, ctx: run, agent: runAgent, git: shellGit(dir, ctx.branch), dir,
     repoHost: cellRepoHost(() => cell.githubToken()),
     sop, config: inputs.config, policies: inputs.policies, now: () => new Date(),
   });
-  console.log(outcome);
+  return outcome;
 }
 
 if (import.meta.main) {
-  const run = process.argv[2] === "credential" ? credential(process.argv[3]) : main();
-  run.catch((e) => {
-    console.error(e);
-    process.exit(1);
-  });
+  if (process.argv[2] === "credential") {
+    credential(process.argv[3]).catch((e) => {
+      console.error(e);
+      process.exit(1);
+    });
+  } else {
+    // PBI 503: once the claim ends the process exits, whatever the run left open in it, so a finished cell stops.
+    main().then((outcome) => finish(outcome), (e) => fail(e));
+  }
 }
