@@ -614,6 +614,9 @@ Then("the factory holds item {string} in state {string}", long, async function (
   // PBI 470 holds its items on its stand-in for GitHub, and uses this text as a Given too.
   const standing = standIn(this);
   if (standing) return heldInState(standing, ext, state);
+  // PBI 618's scenarios read the state of an item they hold on PBI 235's harness, through `holdsNamedItemIn`.
+  const own = (this as { holdsNamedItemIn?: (ext: string, state: string) => Promise<void> }).holdsNamedItemIn;
+  if (own) return own(ext, state);
   polled(pollCtx(this));
   assert.equal(await stateOf(this, ext), state);
 });

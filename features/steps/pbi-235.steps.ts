@@ -62,7 +62,7 @@ Before({ tags: "@pbi-235 and @db", ...long }, async function () {
 
 // ---- CI on commits, through PBI 292's rules ----
 
-type Rule = { name: string; conclusion: CiCheck["conclusion"]; url: string; failingTests: string[] };
+export type Rule = { name: string; conclusion: CiCheck["conclusion"]; url: string; failingTests: string[] };
 
 /** Names `sha` for PBI 292's CI steps, as a plain commit. */
 function nameCommit(world: object, sha: string): void {
@@ -70,7 +70,8 @@ function nameCommit(world: object, sha: string): void {
   if (!c.roles.has(sha)) c.roles.set(sha, { kind: "sha", sha });
 }
 
-function addCheck(world: object, sha: string, check: Rule): void {
+/** Exported for PBI 618's steps, which report CI on main and on the PRs' heads through the same rules. */
+export function addCheck(world: object, sha: string, check: Rule): void {
   nameCommit(world, sha);
   const rules = pbi292(world).rules as unknown as Map<string, Rule[]>;
   const key = `sha:${sha}`;
@@ -134,7 +135,8 @@ function moveHead(world: object, n: number, sha: string): void {
   nameCommit(world, sha);
 }
 
-async function holdWithPr(world: object, ext: string, state: string, n: number, repo: string): Promise<PollCtx> {
+/** Exported for PBI 618's steps, which hold the bug item and other items in review on this harness. */
+export async function holdWithPr(world: object, ext: string, state: string, n: number, repo: string): Promise<PollCtx> {
   assert.equal(repo, REPO, `the scenarios' PRs are in "${REPO}"`);
   const c = pbi12(world);
   assert.ok(await setup(c), "the poller's fakes or database aren't available");
@@ -291,7 +293,8 @@ export async function deliver(world: object, sha: string, repo: string = REPO): 
 
 type Payload = { cause?: { kind?: string; sha?: string; checks?: unknown }; findings?: unknown };
 
-async function changeEvents(world: object, ext: string, sinceHeld: boolean, event = "changes_requested"): Promise<Payload[]> {
+/** Exported for PBI 618's steps, which read the events of an item named by text. */
+export async function changeEvents(world: object, ext: string, sinceHeld: boolean, event = "changes_requested"): Promise<Payload[]> {
   const c = pbi12(world);
   polled(c);
   const since = sinceHeld ? mine(world).since.get(ext) : undefined;
@@ -305,9 +308,8 @@ async function changeEvents(world: object, ext: string, sinceHeld: boolean, even
   return r.rows.map((x) => x.payload);
 }
 
-/** The findings of item 482's newest `changes_requested` event. */
-async function findings(world: object): Promise<string[]> {
-  const ext = pbi12(world).extIds[0];
+/** The findings of the newest `changes_requested` event of item `ext`, item 482 unless named. PBI 618 names its items. */
+export async function findings(world: object, ext: string = pbi12(world).extIds[0]): Promise<string[]> {
   const all = await changeEvents(world, ext, true);
   assert.ok(all.length > 0, `item ${ext} has no "changes_requested" event`);
   const f = all.at(-1)!.findings;
