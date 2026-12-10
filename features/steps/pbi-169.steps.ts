@@ -35,7 +35,7 @@ type Ctx = {
   signIn?: { status: number; body: string } | null;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi169?: Ctx };
   w.pbi169 ??= {};
   return w.pbi169;
@@ -80,7 +80,7 @@ function readRealm(source: string | null): { realm: Json | null; problem: string
   return { realm: null, problem: `no realm JSON at ${path}` };
 }
 
-function needRealm(c: Ctx): Json {
+export function needRealm(c: Ctx): Json {
   assert.ok(c.realm, c.realmProblem ?? "the realm import was never read");
   return c.realm;
 }
@@ -89,7 +89,7 @@ function clients(realm: Json): Client[] {
   return Array.isArray(realm.clients) ? (realm.clients as Client[]) : [];
 }
 
-function client(realm: Json, id: string): Client | undefined {
+export function client(realm: Json, id: string): Client | undefined {
   return clients(realm).find((cl) => cl.clientId === id);
 }
 
@@ -118,7 +118,7 @@ function mapperAudience(m: Json): string | undefined {
   return m.config?.["included.custom.audience"] ?? m.config?.["included.client.audience"];
 }
 
-function testOwner(realm: Json): { id: string | undefined; username: string; password: string } | null {
+export function testOwner(realm: Json): { id: string | undefined; username: string; password: string } | null {
   const users = Array.isArray(realm.users) ? (realm.users as Json[]) : [];
   for (const u of users) {
     const cred = (Array.isArray(u.credentials) ? (u.credentials as Json[]) : []).find((cr) => cr.type === "password" && typeof cr.value === "string");
@@ -130,7 +130,7 @@ function testOwner(realm: Json): { id: string | undefined; username: string; pas
 }
 
 /** Whether a redirect URI list lets Keycloak send a browser back to url, with or without a trailing slash. */
-function accepts(uris: unknown, url: string): boolean {
+export function accepts(uris: unknown, url: string): boolean {
   if (!Array.isArray(uris)) return false;
   return [url, `${url}/`].some((target) =>
     uris.some((u) => typeof u === "string" && (u === target || (u.endsWith("*") && target.startsWith(u.slice(0, -1))))));
@@ -149,7 +149,7 @@ function apiAudience(source: string | null): string | null {
 
 // Keycloak, live on 7430. Each call records a reply or null and never throws.
 
-async function fetchOrNull(url: string, init?: RequestInit): Promise<Response | null> {
+export async function fetchOrNull(url: string, init?: RequestInit): Promise<Response | null> {
   try {
     return await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(10_000) });
   } catch {
@@ -157,7 +157,7 @@ async function fetchOrNull(url: string, init?: RequestInit): Promise<Response | 
   }
 }
 
-async function answers(url: string): Promise<boolean> {
+export async function answers(url: string): Promise<boolean> {
   for (let attempt = 0; attempt < 60; attempt++) {
     if (await fetchOrNull(url)) return true;
     await new Promise((r) => setTimeout(r, 2_000));
@@ -165,7 +165,7 @@ async function answers(url: string): Promise<boolean> {
   return false;
 }
 
-function realmUrl(realm: Json | null): string {
+export function realmUrl(realm: Json | null): string {
   return `${KEYCLOAK}/realms/${realm?.realm ?? "factory"}`;
 }
 
@@ -202,7 +202,7 @@ function startKeycloak(c: Ctx): void {
   spawnSync(`aspire wait keycloak --status healthy --timeout 300 ${APPHOST}`, { cwd: repo, shell: true, encoding: "utf8", env });
 }
 
-function loadRealm(c: Ctx): void {
+export function loadRealm(c: Ctx): void {
   c.source = readAppHost();
   const { realm, problem } = readRealm(c.source);
   c.realm = realm;
@@ -472,14 +472,15 @@ Then("the token's {string} claim is the realm's issuer on port {int}", function 
 
 Then("Keycloak shows its sign-in page rather than an invalid redirect error", function () {
   const s = ctx(this).signIn;
-  assert.ok(s, "Keycloak never answered the sign-in request");
-  assert.doesNotMatch(s.body, /invalid parameter: redirect_uri/i, "Keycloak refused the redirect");
+  assert.ok(s, "Keycloak never answered");
+  assert.doesNotMatch(s.body, /invalid parameter: redirect_uri|invalid redirect uri/i, "Keycloak refused the redirect");
   assert.equal(s.status, 200, `Keycloak answered ${s.status}`);
   assert.match(s.body, /kc-form-login|id="kc-login"/, "Keycloak's answer isn't its sign-in page");
 });
 
 Then("Keycloak refuses with an invalid redirect error", function () {
   const s = ctx(this).signIn;
-  assert.ok(s, "Keycloak never answered the sign-in request");
-  assert.match(s.body, /invalid parameter: redirect_uri/i, `Keycloak answered ${s.status} without an invalid redirect error`);
+  assert.ok(s, "Keycloak never answered");
+  // Sign-in says "invalid parameter: redirect_uri"; sign-out says "Invalid redirect uri".
+  assert.match(s.body, /invalid parameter: redirect_uri|invalid redirect uri/i, `Keycloak answered ${s.status} without an invalid redirect error`);
 });
