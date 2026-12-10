@@ -3502,3 +3502,110 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.match(next.prompt, /^# Green[\s\S]*`npm test`.*exited 0/);
   });
 });
+
+describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
+  test("a stop after the agent reworded a pushed commit puts its work back on the pushed tip, so the stopped push goes through", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    let armed = false;
+    const h = harness({
+      nextStage: "green",
+      lease: async () => ({ stop: armed }),
+      script: async (a, stage) => {
+        if (stage !== "green") return;
+        git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+        writeFileSync(join(a.cwd, "app.txt"), "half done\n");
+        armed = true;
+        mock.timers.tick(60_000);
+        await new Promise((r) => a.signal.addEventListener("abort", r, { once: true }));
+        return { ok: false, text: "Claude Code process aborted by user" };
+      },
+    });
+    assert.equal(await h.run(), "stopped");
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", h.lockSha!, BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), git(h.dir, "rev-parse", "HEAD"));
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "half done");
+    const stopped = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "stopped");
+    assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already pushed to the branch on GitHub/);
+  });
+
+  test("a self-review fix pass that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+    let reviews = 0;
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: "1. the last commit's message names a PBI\nOPEN: 1" };
+      }
+      if (a.prompt.startsWith("# Fix review findings")) git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+    } });
+    assert.equal(await h.run(), "done");
+    assert.equal(reviews, 2);
+    const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
+    assert.match(first!.prompt, /## Commits already on GitHub/);
+    assert.match(first!.prompt, /No finding you hold open may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
+    assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
+  });
+
+  test("a PR review addresser that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+    let reviews = 0;
+    const h = harness({ nextStage: "open-pr", script: (a) => {
+      if (a.agent === "factory-pr-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: '{"finding":"The last commit\'s message names a PBI.","path":"app.txt","line":1}\nOPEN: 1' };
+      }
+      if (a.agent === "factory-pr-addresser") git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+    } });
+    await h.run();
+    const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer");
+    assert.match(first!.prompt, /## Commits already on GitHub/);
+    assert.match(first!.prompt, /No finding you post may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
+    assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
+  });
+
+  test("a merge pass that rebases the branch onto the base is told pushed commits stay, and its push is a fast-forward", async () => {
+    let pushed = "";
+    const h = harness({ conflict: true, script: (a, stage) => {
+      if (stage !== "merge" || !a.prompt.includes("merge conflict")) return;
+      pushed = git(a.cwd, "rev-parse", "HEAD");
+      git(a.cwd, "merge", "--abort");
+      try { git(a.cwd, "rebase", "-q", "origin/main"); } catch { /* the rebase stops on the conflict */ }
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "-c", "core.editor=true", "rebase", "--continue");
+    } });
+    assert.equal(await h.run(), "done");
+    const merge = h.agentCalls.find((a) => a.stage === "merge")!;
+    assert.match(merge.prompt, /## Commits already on GitHub/);
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", pushed, BRANCH);
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", "main", BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "both sides");
+    const ended = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed");
+    assert.match(String(ended?.body.message ?? ""), /The agent rewrote commits already pushed to the branch on GitHub/);
+  });
+
+  test("a person's commit an agent fetched is never counted as the engine's, so the push is rejected rather than undoing it", async () => {
+    let person = "";
+    const h = harness({ script: async (_a, stage) => {
+      if (stage !== "green" || person) return {};
+      const other = join(h.root, "person");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+      git(other, "config", "user.email", "p@example.com");
+      git(other, "config", "user.name", "p");
+      writeFileSync(join(other, "person.txt"), "the person's change\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "a person's change");
+      git(other, "push", "-q", "origin", BRANCH);
+      person = git(other, "rev-parse", "HEAD");
+      git(h.dir, "fetch", "-q", "origin");
+      writeFileSync(join(h.dir, "app.txt"), "green\n");
+      return {};
+    } });
+    await h.run().catch(() => undefined);
+    assert.ok(person, "the person pushed during green");
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", person, BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:person.txt`), "the person's change");
+    const messages = h.calls.filter((c) => c.route === "/stage").map((c) => String(c.body.message ?? ""));
+    assert.ok(!messages.some((m) => m.includes("The agent rewrote")), "no attempt says the agent rewrote the person's commit");
+  });
+});
