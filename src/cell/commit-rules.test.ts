@@ -18,6 +18,13 @@ describe("commitRulesOf", () => {
     assert.equal(commitRulesNote("Run `npm test`.\n"), "");
   });
 
+  test("keeps a wrapped line that starts with an issue reference, since only `#` and a space make a heading (PBI 741)", () => {
+    const md = "When you reference an item, never write PBI 515; write\n#515 in commit messages.\n";
+    assert.deepEqual(commitRulesOf(md), ["When you reference an item, never write PBI 515; write #515 in commit messages."]);
+    assert.deepEqual(commitRulesOf("#Commit messages\n"), ["#Commit messages"]);
+    assert.deepEqual(commitRulesOf("###### Commit messages\n   ## Commit messages\n"), []);
+  });
+
   test("the note names each rule on its own line (PBI 741)", () => {
     const note = commitRulesNote("Write `#N` in commit messages, never `PBI N`.\n");
     assert.ok(note.split("\n").includes("- Write `#N` in commit messages, never `PBI N`."), note);

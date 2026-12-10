@@ -25,7 +25,7 @@ export function commitRulesOf(markdown: string): string[] {
       fence = marker;
       continue;
     }
-    if (!line.trim() || /^\s*#/.test(line)) {
+    if (!line.trim() || /^\s{0,3}#{1,6}(\s|$)/.test(line)) {
       close();
       continue;
     }
