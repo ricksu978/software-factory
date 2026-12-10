@@ -1304,8 +1304,22 @@ A task that touches one of them follows this section and does not restate it.
       90 seconds.
       Each try sends the same request.
       A 409 is `LeaseLost` at once,
+      a 400 is `Refused` at once,
+      whose `why` is the answer's `error`,
       and any other 4xx fails at once with its status and body,
       as before.
+      PBI 784: when an attempt's `started` `/stage` report,
+      or the one that ends it,
+      is `Refused`,
+      the engine's `begin` or `end` throws `ReportRefused`,
+      and the claim's exit reports the attempt `failed` with no `retryCarry`,
+      `ciPending` or other part of the turned-down report,
+      best effort,
+      then sends `blocked` with a `needs_input` question naming the attempt,
+      the report's status and `why`.
+      The outcome is `waiting`,
+      the item is NeedsInput at once,
+      and the cell doesn't crash.
       The blob `PUT` of an upload isn't a cell API call and isn't retried.
       `lease({ once: true })` tries once:
       the engine's renewal loop uses it,
@@ -2011,7 +2025,9 @@ Azure comes in Task 19.
   Write `cell/Dockerfile` on `node:26.13.0-bookworm` with `git`,
   `curl`,
   `bubblewrap`,
-  `socat` and `tini`.
+  `socat` and `tini`,
+  and PowerShell 7 as `pwsh` from its release archive for the machine's architecture (#764),
+  so the repo's PowerShell scripts and the scenarios that run them work in a cell as on CI's runner.
   `ENTRYPOINT ["/usr/bin/tini", "--"]` makes tini the cell's first process (PBI 486),
   so it collects every process handed to it once it exits and runs the image's `CMD`, the cell's own program.
   Build it for this machine's own architecture:
@@ -2585,7 +2601,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on a `stopped` one that has `ciPending` (PBI 550),
     and drops it on any other report,
     keeping at most 50 findings of 4,000 characters each,
-    and gives 400 for one of another shape.
+    and gives 400 for one of another shape,
+    or whose `tried` is negative or not a whole number.
+    `tried: 0` is taken:
+    a first green try briefed with findings,
+    as one PR review sent back to Green,
+    that stops on running CI carries it (PBI 784).
     `/context` reads it off the next stage's last attempt for `retry`,
     or at open-pr,
     pr-review or address off the run's last attempt when that one is green's or pr-review's (PBI 365).
