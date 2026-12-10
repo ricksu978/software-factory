@@ -10,6 +10,12 @@ export type Started = {
   /** Everything the process has written to stdout and stderr so far. */
   output(): string;
   exited(): boolean;
+  /**
+   * Whether all of the process's output has arrived, which is only after it has exited (PBI 511). A process's exit and
+   * its output reach startOnPort separately, and the exit can arrive first, so output() read on the exit alone can be
+   * empty or cut short.
+   */
+  outputComplete?(): boolean;
   /** The port the process has said it listens on, or undefined while it hasn't said. */
   listeningOn(): number | undefined;
 };
