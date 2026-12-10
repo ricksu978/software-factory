@@ -107,7 +107,8 @@ Feature: The bug item for a red main in review goes back to address when its CI 
     Scenario: An ordinary item whose PR head fails only main's failing test stays In review, and its PR isn't merged
       Given the factory holds item 482 in state "InReview" with PR 57 in "acme/widgets"
       And the head of PR 57 is "c0ffee1"
-      And an allowlisted person has approved PR 57
+      And "octo" is an allowlisted user
+      And "octo" has approved PR 57
       And CI reports the check "test" failed on "c0ffee1" at "https://github.com/acme/widgets/actions/runs/7301", failing the test "totals include VAT"
       When the poller runs once
       Then the factory holds item 482 in state "InReview"
