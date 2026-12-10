@@ -1975,7 +1975,19 @@ stateDiagram-v2
 
       The builder fixes or rebuts each finding and sends it back,
 
-      the same loop your CLAUDE.md sets for every PR.</td>
+      the same loop your CLAUDE.md sets for every PR.
+
+      Commits already on the item's branch are its history:
+
+      their messages aren't findings,
+
+      and the builder never rewrites them,
+
+      so a finding only a rewrite would fix is rebutted.
+
+      A stage whose HEAD no longer holds the branch's head doesn't push,
+
+      and its attempt fails naming both commits.</td>
       
       <td>A finding still held after 2 rebuttals,
 
@@ -3039,6 +3051,36 @@ Feature: Export invoices to CSV
     The push of a stopped run's work in progress takes the same step first,
 
     so it is a fast-forward too.
+
+    Self-review's fix pass is the exception (PBI 741).
+
+    When it only folds new work into a pushed commit and keeps its message, as an amend does, the work is put back as above.
+
+    When it rewords,
+
+    squashes or drops a pushed commit,
+
+    the factory pushes nothing,
+
+    and the attempt fails with a message that names the local HEAD,
+
+    the branch head on the remote and that the branch's history was rewritten.
+
+    Before any push,
+
+    the cell checks that the local branch only adds commits to the remote tip it cloned or last pushed,
+
+    and fails the attempt the same way when it doesn't.
+
+    The self-reviewer is also told that the messages of commits already pushed aren't findings,
+
+    and which commit is the last one pushed,
+
+    so a finding on an old commit message can't loop the stage.
+
+    Each brief of a stage that commits names the rules the repo's CLAUDE.md sets for commit messages,
+
+    so new commits meet them from the start.
 
     When a stage's work changes a locked feature file anyway,
 
