@@ -1545,6 +1545,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 376's first-keeps-working scenario is no longer tagged `@local`,
   and `FAULTS` in PBI 376's steps lists it again,
   so its runs start ahead with the "never" and "late" faults' runs.
+  The scripts started ahead run one after another,
+  so the later ones start while the same cucumber-js worker runs other scenarios.
+  Some of those change `process.env` while they run,
+  as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
+  So every script started ahead takes the environment as it was when the first of them started.
 
 - [ ] **Step 1:
   Write `package.json`** with `"type": "module"`,

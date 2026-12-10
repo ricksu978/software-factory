@@ -141,8 +141,8 @@ type Result = NonNullable<Ctx["result"]>;
 type Run = Promise<Result>;
 
 /** Starts `npm run bdd:repeat -- <args>` from the repo root, with the practice project and the fault in its environment. */
-function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string> }): Run {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string>; base?: NodeJS.ProcessEnv }): Run {
+  const env: NodeJS.ProcessEnv = { ...(opts.base ?? process.env) };
   delete env[FAULT_ENV];
   delete env.BDD_REPEAT_CWD;
   for (const k of EXTRA_ENV) delete env[k];
@@ -199,10 +199,14 @@ function faultRun(fault: Fault, args: string[]): Run {
   }
   // The scenario's own fault first, then the others.
   const order = [fault, ...FAULTS.filter((f) => f !== fault)];
+  // The environment as it is now, while this scenario runs. The later scripts start while this worker runs other
+  // scenarios, and some of those change process.env for their own length, as PBI 215's, 399's, 437's and 550's steps
+  // put a fake npm first on PATH. Read then, a later script would start under that scenario's environment (PBI 571).
+  const base = { ...process.env };
   const all = (async () => {
     for (const f of order) {
       // A script that couldn't start leaves its error as its output, so the scenario that reads it fails on it.
-      const r = await startRepeat(args, { fault: f }).catch((e: unknown): Result => ({ code: null, signal: null, out: String(e) }));
+      const r = await startRepeat(args, { fault: f, base }).catch((e: unknown): Result => ({ code: null, signal: null, out: String(e) }));
       writeFileSync(join(dir, `${f}.json.tmp`), JSON.stringify(r));
       renameSync(join(dir, `${f}.json.tmp`), join(dir, `${f}.json`));
     }
