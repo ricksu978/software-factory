@@ -2240,6 +2240,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       prRounds++;
       if (round > 1 || !tookUp) await readPersonReplies(pr.number);
       const head = await git.head();
+      // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
+      // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727).
+      if (head !== pushedTip) await push();
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
