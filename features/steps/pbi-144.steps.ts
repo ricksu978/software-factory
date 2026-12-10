@@ -54,10 +54,14 @@ export type Ctx = {
   seen: Map<string, SplitOutcome>;
   /** Every item the factory took up (gated ready and queued), by external id. */
   runs: Set<string>;
-  /** Every item the scheduler started a run for, by external id, and the stages each run has done (PBI 153). */
+  /** Every item the real scheduler started a cell for, by external id (PBI 153). */
   started: Set<string>;
-  stages: Map<string, string[]>;
-  /** The factory's WIP limit: how many items may be InProgress at once. The factory's default is 1. */
+  /**
+   * PBI 153: whether the factory took up an item, for scenarios that poll with the real poller, where taking it up is
+   * holding it gated ready. Unset, it is the in-memory pass's `runs`.
+   */
+  takenUp?: (externalId: string) => Promise<boolean>;
+  /** The WIP limit PBI 153's scheduler runs at: how many items may be InProgress at once. */
   wip: number;
   /** The issues filed in the repo through the board, in order. */
   filed: Issue[];
@@ -108,7 +112,7 @@ export function ctx(world: object): Ctx {
   w.pbi144 ??= {
     fake: fakeBacklog(), dor: DOR, repo: "", label: "factory", backlogStatus: "Backlog", criteria: [], oversized: false, reply: "",
     childReplies: new Map(), oversizedChildren: new Set(), failedChildren: new Map(), judged: [],
-    requests: [], states: new Map(), seen: new Map(), runs: new Set(), started: new Set(), stages: new Map(), wip: 1,
+    requests: [], states: new Map(), seen: new Map(), runs: new Set(), started: new Set(), wip: 1,
     filed: [], subIssues: new Map(), board: new Map(), blocks: new Map(), refusals: [], errors: [], polls: 0,
     edits: [], appOpened: new Set(), personEdited: new Set(), ids: [],
   };
@@ -534,9 +538,10 @@ Then("child {string} is blocked by {string} and {string} only", async function (
 
 // --- Labels and runs -----------------------------------------------------------------------------------------------
 
-Then("the factory takes up child {string}", function (title: string) {
+Then("the factory takes up child {string}", async function (title: string) {
   const c = ctx(this);
-  assert.ok(c.runs.has(child(c, title).externalId), `the factory didn't take up child "${title}"`);
+  const id = child(c, title).externalId;
+  assert.ok(c.takenUp ? await c.takenUp(id) : c.runs.has(id), `the factory didn't take up child "${title}"`);
 });
 
 Then("the factory has started no run for child {string} or child {string}", function (a: string, b: string) {

@@ -415,8 +415,8 @@ Then("the dashboard's \"Waiting on you\" list shows child {string} as Not ready"
   assert.ok(list.includes(title), `"Waiting on you" doesn't show child "${title}" as Not ready: ${JSON.stringify(list)}`);
 });
 
-// Shared with PBI 264 and PBI 153, whose scenarios poll with PBI 144's in-memory pass. Only the real scheduler has to
-// have looked; PBI 153's own scheduler records the runs it started.
+// Shared with PBI 264, whose scenarios poll with PBI 144's in-memory pass, and PBI 153, whose real scheduler records
+// the cells it started in `started`. Only PBI 237's own scheduler step has to have looked.
 Then("the factory has started no run for child {string}", function (title: string) {
   const c = ctx144(this);
   const k = (this as { pbi237?: Ctx }).pbi237;
