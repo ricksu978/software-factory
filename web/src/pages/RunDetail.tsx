@@ -241,7 +241,7 @@ function RetroSection({ r }: { r: RetroData }) {
       <H2>Retro</H2>
       {r.state === "pending" && <Empty>The Retro is pending: it runs after the PBI closes, and is tried again later when a call fails.</Empty>}
       {r.state === "given up" && <Empty>The Retro was given up after {r.tries} calls that failed or couldn't be read.</Empty>}
-      {r.state === "none" && <Empty>This item has no Retro: a split parent's children each get their own, and an item closed before Retros ran gets none.</Empty>}
+      {r.state === "none" && <Empty>This item has no Retro: a split parent's children each get their own, and an item closed before Retros ran, or before any of its stages ran, gets none.</Empty>}
       {r.state === "recorded" && (
         <>
           <h3 className={h3}>What went well</h3>
