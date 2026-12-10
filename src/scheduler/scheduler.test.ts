@@ -863,6 +863,29 @@ describe("scheduler", dbTest, () => {
     assert.equal((await state(s)).state, "Queued");
   });
 
+  test("a free slot goes to a standing break's bug item before a Start now item (PBI 712)", async () => {
+    const s = await item("1", "Queued");
+    await override("start_now", s);
+    const bug = await item("2", "Queued");
+    await standingBreak(bug, false);
+    await db.pool.query("update wip_policy set current_wip = 2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [bug, s]);
+  });
+
+  test("while a break on main stands, even one that drains nothing, a Start now item gets no slot over the limit (PBI 712)", async () => {
+    const s = await item("1", "Queued");
+    await override("start_now", s);
+    const bug = await item("2", "Queued");
+    await standingBreak(bug, false);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [bug]);
+    assert.equal((await state(s)).state, "Queued");
+    await db.pool.query("update main_break set cleared_at = now()");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [bug, s]);
+  });
+
   test("a Start now start that fails ends the tick's starts, so nothing else is claimed that tick (PBI 712)", async () => {
     await db.pool.query("update wip_policy set current_wip = 3");
     const s = await item("1", "Queued", "backlog_rank = 2");

@@ -714,8 +714,9 @@ async function startNext(d: TickDeps, result: TickResult) {
     "select current_wip, review_capacity, usage_paused_until from wip_policy limit 1",
   )).rows[0];
   if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
-  const counts = (await d.pool.query<{ running: number; waiting: number; resuming: boolean; start_now: boolean }>(
+  const counts = (await d.pool.query<{ running: number; waiting: number; resuming: boolean; start_now: boolean; broken: boolean }>(
     `select
+       exists (select from main_break where cleared_at is null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
        exists (select from override o join item i on i.id = o.target_id where o.scope = 'item' and o.kind = 'start_now'
          and o.cleared_at is null and (o.expires_at is null or o.expires_at > now()) and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
@@ -742,25 +743,20 @@ async function startNext(d: TickDeps, result: TickResult) {
   // only when something could be claimed, so a full factory asks the repo host nothing.
   let skip: Set<string> | undefined;
   const ciSkip = async () => (skip ??= await waitingOnCi(d.pool, d.repoHost, d.now));
-  // PBI 712: every claimable Start now item is claimed now, in a cell over the WIP limit if every slot is taken, and
-  // past the waiting-count brake. No running cell stops for it. Its cell counts as running, so once the factory is over
-  // the cap, an item without Start now is claimed only when fewer items are in flight than current WIP.
-  let running = counts.running;
-  if (counts.start_now) {
-    for (;;) {
-      const outcome = await startOne(d, { startNowOnly: true, skip: await ciSkip() }, result);
-      if (outcome === "halt") return;
-      if (outcome === "none") break;
-      running++;
-    }
-  }
+  // Free slots are filled in the claim order first, so a standing break's bug item still comes before Start now
+  // (PBI 255). Start now gets an item past the waiting-count brake (PBI 712).
   const resumeOnly = counts.waiting >= policy.review_capacity;
-  let free = policy.current_wip - running;
-  if (free <= 0) return;
-  const skipped = await ciSkip();
-  for (; free > 0; free--) {
-    if ((await startOne(d, { resumeOnly, skip: skipped }, result)) !== "started") return;
+  for (let free = policy.current_wip - counts.running; free > 0; free--) {
+    const outcome = await startOne(d, { resumeOnly, skip: await ciSkip() }, result);
+    if (outcome === "halt") return;
+    if (outcome === "none") break;
   }
+  // PBI 712: every Start now item still claimable is claimed now, in a cell over the WIP limit, since every slot is
+  // taken. No running cell stops for it. Its cell counts as running, so once the factory is over the cap, an item
+  // without Start now is claimed only when fewer items are in flight than current WIP. While any break on main stands,
+  // even one that drains nothing, main is red, and Start now gets an item no slot over the limit.
+  if (!counts.start_now || counts.broken) return;
+  while ((await startOne(d, { startNowOnly: true, skip: await ciSkip() }, result)) === "started");
 }
 
 /** The waiting-count brake, main-red bug-only claims (PBI 562), Start now claims over the limit (PBI 712), and the

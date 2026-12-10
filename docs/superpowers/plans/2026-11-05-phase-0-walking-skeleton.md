@@ -5982,20 +5982,22 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     With the running count at or over a lowered `current_wip`,
     `tick` starts nothing and stops no cell.
   - **Start now over the limit (PBI 712).**
-    Before it fills free slots,
-    `tick` claims every claimable item with an active `start_now` override through `claimNext` with `startNowOnly`,
-    each in its own cell,
-    even with the running count at or over `current_wip` and with the waiting count at `review_capacity`.
+    `tick` fills free slots in the claim order first,
+    so a standing break's bug item still comes before a Start now item.
+    Then it claims every item with an active `start_now` that's still claimable through `claimNext` with `startNowOnly`,
+    each in its own cell over `current_wip`,
+    also with the waiting count at `review_capacity`.
     It stops no running cell for them.
     Each counts as running,
-    so the free slots it then fills are `current_wip` less the running count,
-    the Start now items included,
-    and an item without Start now waits until fewer items are in flight than `current_wip`.
+    so an item without Start now waits until fewer items are in flight than `current_wip`.
     Drain,
     Pause,
     the kill switch,
     a usage pause and a run waiting for its usage reset still start nothing.
     A red `main` still claims only its break's bug item,
+    and while any `main_break` stands,
+    a draining one or not,
+    no Start now item gets a cell over `current_wip`,
     and an item whose stage waits on CI is still passed over (PBI 515).
     `tick` reads CI on those waiting items only when it has something to claim,
     so a full factory with no Start now item asks the repo host nothing.
