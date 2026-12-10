@@ -1741,8 +1741,13 @@ Azure comes in Task 19.
     It has four parts:
     - The `dashboard` client,
       a public client with PKCE,
-      whose redirects cover `http://localhost:7403/*` and `http://localhost:7400/*`,
-      so the BFF's move at the cut-over doesn't break sign-in.
+      whose redirect URIs,
+      web origins and post-logout redirect URIs name only `http://localhost:7400`.
+      Until #482 they covered 7403 too,
+      so the BFF's move at the cut-over didn't break sign-in,
+      but nothing has listened on 7403 since step 9a (#281),
+      and anything that later did would be handed people's sign-ins.
+      The untagged scenarios in `features/pbi-482-dashboard-client-only-7400.feature` read the realm import.
     - The `factory-e2e` client,
       a public client with direct access grants on,
       so tests get a real token with no browser.
