@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { startTestDb } from "./test-db.ts";
+import { restartableLocalPg, startTestDb } from "./test-db.ts";
 import { REGISTRY_ENV, stopRegistered } from "./test-db-registry.ts";
 
 const bin = process.env.FACTORY_PG_BIN;
@@ -47,6 +47,23 @@ test("a local test server is recorded in the run's registry while it runs, and s
     const db = await startTestDb();
     assert.equal(readdirSync(registry).length, 1);
     await db.stop();
+    assert.deepEqual(readdirSync(registry), []);
+  });
+});
+
+test("PBI 133's restartable server is recorded too, so stopRegistered stops it, and shutdown() takes the record out", local, async () => {
+  await withRegistry(async (registry) => {
+    const pg = await restartableLocalPg(bin!, "pg133-test-");
+    assert.equal(readdirSync(registry).length, 1);
+    await pg.shutdown();
+    assert.deepEqual(readdirSync(registry), []);
+
+    const left = await restartableLocalPg(bin!, "pg133-test-");
+    const data = dataOf(left.url);
+    assert.ok(postmasters(data).length > 0);
+    await stopRegistered(registry);
+    assert.deepEqual(postmasters(data), []);
+    assert.ok(!existsSync(data));
     assert.deepEqual(readdirSync(registry), []);
   });
 });

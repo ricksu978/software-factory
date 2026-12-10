@@ -50,6 +50,41 @@ async function localServer(bin: string): Promise<TestDb> {
   return started(url, stop);
 }
 
+/** A local Postgres a test can stop and start again, with no migrations run on it. */
+export type RestartablePg = { url: string; stop(): Promise<void>; start(): Promise<void>; shutdown(): Promise<void> };
+
+/**
+ * A Postgres from the binaries in `bin`, in a temp directory named from `prefix`, listening on a Unix socket only, that
+ * its test can stop and start (PBI 133). Like startTestDb's servers, it is recorded in the BDD run's registry before it
+ * starts, so the run stops it when it ends, however it ends, and shutdown() takes the record out (PBI 486).
+ */
+export async function restartableLocalPg(bin: string, prefix: string): Promise<RestartablePg> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const data = join(dir, "data");
+  const user = userInfo().username;
+  const unregister = register({ bin, dir, data });
+  const start = async () => {
+    await run(join(bin, "pg_ctl"), ["-D", data, "-l", join(dir, "log"), "-w", "-o", `-c listen_addresses='' -c unix_socket_directories='${dir}' -c fsync=off`, "start"]);
+  };
+  // Fast shutdown ends every session with an admin-shutdown error, as a server restart does.
+  const stop = async () => {
+    await run(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+  };
+  const shutdown = async () => {
+    await stop().catch(() => undefined);
+    await rm(dir, { recursive: true, force: true });
+    await unregister();
+  };
+  try {
+    await run(join(bin, "initdb"), ["-D", data, "--auth=trust", "-U", user, "--no-sync"]);
+    await start();
+  } catch (e) {
+    await shutdown();
+    throw e;
+  }
+  return { url: `postgresql://${encodeURIComponent(user)}@/postgres?host=${encodeURIComponent(dir)}`, start, stop, shutdown };
+}
+
 async function started(url: string, shutdown: () => Promise<void>): Promise<TestDb> {
   const pool = createPool(url);
   // Every client that connected and hasn't yet closed its socket (issue #88). pool.end() resolves once each idle
