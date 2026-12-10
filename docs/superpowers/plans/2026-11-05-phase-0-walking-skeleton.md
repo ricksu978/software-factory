@@ -1691,6 +1691,10 @@ Azure comes in Task 19.
     On `aspire run` the Aspire dashboard asks for each parameter with no value,
     and its **Save to user secrets** box writes it into that checkout's file (issue #207).
     `pwsh scripts/set-local-secrets.ps1` changes a value later.
+    Aspire CLI 17 answers `aspire secret path` with `<profile>\.aspire\secrets\aspire-<hash>\Development.json`,
+    so the script saves to `<appdata>\Microsoft\UserSecrets\aspire-<hash>\secrets.json`,
+    the file the AppHost reads, and keeps the file's other keys (issue #483).
+    It refuses a path inside the checkout and writes nothing then.
   - A `migrate` Node resource,
     `addNodeApp("migrate", "..", "spike/db-probe.ts")`,
     that waits for the database with `waitFor`.
@@ -2255,6 +2259,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   and what the deleted user did shows the surviving user's name.
   After the migrations, migrate seeds the Keycloak owner with `FACTORY_DEV_LOGIN` as its GitHub login and as a product owner,
   and no longer upserts a dev owner.
+  PBI 485 makes the Keycloak owner a product owner on every local run,
+  with or without `FACTORY_DEV_LOGIN`,
+  so whoever signs in to a local factory can sign off scenarios.
+  A test owner an earlier run left without product owner becomes one on the next run.
+  Without a dev login it still has no GitHub login.
+  `localOwnerSeed()` in `src/store/migrate-cli.ts` builds the seed's words.
+  A published migrate has no `FACTORY_ENV=local`,
+  so it seeds no test owner and makes no one a product owner unless `seed-owner` is told `product-owner`.
 
 **Interfaces:**
 - Consumes:
