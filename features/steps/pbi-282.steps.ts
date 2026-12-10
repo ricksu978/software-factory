@@ -88,7 +88,7 @@ const poolOf = (world: object) => ownDb(world)?.pool ?? need().pool;
 const localIssuer = () => `${PINNED_KEYCLOAK}/realms/${realm().realm}`;
 
 /** A new, empty database in the shared test server, which the scenario's migrate steps and Thens use from here on. */
-async function freshDatabase(world: object): Promise<OwnDb> {
+export async function freshDatabase(world: object): Promise<OwnDb> {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   const base = (d as unknown as { url: string }).url;
@@ -107,14 +107,23 @@ async function freshDatabase(world: object): Promise<OwnDb> {
   return own;
 }
 
-/** The database migrate run locally left before this change: its migrations, the dev owner and the realm's test owner. */
-async function before(world: object, devLogin: string, issuer: string): Promise<void> {
+/**
+ * A new database of the scenario's own holding the migrations as they were at this item's lock commit, recorded as
+ * migrate records them, and no user. PBI 489 sets up its provider-only users on it.
+ */
+export async function schemaBefore(world: object): Promise<pg.Pool> {
   const { pool } = await freshDatabase(world);
   await pool.query("create table schema_migrations (name text primary key, applied_at timestamptz not null default now())");
   for (const name of BEFORE) {
     await pool.query(readFileSync(join(MIGRATIONS, name), "utf8"));
     await pool.query("insert into schema_migrations (name) values ($1)", [name]);
   }
+  return pool;
+}
+
+/** The database migrate run locally left before this change: its migrations, the dev owner and the realm's test owner. */
+async function before(world: object, devLogin: string, issuer: string): Promise<void> {
+  const pool = await schemaBefore(world);
   // The dev owner, as migrate's upsert of FACTORY_DEV_LOGIN wrote it. By position: id, the sign-in kind ('dev'),
   // subject, tenant_id, email, github_login, role, product_owner, added_by, added_at, issuer.
   const dev = await pool.query<{ id: string }>(
@@ -128,7 +137,7 @@ async function keycloakOwnerId(world: object, issuer = localIssuer()): Promise<s
   return (await poolOf(world).query<{ id: string }>(`select id from "user" where issuer = $1 and subject = $2`, [issuer, testOwner().id])).rows[0]?.id;
 }
 
-function devId(world: object): string {
+export function devId(world: object): string {
   const id = ctx(world).devId;
   assert.ok(id, "no dev owner was set up");
   return id;

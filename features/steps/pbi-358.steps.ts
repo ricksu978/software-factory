@@ -67,10 +67,10 @@ const REPO = "octo/repo";
 const OWNER = "pia";
 const KIND = "unlock_scenarios";
 const CONTROL = "Unlock scenarios";
-const FEATURE = (n: number | string) => `features/pbi-${n}-refunds.feature`;
+export const FEATURE = (n: number | string) => `features/pbi-${n}-refunds.feature`;
 const BRANCH = (n: number | string) => `factory/pbi-${n}-r1`;
 const SCENARIOS = "Feature: Refunds\n  Scenario: A refund\n    When a customer asks for a refund\n    Then the refund is paid\n";
-const REWRITTEN = SCENARIOS.replace("Then the refund is paid", "Then the refund is paid within the refund rule");
+export const REWRITTEN = SCENARIOS.replace("Then the refund is paid", "Then the refund is paid within the refund rule");
 /** The stages after Specify that wait for sign-off: none runs before the Product Owner's /approve. */
 const PAST_SIGN_OFF = ["red", "green", "self-review", "open-pr", "pr-review", "address"];
 
@@ -93,7 +93,7 @@ type Ctx = {
   stepType?: string;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi358?: Ctx };
   w.pbi358 ??= { started: [], runBefore: new Map(), notRun: new Map(), commentsBefore: new Map(), answers: new Map() };
   return w.pbi358;
@@ -117,7 +117,8 @@ class Numbered extends Map<number, Held> {
   }
 }
 
-Before({ tags: "@pbi-358", ...long }, async function () {
+// PBI 500's scenarios run on this set-up too, and reuse its items, ticks and sign-off.
+Before({ tags: "@pbi-358 or @pbi-500", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -144,11 +145,11 @@ Before({ tags: "@pbi-358", ...long }, async function () {
   };
 });
 
-BeforeStep({ tags: "@pbi-358" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-358 or @pbi-500" }, function ({ pickleStep }) {
   ctx(this).stepType = pickleStep.type;
 });
 
-After({ tags: "@pbi-358", ...long }, async function () {
+After({ tags: "@pbi-358 or @pbi-500", ...long }, async function () {
   // PBI 194's "the item's page asks for no answer" builds an API of its own, which it closes only in its own scenarios.
   const s = (this as { pbi194?: { api?: { close: () => Promise<void> } } }).pbi194;
   await s?.api?.close();
@@ -188,7 +189,7 @@ function branchLine(world: object, branch: string): string[] {
 }
 
 /** One tick of the scheduler on PBI 89's control plane, keeping the WIP limit, recording each cell it starts. */
-async function tickOnce(world: object): Promise<void> {
+export async function tickOnce(world: object): Promise<void> {
   const c = p89(world);
   const launcher = fakeLauncher();
   try {
@@ -201,7 +202,7 @@ async function tickOnce(world: object): Promise<void> {
   }
 }
 
-async function worker(world: object): Promise<void> {
+export async function worker(world: object): Promise<void> {
   const c = p89(world);
   await workOutbox({ pool: pool(), backlogFor: () => c.fake!.adapter, repoHost: c.host! });
 }
@@ -213,7 +214,7 @@ type RunRow = {
   features_lock_sha: string | null; locked_files: string[] | null; signed_off_by: string | null; signed_off_at: Date | null;
 };
 
-async function openRunOf(world: object, n: number | string): Promise<RunRow> {
+export async function openRunOf(world: object, n: number | string): Promise<RunRow> {
   const r = (await pool().query<RunRow>(
     `select id, next_stage, branch, pr_number, scenarios_sha, features_lock_sha, locked_files, signed_off_by, signed_off_at
      from run where item_id = $1 and ended_at is null order by started_at desc`, [idOf(world, n)],
@@ -222,7 +223,7 @@ async function openRunOf(world: object, n: number | string): Promise<RunRow> {
   return r[0];
 }
 
-async function stateOf(world: object, n: number | string): Promise<string> {
+export async function stateOf(world: object, n: number | string): Promise<string> {
   return (await pool().query<{ state: string }>("select state from item where id = $1", [idOf(world, n)])).rows[0].state;
 }
 
@@ -242,7 +243,7 @@ async function onBranch(world: object, n: number | string): Promise<void> {
 }
 
 /** Puts the commit on the run's branch on the repo host, holding the feature file, unless it's there already. */
-function commitOnBranch(world: object, n: number | string, sha: string, feature = SCENARIOS): void {
+export function commitOnBranch(world: object, n: number | string, sha: string, feature = SCENARIOS): void {
   const line = branchLine(world, BRANCH(n));
   if (!line.includes(sha)) line.push(sha);
   host(world).files.set(`${REPO}@${sha}:${FEATURE(n)}`, feature);
@@ -293,7 +294,7 @@ async function numbered(world: object, n: number, state: string): Promise<void> 
   await onBranch(world, n);
 }
 
-async function inStateNamed(world: object, n: string, state: string): Promise<void> {
+export async function inStateNamed(world: object, n: string, state: string): Promise<void> {
   let m: RegExpExecArray | null;
   if ((m = /^InProgress at stage "([^"]+)"$/.exec(state))) {
     await inState(world, n, "InProgress");
@@ -592,7 +593,7 @@ Given(re(`item ([0-9]+) waits for sign-off on scenarios at "([^"]+)"`), long, as
  * The specify stage as a cell runs it for item `n`: the scheduler starts the cell, which commits the rewritten
  * scenarios at `sha` and reports them for sign-off, and the worker posts the question. No specify cell, no more.
  */
-async function runSpecify(world: object, n: string, sha: string): Promise<void> {
+export async function runSpecify(world: object, n: string, sha: string): Promise<void> {
   const c = p89(world);
   const x = ctx(world);
   const it = itemOf(world, n);

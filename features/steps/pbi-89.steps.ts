@@ -30,7 +30,7 @@ import { transcriptPath } from "../../web/src/routes.ts";
 import { browserOf, signIn, startDashboard, viaBff, type Dashboard } from "./pbi-19.steps.ts";
 import { Browser, type Seen } from "./pbi-288.steps.ts";
 import { APPHOST, describe, startAspire, ctx as aspireCtx } from "./pbi-6.steps.ts";
-import { long, need, testDb } from "./pbi-8.steps.ts";
+import { long, need, ownDb, testDb } from "./pbi-8.steps.ts";
 
 export const CELL_SECRET = "cell-secret";
 const local = { timeout: 1_200_000 };
@@ -348,7 +348,8 @@ Then("no override is recorded", async function () {
 
 When("the migrate job runs seed-owner with {string}", long, async function (words: string) {
   // startTestDb hands back the database's URL beside its pool, which migrate-cli needs.
-  const db = (await testDb()) as unknown as { url: string };
+  // A scenario with a database of its own (PBI 489) seeds that one.
+  const db = ownDb(this) ?? ((await testDb()) as unknown as { url: string });
   ctx(this).started = spawnSync(process.execPath, ["src/store/migrate-cli.ts", "seed-owner", ...words.split(" ")],
     { env: { ...process.env, FACTORY_DB_URI: db.url }, encoding: "utf8", timeout: 120_000 });
 });
@@ -371,7 +372,8 @@ Then("the user {string} is an owner and a product owner", async function (subjec
 
 Then("no user {string} exists", async function (subject: string) {
   // PBI 117's scenarios each run in a database of their own, kept on the world.
-  const own = (this as { pbi117?: { pool?: import("pg").Pool } }).pbi117?.pool;
+  // PBI 489's scenarios run in one of their own too, kept as ownDb.
+  const own = (this as { pbi117?: { pool?: import("pg").Pool } }).pbi117?.pool ?? ownDb(this)?.pool;
   assert.equal((await (own ?? pool()).query(`select 1 from "user" where subject = $1`, [subject])).rowCount, 0);
 });
 
