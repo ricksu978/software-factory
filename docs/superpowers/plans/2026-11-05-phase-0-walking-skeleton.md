@@ -4678,6 +4678,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     a run that printed nothing is told its output went wherever the command sent it,
     and to read that file for the output and any exit line the command wrote there;
     or `stoppedFinding`'s message when the cell stopped the run at its limit.
+    Since PBI 517 a call the cell interrupted,
+    one whose interrupt fired and that ended with an error result,
+    gets `interruptedNote` ahead of its runs' results, once however many runs it started:
+    the cell interrupted it to hand over the runs' results,
+    the "[Request interrupted by user]" it saw came from the cell,
+    no one asked it to stop,
+    and it carries on with its stage.
+    The note names no command and is the same whether the interrupt landed between tool calls or during one.
+    A call that ended on its own gets the results with no note.
     The hook passes the agent's `cwd` to `backgroundRun`,
     and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),
     and at the checkout root otherwise.

@@ -5304,6 +5304,14 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.
 
+    An agent the cell interrupts for this hears first, in its next message, that the cell interrupted it to hand over the run's result,
+
+    that no person asked it to stop, and that it carries on with its stage,
+
+    whether the interrupt landed between tool calls or during one.
+
+    A call that ended on its own gets the result with no such note (PBI 517).
+
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 
     and a run that sent its output to a file is told to read that file.

@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -3365,6 +3365,31 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.ok(green.some((c) => (c.body.costUsd as number) >= 7 && (c.body.tokensIn as number) >= 700), "the stage's meter lost the interrupted call's spend");
   });
 
+  test("an interrupted call's next message says the cell interrupted it for the run's result, no one asked it to stop, and it carries on (PBI 517)", async () => {
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      a.backgroundRun("npm run bdd");
+      await new Promise((res) => (a.interrupt?.aborted ? res(null) : a.interrupt?.addEventListener("abort", res, { once: true })));
+      return { ok: false, text: "[Request interrupted by user for tool use]", sessionId: "s-green" };
+    }, deps: { shell: async (command, cwd, limitMs) => command.startsWith("npm ") ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs) } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.ok(next.prompt.startsWith(interruptedNote(2)), next.prompt);
+    assert.equal(next.prompt.match(/No one asked you to stop/g)?.length, 1);
+    assert.match(next.prompt, /`npm run bdd`.*exited 0/s);
+  });
+
+  test("interruptedNote says the cell interrupted the agent for its runs' results, no person asked it to stop, and it carries on with its stage (PBI 517)", () => {
+    const one = interruptedNote(1);
+    assert.match(one, /^The cell interrupted your call to hand over the result of the test run you started in the background/);
+    assert.match(one, /No one asked you to stop/);
+    assert.match(one, /carry on with your stage/);
+    assert.ok(!one.includes("\n"), "the note is one paragraph");
+    assert.match(interruptedNote(2), /the results of the test runs you started in the background, which have ended/);
+  });
+
   test("a run the cell stopped at its limit hands the stage the gate's message, with no exit status", async () => {
     const h = harness({ nextStage: "green", signedOff: true, script: waitOnLog,
       deps: { shell: shellFor({ code: 1, all: "Totals add up\n.....", stopped: true }, []) } });
@@ -3385,6 +3410,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
     const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
     assert.match(next.prompt, /`npm test`.*exited 0/s);
+    assert.doesNotMatch(next.prompt, /interrupt|asked you to stop/i, "a call the cell didn't interrupt gets no note on being interrupted (PBI 517)");
   });
 
   test("a call that ends abnormally stops its background runs and waits for them before the cell goes on", async () => {

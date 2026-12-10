@@ -335,6 +335,17 @@ export function backgroundRunResult(command: string, r: ShResult, minutes: numbe
     "The run is over, so carry on with your stage from here."].join("\n\n");
 }
 
+/**
+ * PBI 517: what an agent the cell interrupted because its test runs ended hears first in its next message. To the agent
+ * the interrupt reads as a person stopping it ("[Request interrupted by user]"), so the note says who sent it and why,
+ * that no one asked it to stop, and that it carries on with its stage. It names no command, since the results that
+ * follow it do, and it is the same however the call was interrupted, between tool calls or in the middle of one.
+ */
+export function interruptedNote(runs: number): string {
+  const which = runs > 1 ? "results of the test runs you started in the background, which have" : "result of the test run you started in the background, which has";
+  return `The cell interrupted your call to hand over the ${which} ended. That interrupt, shown to you as "[Request interrupted by user]", came from the cell. No one asked you to stop: carry on with your stage from where you were, with the ${runs > 1 ? "results" : "result"} below.`;
+}
+
 const stoppedAt = (what: string, command: string, minutes: number) =>
   `the cell stopped ${what} \`${command}\` at its time limit of ${minutes} minute${minutes === 1 ? "" : "s"}`;
 
@@ -1214,7 +1225,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw e;
       }
       if (!runs.length) return r;
-      const results = (await Promise.all(runs)).join("\n\n");
+      // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
+      // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
+      const interrupted = interrupt.signal.aborted && !r.ok;
+      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...await Promise.all(runs)].join("\n\n");
       // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
       settle(r);
       session = r.sessionId ?? session;
