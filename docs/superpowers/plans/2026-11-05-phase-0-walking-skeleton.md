@@ -5166,7 +5166,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose `checksOnSha` answers `failure` too,
     when `ciChecksOnSha` on the commit still has a check `pending`,
     since the item's claim would count that as CI still running.
-    and Floor's "Production Line" reads such an item as "Waiting on CI".
+    `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
+    once per repo and commit however many items wait on it (PBI 728),
+    so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.
+    A read that fails leaves only the items on its commit claimable.
+    Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
@@ -6519,7 +6523,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
-  commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string> };
+  commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string>;
+  historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites"> };   // how HEAD's history stands to the pushed tip (PBI 741)
 function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent; git: Git; dir: string;
   repoHost: ReturnType<typeof cellRepoHost>; sop: Sop; config: RepoConfig;
   policies: { scenarios: Policy; prReview: Policy; risk: Policy; dod: Policy }; now: () => Date;
@@ -6659,6 +6664,19 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Pr-review does the same.
   Each round's PR reviewer brief gets `pushedReviewNote("post")`,
   which says no finding it posts may ask for a commit already pushed to the branch on GitHub to be reworded, amended, squashed or otherwise rewritten.
+  `pushedReviewNote` also says the messages of commits already pushed aren't findings, even where they break a rule the repo sets for commit messages,
+  and names `pushedTip` as the last pushed commit (PBI 741).
+  Self-review builds it afresh each round.
+  Self-review's fix pass doesn't put every rewrite back (PBI 741).
+  After the fix pass's session ends, the engine calls `git.historyFrom(pushedTip)`.
+  It answers "adds" when HEAD's history holds the tip.
+  It answers "amends" when each pushed commit HEAD's history lost has a commit with the same message in its place, in order, as after an amend.
+  It answers "rewrites" when a pushed commit was reworded, squashed or dropped.
+  On "rewrites" the engine throws `HistoryRewritten`, so nothing is pushed and the attempt fails with a message naming the local HEAD, the branch head on GitHub and that the branch's history was rewritten.
+  On "amends" `keepPushed` puts the work back on top, as for the other stages.
+  The engine's `push` makes the same check first, and throws `HistoryRewritten` unless the answer is "adds".
+  Each brief that carries the note on commits already on GitHub gets it from `commitNote()`,
+  which adds a "Commit messages" section quoting each paragraph or list item of the repo's root `CLAUDE.md` that mentions commit messages, read as the brief is written (`src/cell/commit-rules.ts`, PBI 741).
   Its fix pass runs `keepPushed` after the addresser's session ends and before `keepLock`,
   and when that put rewritten work back, the next round's reviewer brief carries the note naming the rewritten commits as `rewroteNote`, under "Edits the factory undid".
   Understand and specify skip the lock restore,
