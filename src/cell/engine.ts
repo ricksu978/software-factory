@@ -20,7 +20,7 @@ import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, type Sop, type SopStage, type StageId } from "../config/sop.ts";
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
-import { LeaseLost, type CellApi, type CheckAnswer, type GateLine, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Refused, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
 import type { CarriedPr } from "../core/ci-wait.ts";
@@ -248,6 +248,20 @@ class CiRunning extends Error {
     super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or asks about it 60 minutes after the stage began waiting on ${sha}.`);
     this.sha = sha;
     this.since = since;
+  }
+}
+
+/**
+ * PBI 784: the cell API turned an attempt's `/stage` report down with 400, its `started` report or its closing one. The report changed nothing, so the
+ * item would stay InProgress, holding its WIP slot, until its lease ran out, and every later claim would send the same
+ * report. The cell reports the attempt failed with this message instead, without the parts that were turned down, and
+ * blocks the item with it as a question, so the item leaves InProgress at once and waits on a person.
+ */
+class ReportRefused extends Error {
+  readonly report: StageReport;
+  constructor(report: StageReport, why: string) {
+    super(`The cell API turned down ${report.stageId} attempt ${report.attempt}'s ${report.status} report with 400: ${why}. The report changed nothing, so the cell reported the attempt failed and blocked the item rather than hold it InProgress until its lease ran out. A report the cell API turns down is a bug in the factory: once it's fixed, answer this question and the item goes back to Queued at ${report.stageId}.`);
+    this.report = report;
   }
 }
 
@@ -1150,8 +1164,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     lastAttempt.set(stageId, attempt);
     current = { stageId, attempt, report: null };
     meter.open(stageId, attempt);
-    await api.stage({ stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
-      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) });
+    // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
+    // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
+    const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
+      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) };
+    await api.stage(report).catch((e: unknown) => {
+      if (!(e instanceof Refused)) throw e;
+      current = null;
+      meter.close();
+      throw new ReportRefused(report, e.why);
+    });
     return attempt;
   };
   // Run contract 9: /stage, then every upload. The caller sends /pr and the transition after. A stopped attempt is
@@ -1180,7 +1202,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (c.report !== null) await upload("report", c.report);
     };
     if (status === "stopped") await uploads();
-    await api.stage({ stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
+    const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
       costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: [...(c.notes ?? []), c.message].filter(Boolean).join("\n\n") }),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
@@ -1191,7 +1213,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       // The SDK reports Unix seconds, and the cell API reads an ISO time.
-      ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) });
+      ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) };
+    await api.stage(report).catch((e: unknown) => {
+      throw e instanceof Refused ? new ReportRefused(report, e.why) : e;
+    });
     if (status !== "stopped") await uploads();
   };
 
@@ -2696,6 +2721,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     } catch (again) {
       // A stop or a lost lease while reporting an exit, such as a block under the kill switch, still just stops.
       if (again instanceof LeaseLost || again instanceof Stop) return "stopped";
+      // An exit's own report turned down, such as the stopped report on running CI (PBI 784).
+      if (again instanceof ReportRefused) return refused(again).catch((last) => (last instanceof LeaseLost || last instanceof Stop ? "stopped" : Promise.reject(last)));
       throw again;
     }
   } finally {
@@ -2744,9 +2771,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return { leased: true, pushed };
   }
 
+  /**
+   * PBI 784: an attempt's `started` or closing report was turned down. The attempt is reported failed without what was turned down,
+   * best effort, so no attempt is left looking as if it still runs, and the item is blocked with why, which ends the
+   * claim at once.
+   */
+  async function refused(e: ReportRefused): Promise<Outcome> {
+    const r = e.report;
+    await api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
+      costUsd: r.costUsd, message: e.message, ...(r.usage ? { usage: r.usage } : {}) })
+      .catch((again) => {
+        if (again instanceof LeaseLost) throw again;
+        console.error(`reporting ${r.stageId} attempt ${r.attempt} failed, after its ${r.status} report was turned down, failed too:`, again);
+      });
+    await transition({ event: "blocked", question: { kind: "needs_input", body: e.message } });
+    return "waiting";
+  }
+
   async function finish(e: unknown): Promise<Outcome> {
     if (e instanceof LeaseLost || lost) return "stopped"; // fenced: no push and no further calls
     if (e instanceof RenewalFailed) throw e;
+    if (e instanceof ReportRefused) return refused(e);
     if (e instanceof Stop) return wrapUp();
     // PBI 301: the claim ends at a stage boundary with no attempt open, so there's no work in progress to push. The
     // release sends the item back to Queued until the restart is done, at the stage the run records. That is the next
