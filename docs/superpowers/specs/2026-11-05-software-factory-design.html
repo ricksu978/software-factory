@@ -3561,6 +3561,24 @@ Feature: Export invoices to CSV
 
     so Red and Green read each scenario and its result as they did from a serial run.
 
+    Every Postgres server a run starts from the cell's binaries has stopped by the time the run ends,
+
+    however it ends (PBI 486).
+
+    The run keeps a registry of its own,
+
+    named in an environment variable every process in the run inherits,
+
+    and the test database records each server there before it starts it and takes the record out when it is stopped.
+
+    Once cucumber-js exits, the run stops each server still recorded.
+
+    A guard in a session of its own does the same once the pipe from the run's main process closes,
+
+    so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
+
+    A server another run, or no run, started is in no registry of this run's, so it keeps running.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Reading runner results.</b>
@@ -8302,6 +8320,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     when its lease runs out.
 
     A cell at its process cap can't start another process.
+
+    The cell image's first process is tini (PBI 486),
+
+    which runs the cell's own program and collects every process handed to it once it exits,
+
+    such as a test's Postgres server whose starter exited first,
+
+    so no <code>&lt;defunct&gt;</code> entry piles up over a cell's life.
 
     The worker watches the cells,
 
