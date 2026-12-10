@@ -233,8 +233,12 @@ const BUG_FIRST = `k.bug`;
 // PBI 514: after a standing break's bug item and Start now, the bug items come first. Among them, and among the rest,
 // the final-stage group (PBI 320) comes first, then the claim priority, 1 first. Within one bug label, group and
 // priority, answered items come first, then the queue key: the oldest issue first, unless a move says otherwise.
-const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} desc, k.fs desc, k.p asc, i.state = 'Queued',
+const orderBy = (finalStageFirst: boolean) => `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} desc,${finalStageFirst ? " k.fs desc," : ""} k.p asc, i.state = 'Queued',
      ${QUEUE_AT} asc nulls last, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
+const ORDER = orderBy(true);
+// PBI 711: the claim order among the items with an open factory PR. Every one of them is in the review loop, so the
+// final-stage group doesn't split them: one whose first PR review waits on CI keeps its place among those at address.
+const PR_ORDER = orderBy(false);
 
 // The claim order, shared by claimNext and Floor's "Production Line", so the preview can't drift from what's claimed.
 // $1 is `resumeOnly`, the waiting-count brake. The bug item of a break that still stands comes first, so the factory fixes
@@ -243,8 +247,10 @@ const ORDER = `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} 
 // A priority-1 item, its own or inherited, gets past the brake (PBI 320), though never past a hold or a blocker.
 // $2 is the items passed over while CI on their stage's commit still runs (PBI 515), which the claim's order skips.
 // $3 is `bugOnly` (PBI 562): while main is red, only the bug item of a break that still stands is claimable.
+// $4 is `only` (PBI 711): null, or the only items that may be claimed, as the scheduler claims a PR item into its kept slot.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($2::uuid[])) and (not $3 or ${MAIN_BREAK_BUG})
+       and ($4::uuid[] is null or i.id = any($4::uuid[]))
        and ((i.state = 'Queued'
            and (not $1 or k.p = 1 or exists (select from run r join stage_run s on s.run_id = r.id where r.item_id = i.id and r.ended_at is null)))
          or ${ANSWERED})
@@ -438,10 +444,43 @@ function decMid(a: string, b: string): string {
 
 /** The first `limit` items claimNext would pick with the same `resumeOnly`, in order, without claiming or locking. */
 export async function nextUp(
-  c: pg.Pool | pg.PoolClient, limit: number, opts: { resumeOnly?: boolean; bugOnly?: boolean; skip?: Iterable<string> } = {},
+  c: pg.Pool | pg.PoolClient, limit: number, opts: ClaimFilter = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $4`,
-    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false, limit])).rows;
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $5`,
+    [...claimParams(opts), limit])).rows;
+}
+
+/** Which items a claim may pick: the brake, main-red bug-only claims, the items it passes over, and the only ones it may pick. */
+export type ClaimFilter = { resumeOnly?: boolean; bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string> };
+
+const claimParams = (o: ClaimFilter) =>
+  [o.resumeOnly ?? false, [...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only]];
+
+/**
+ * PBI 711: an item with an open factory PR. Its open run records the PR the factory opened for it, which hasn't merged,
+ * and the item is still live, not Accepted, Done, Failed or Abandoned. A pull request a person opened is on no run, so
+ * it's never one.
+ */
+export const OPEN_FACTORY_PR = `(i.state in ('Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview', 'FeatureChangeRequest')
+       and exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null))`;
+
+/**
+ * PBI 711: the PR work, in the claim order with the final-stage group left out, since all of it is in the review loop.
+ * That's every item with an open factory PR, whatever its state, which review_capacity counts (`pr`), and every item
+ * one of them depends on, which is final-stage through it (PBI 320) and must finish before it can. `keeps` is an item
+ * that keeps a WIP slot of its own now: not running, since a running one holds its slot already, and not held. A PR
+ * item keeps none while it depends on an item the factory holds, which takes the slot in its place, so neither waits
+ * on the other. A dependency keeps one only while it can be claimed.
+ */
+export async function prWork(c: pg.Pool | pg.PoolClient): Promise<{ id: string; pr: boolean; keeps: boolean }[]> {
+  return (await c.query<{ id: string; pr: boolean; keeps: boolean }>(
+    `${CLAIM_KEYS} select i.id, ${OPEN_FACTORY_PR} as pr,
+       i.state <> 'InProgress' and not i.held and (case when ${OPEN_FACTORY_PR}
+         then not exists (select from item d where d.source_id = i.source_id and d.external_id = any(i.blocked_by)
+           and d.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview', 'FeatureChangeRequest'))
+         else cardinality(i.blocked_by) = 0 and (i.state = 'Queued' or ${ANSWERED}) end) as keeps
+     from item i join claim_key k on k.id = i.id where ${OPEN_FACTORY_PR} or (k.fs_from is not null and ${LIVE}) ${PR_ORDER}`,
+  )).rows;
 }
 
 /**
@@ -484,15 +523,14 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * 514). Held items and
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
- * With `bugOnly`, only the bug item of a standing break is claimed (PBI 562). With `resumeOnly`, the waiting-count brake is on, so a Queued item counts only when its open run already has a
+ * With `only`, only those items can be claimed (PBI 711). With `bugOnly`, only the bug item of a standing break is claimed (PBI 562). With `resumeOnly`, the waiting-count brake is on, so a Queued item counts only when its open run already has a
  * stage behind it, such as one back from changes_requested. Answered items always count (Run contract 3), and so does
  * a Queued item at claim priority 1 (PBI 320).
  */
 export async function claimNext(
-  c: pg.PoolClient, owner: string, now: Date, opts: { resumeOnly?: boolean; bugOnly?: boolean; skip?: Iterable<string> } = {},
+  c: pg.PoolClient, owner: string, now: Date, opts: ClaimFilter = {},
 ): Promise<{ itemId: string; runId: string; generation: number } | null> {
-  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`,
-    [opts.resumeOnly ?? false, [...(opts.skip ?? [])], opts.bugOnly ?? false]);
+  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, claimParams(opts));
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
   await transitionItem(c, itemId, "claimed", system(owner));
