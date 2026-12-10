@@ -1459,6 +1459,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   4 when it's unset
   (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 6 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
+  It makes a registry for the run's local Postgres servers and names it in `FACTORY_TEST_PG_REGISTRY` for cucumber-js (PBI 486).
+  Once cucumber-js exits it stops every server still recorded there.
+  It also starts `src/bdd/pg-guard.ts` in a session of its own, reading a pipe it holds,
+  and the guard stops what is still recorded once that pipe closes,
+  so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
   a scenario tagged `@serial`,
@@ -2005,7 +2010,10 @@ Azure comes in Task 19.
   Cell container probes.**
   Write `cell/Dockerfile` on `node:26.13.0-bookworm` with `git`,
   `curl`,
-  `bubblewrap` and `socat`.
+  `bubblewrap`,
+  `socat` and `tini`.
+  `ENTRYPOINT ["/usr/bin/tini", "--"]` makes tini the cell's first process (PBI 486),
+  so it collects every process handed to it once it exits and runs the image's `CMD`, the cell's own program.
   Build it for this machine's own architecture:
   `docker build -f cell/Dockerfile -t factory-cell:local .`.
   That image stays local and is never pushed.
@@ -2405,6 +2413,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     which `pg` reads as a socket directory.
     It runs `migrate`,
     and `stop` stops the server and deletes the directory.
+    Inside `npm run bdd`,
+    it records the server in the run's registry before it starts it,
+    the directory `FACTORY_TEST_PG_REGISTRY` names (`src/store/test-db-registry.ts`, PBI 486),
+    and `stop` takes the record out.
     Each call gets its own server either way,
     and `stop` drains the pool the same way before stopping either kind.
     It imports `@testcontainers/postgresql` only on the container path,

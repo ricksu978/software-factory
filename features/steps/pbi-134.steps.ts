@@ -32,6 +32,7 @@ import { pollOnce } from "../../src/watcher/poller.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { isPbi280, pass as pass280 } from "./pbi-280.steps.ts";
 import { isPbi286, pass as pass286 } from "./pbi-286.steps.ts";
+import { isPbi486, pass486 } from "./pbi-486.steps.ts";
 
 const NOW = new Date("2026-11-06T10:00:00Z");
 const REPO = "ricksu978/software-factory";
@@ -434,6 +435,8 @@ When(/^(\d+) (?:more )?(minutes?|seconds?) pass$/, long, async function (n: stri
   if (isPbi286(this)) return pass286(this, ms);
   // PBI 280's live Floor sets its timers on the SPA's clock, which its steps hold.
   if (isPbi280(this)) return pass280(this, ms);
+  // PBI 486's cells run in real time, so its seconds are waited out.
+  if (isPbi486(this)) return pass486(ms);
   const clock = ctx(this).clock;
   const before = clock.now().getTime();
   await clock.advance(ms);
