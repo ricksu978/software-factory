@@ -30,6 +30,7 @@ import { next, type ItemEvent, type ItemState } from "../../src/core/states.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as pollCtx, setup } from "./pbi-12.steps.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi727 } from "./pbi-727.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -218,6 +219,8 @@ Given("nothing lands on {string} while the merge agent works", function (base: s
 });
 
 Given("the merge agent resolves the conflict in {string} and commits the merge", function (path: string) {
+  // PBI 727's claim at pr-review has a merge agent of its own.
+  if (pbi727.active(this)) return pbi727.resolves(this, path);
   assert.equal(path, "src/app.ts");
   ctx(this).agent = "resolves";
 });
@@ -238,6 +241,8 @@ Given("the green, refactor and open-pr stages pass", function () {
 });
 
 When("the cell runs the claim", { timeout: 120_000 }, async function () {
+  // PBI 727's claim at pr-review runs through the same harness, with no fetch log.
+  if (pbi727.active(this)) return pbi727.runClaim(this);
   const m = ctx(this);
   writeFileSync(m.fetchLog, "");
   await runTheCell(this);

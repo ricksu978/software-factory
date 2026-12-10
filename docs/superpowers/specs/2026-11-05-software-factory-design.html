@@ -1429,7 +1429,13 @@ stateDiagram-v2
 
     it keeps that final stage,
 
-    and the factory queues a Retro on it in the same transaction (PBI 451).
+    and when at least one of its stages ran,
+
+    the factory queues a Retro on it in the same transaction (PBI 451).
+
+    A PBI that closes before any stage ran gets no Retro,
+
+    since its run holds nothing but readiness checks (PBI 710).
 
     The close,
 
@@ -1525,7 +1531,7 @@ stateDiagram-v2
 
     since each of its children gets one.
 
-    It closes once every child it filed has closed:
+    A split parent closes once every child it filed has closed:
 
     Done when they all closed as Done,
 
@@ -1538,6 +1544,16 @@ stateDiagram-v2
     through <code>children_done</code> to Done as Done or Partially Done,
 
     and through <code>children_not_done</code> to Abandoned as Not Done.
+
+    A Retro queued before PBI 710 for a PBI that ran no stage
+
+    is settled by the worker's next sweep:
+
+    no agent call,
+
+    recorded as done,
+
+    and nothing filed or commented on.
 
     A close handled twice queues one Retro.
 
@@ -1719,7 +1735,7 @@ stateDiagram-v2
 
     A Retro given up after its calls kept failing says so,
 
-    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
+    and an item that gets no Retro, such as a split parent, an item abandoned before it was ever queued or an item closed before any of its stages ran, says it has none.
 
     <span class="tag call">My call</span></li>
 
@@ -2488,6 +2504,22 @@ stateDiagram-v2
       and the reviewer checks it on the next round.
 
       The stage's message names each finding moved to the summary and why (PBI 266).
+
+      GitHub has only the commits the cell pushed,
+
+      and a claim's base merge may make one only the cell holds,
+
+      so the stage pushes that merge before its first round
+
+      and judges it as it would any head the PR gets.
+
+      CI failing on it goes back to Green,
+
+      CI still running ends the claim waiting on it,
+
+      and the Definition of Done is checked at it before <code>pr-reviewer</code> looks (PBI 727).
+
+      A diff GitHub can't give because it doesn't have the commit fails the attempt with a message that names the commit and says GitHub doesn't have it.
 
       <code>pr-addresser</code> answers the findings in the same cell,
 

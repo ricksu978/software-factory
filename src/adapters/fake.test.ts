@@ -46,6 +46,20 @@ describe("fake backlog isolation", () => {
 });
 
 describe("fakeRepoHost", () => {
+  test("diffLines refuses a commit the PR's branch doesn't hold, naming it and saying the repo host doesn't have it (PBI 727)", async () => {
+    const host = fakeRepoHost();
+    host.prs.push({ number: 57, repo: "o/r", branch: "b", base: "main", title: "t", body: "", headSha: "c2", open: true, merged: false,
+      mergeSha: null, mergeable: true, reviewers: [], comments: [], reviews: [] });
+    host.branches.set("o/r@b", ["c1", "c2"]);
+    host.diffs.set("o/r#57@c2", [{ path: "a.ts", from: 1, to: 3 }]);
+    assert.deepEqual(await host.diffLines("o/r", 57, "c2"), [{ path: "a.ts", from: 1, to: 3 }]);
+    await assert.rejects(host.diffLines("o/r", 57, "c0ffee1"), (e: Error) => {
+      assert.match(e.message, /c0ffee1/);
+      assert.match(e.message, /repo host doesn't have/);
+      return true;
+    });
+  });
+
   test("openReviewComments returns comments from unresolved threads only", async () => {
     const host = fakeRepoHost();
     const comment = { path: "a.ts", line: 1, author: "owner", body: "fix" };

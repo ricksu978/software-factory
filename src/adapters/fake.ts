@@ -154,7 +154,8 @@ type PostedReview = { repo: string; prNumber: number; commitSha: string; body: s
  * It records each review postReview posts in `postedReviews`, and as a `commented` review by `factory[bot]` in the PR's `reviews`, and each thread resolveThread resolves in `resolvedThreads`,
  * once, so the engine's tests can read what a stage posted. Each line comment a posted review carries opens a thread by
  * `factory[bot]` in `reviewComments`, which postReview returns. diffLines answers from `diffs`, by `repo#number@sha`, and
- * with null for a commit it holds no diff for, as GitHub's does when it can't give the whole diff (PBI 266).
+ * with null for a commit it holds no diff for, as GitHub's does when it can't give the whole diff (PBI 266). When
+ * `branches` holds the PR's branch, it refuses a commit that line doesn't hold, naming it, as GitHub does (PBI 727).
  * PBI 255: each commit's check runs by `repo@sha` in `runs`, a check's log by `repo@sha:check` in `logs`, and each
  * commit's first parent by `repo@sha` in `parents`.
  */
@@ -365,6 +366,11 @@ export function fakeRepoHost(): RepoHost & {
       return { threads };
     },
     async diffLines(repo, prNumber, commitSha) {
+      // As GitHub does, it can't give the diff of a commit the PR's branch on it doesn't hold, as one the cell hasn't
+      // pushed (PBI 727). A PR whose branch has no line in `branches` answers from `diffs` alone.
+      const p = prs.find((x) => x.repo === repo && x.number === prNumber);
+      const line = p ? branches.get(`${repo}@${p.branch}`) : undefined;
+      if (line && !line.includes(commitSha)) throw new Error(`The repo host doesn't have commit ${commitSha}, so it can't give PR ${repo}#${prNumber}'s diff there.`);
       return diffs.get(`${repo}#${prNumber}@${commitSha}`)?.map((r) => ({ ...r })) ?? null;
     },
     async resolveThread(repo, threadId) {
