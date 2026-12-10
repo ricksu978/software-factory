@@ -1525,6 +1525,26 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so every tick of the standby failed on pinning it.
   `rehome` now holds each copy it moves,
   and the scheduler never claims a held item.
+  PBI 571 lets a run leave notes for its report:
+  each line of a run's output that holds `bdd:repeat note: ` gives the rest of the line as a note,
+  and a passed run's notes follow its "run <i> of <n> passed" line,
+  since its output isn't printed.
+  `notes()` in `src/bdd/repeat.ts` reads them, and `src/bdd/repeat.test.ts` covers it.
+  The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
+  whose `heardBy` names how it heard of its lost lock:
+  `error` for an error on its lock connection or a failed query on it,
+  `end` for the connection's end,
+  and `pg_locks` for Postgres no longer listing its lock session as holding the worker lock.
+  `HEARD_BY` holds each way in words.
+  Under PBI 376's "first-keeps-working" fault,
+  PBI 376's steps note in each inner run how the first worker heard of its lost lock, or that it never heard,
+  before they undo the fault.
+  PBI 571's own fault, read from `PBI571_NEWS_THROUGH`, lets one of the three ways through,
+  so its scenarios can make a run under the fault pass and read the way in its report.
+  With the fault holding in CI,
+  PBI 376's first-keeps-working scenario is no longer tagged `@local`,
+  and `FAULTS` in PBI 376's steps lists it again,
+  so its runs start ahead with the "never" and "late" faults' runs.
 
 - [ ] **Step 1:
   Write `package.json`** with `"type": "module"`,

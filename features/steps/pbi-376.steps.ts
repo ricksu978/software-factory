@@ -22,7 +22,8 @@
 //   so Postgres hands the lock to it and not to the standby, and it keeps the lock until the scenario ends.
 // - "late": the same, but the test's session gives the lock back 45 seconds after the first worker's lock session ended.
 // - "first-keeps-working": the first worker's lock connection hides its own end from the worker, so the worker keeps
-//   ticking without the lock.
+//   ticking without the lock. Each run under it notes for bdd:repeat's report how the first worker heard of its lost
+//   lock, or that it never heard (PBI 571).
 // PBI 435's scenarios run PBI 157's workers in their own process, and set the "never" and "late" faults with this file's
 // Givens. So the hooks read the fault from the scenario's own context as well, for @pbi-435 scenarios, where no
 // PBI376_FAULT is set. A PBI 435 scenario can also hand bdd:repeat more environment for its inner runs, through `env`.
@@ -34,7 +35,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renam
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { LOCK_CHECK_MS, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
+import { HEARD_BY, LOCK_CHECK_MS, LostLock, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
+import { NOTE } from "../../src/bdd/repeat.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
@@ -178,9 +180,9 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // writes each one's result there as it ends, and a scenario on any worker reads its fault's result from there. The
 // three scripts run one after another, not at once. Each inner run loads the whole suite, and three of them beside
 // the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
-// "first-keeps-working" is left out until #571: its scenario is @local, so CI would run it ahead with nothing to read
-// it. Its scenario still runs it first, through `order` below. Put it back when #571 removes the tag.
-export const FAULTS: Fault[] = ["never", "late"];
+// "first-keeps-working" holds in CI since #571, so its scenario runs there too and its runs are started ahead with the
+// others.
+export const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
 /** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
 const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
 /** The runs this worker started ahead, which it waits for once the suite ends. */
@@ -571,8 +573,19 @@ AfterStep({ tags: "@pbi-157", ...long }, async function ({ pickleStep }) {
   await passWithin(this, 15_000, () => first?.exit !== undefined, 2 * LOCK_CHECK_MS);
 });
 
+/**
+ * What the run says, for bdd:repeat's report of it, of how the first worker heard of its lost lock under the fault
+ * (PBI 571): by the way its LostLock names, or never, when it hadn't stopped on one by the scenario's end.
+ */
+export function heardNote(exit: { error?: unknown } | undefined): string {
+  const e = exit?.error;
+  return e instanceof LostLock ? `${NOTE}the first worker heard of its lost lock by ${HEARD_BY[e.heardBy]}` : `${NOTE}the first worker never heard of its lost lock`;
+}
+
 After({ tags: "@pbi-157" }, async function () {
   if (!patched) return;
+  // Said before the fault is undone and the workers stopped, either of which would let the news through after all.
+  process.stderr.write(`${heardNote(p157(this).workers.find((w) => w.name === "first")?.exit)}\n`);
   const proto = pg.Client.prototype as unknown as Patched;
   proto.query = patched.query;
   proto.emit = patched.emit;
