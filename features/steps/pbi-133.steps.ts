@@ -14,15 +14,13 @@
 import { After, AfterAll, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
 import { promisify, format } from "node:util";
 import pg from "pg";
 import { freePort } from "../../src/bdd/ports.ts";
 import { attempt } from "../../src/worker/main.ts";
 import { createPool, migrate, withTx } from "../../src/store/db.ts";
 import { appendEvent } from "../../src/store/events.ts";
+import { restartableLocalPg, type RestartablePg } from "../../src/store/test-db.ts";
 import { fakeLauncher } from "../../src/scheduler/launcher.ts";
 import { tick } from "../../src/scheduler/scheduler.ts";
 import { pollOnce } from "../../src/watcher/poller.ts";
@@ -39,33 +37,13 @@ const LOST = /lost/i;
 
 // ---- a Postgres these scenarios can stop and start ----
 
-type OwnPg = { url: string; stop(): Promise<void>; start(): Promise<void>; shutdown(): Promise<void> };
+type OwnPg = RestartablePg;
 
 /** From FACTORY_PG_BIN, as in a cell, or a Testcontainers Postgres on a fixed host port, so its URL survives a restart. */
 async function ownPostgres(): Promise<OwnPg> {
   const bin = process.env.FACTORY_PG_BIN;
-  if (bin) {
-    const dir = await mkdtemp(join(tmpdir(), "pg133-"));
-    const data = join(dir, "data");
-    const user = userInfo().username;
-    await run(join(bin, "initdb"), ["-D", data, "--auth=trust", "-U", user, "--no-sync"]);
-    const start = async () => {
-      await run(join(bin, "pg_ctl"), ["-D", data, "-l", join(dir, "log"), "-w", "-o", `-c listen_addresses='' -c unix_socket_directories='${dir}' -c fsync=off`, "start"]);
-    };
-    // Fast shutdown ends every session with an admin-shutdown error, as a server restart does.
-    const stop = async () => {
-      await run(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
-    };
-    await start();
-    return {
-      url: `postgresql://${encodeURIComponent(user)}@/postgres?host=${encodeURIComponent(dir)}`,
-      start, stop,
-      async shutdown() {
-        await stop().catch(() => undefined);
-        await rm(dir, { recursive: true, force: true });
-      },
-    };
-  }
+  // Recorded in the BDD run's registry, so the run stops it even if this file's AfterAll never runs (PBI 486).
+  if (bin) return restartableLocalPg(bin, "pg133-");
   const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
   const port = await freePort();
   const container = await new PostgreSqlContainer("postgres:17").withExposedPorts({ container: 5432, host: port }).start();
