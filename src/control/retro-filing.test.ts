@@ -7,7 +7,7 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  coveringPrompt, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, coveringPrompt, COVERING_BATCH, fileDueRetros, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -65,6 +65,14 @@ describe("where a retro PBI goes and what it says", () => {
     assert.ok(p.includes("#300 (open)") && p.includes("#250 (closed)"));
     assert.deepEqual(parseCovering('{"covering": [300, 7]}', [issue(300)]), [300]);
     assert.equal(parseCovering("none", [issue(300)]), null);
+  });
+
+  test("an ordinary open issue gets a shorter clip in the coverage check than a retro PBI (PBI 547)", () => {
+    const body = "x".repeat(2000);
+    const p = coveringPrompt(imp, [{ ...issue(300), body }, { ...issue(301), body, labels: ["bug"] }]);
+    const line = (n: number) => p.split("\n").find((l) => l.startsWith(`- #${n} `))!;
+    assert.ok(line(300).includes(`${"x".repeat(800)}…`));
+    assert.ok(line(301).includes(`${"x".repeat(200)}…`) && !line(301).includes("x".repeat(201)));
   });
 });
 
@@ -330,6 +338,30 @@ describe("filing a Retro", dbTest, () => {
     await fileDueRetros({ ...d, covering: async (i, c) => (seen.push(c.map((x) => x.number)), d.covering(i, c)) });
     assert.deepEqual(seen, [[300]]);
     assert.equal(t.issues[0].comments.length, 1);
+  });
+
+  test("the issue of the item the Retro is on is never a candidate, though it is open (PBI 547)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    t.issues.push({ repo: "acme/shop", number: 120, title: "Checkout", body: "Checkout redesign", open: true, labels: ["factory"], comments: [] });
+    const seen: number[][] = [];
+    const d = deps(t, [120]);
+    await fileDueRetros({ ...d, covering: async (i, c) => (seen.push(c.map((x) => x.number)), d.covering(i, c)) });
+    assert.deepEqual(seen, [], "no candidate is left to check");
+    assert.equal(t.issues[0].comments.length, 0);
+    assert.equal(t.issues.length, 2, "a retro PBI is filed");
+  });
+
+  test("the coverage check splits a long list of candidates across calls, and joins their answers (PBI 547)", async () => {
+    const candidates = Array.from({ length: COVERING_BATCH * 2 + 1 }, (_, n) => ({ ...issue(n + 1), labels: [] }));
+    const calls: AgentArgs[] = [];
+    const covering = agentCovering(async (a) => {
+      calls.push(a);
+      const text = JSON.stringify({ covering: [1, COVERING_BATCH + 1, COVERING_BATCH * 2 + 1] });
+      return { ok: true, text, model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null };
+    }, "m", db.pool);
+    assert.deepEqual(await covering(imp, candidates), [1, COVERING_BATCH + 1, COVERING_BATCH * 2 + 1]);
+    assert.equal(calls.length, 3);
   });
 
   test("a refused filing is tried again after the backoff, and files nothing twice", async () => {

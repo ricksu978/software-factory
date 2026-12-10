@@ -1595,15 +1595,13 @@ stateDiagram-v2
 
     and a code problem goes to the PBI's repo.
 
-    There the factory reads every issue carrying the <code>retro</code> label,
+    There the factory reads every open issue in the repo
 
-    open and closed,
-
-    and every open issue, whatever its labels (PBI 547),
+    and every closed issue carrying the <code>retro</code> label,
 
     and one agent call on the coding model says which of them cover the problem.
 
-    When an open one does, a <code>retro</code> PBI or an ordinary one,
+    When an open one does,
 
     the factory comments on it with the new occurrence and a link back to the PBI the Retro was on,
 
@@ -1643,9 +1641,7 @@ stateDiagram-v2
 
     and a repo that only gets a comment gets none.
 
-    A closed issue in that repo without the <code>retro</code> label never counts as covering a problem,
-
-    and an ordinary PBI that gets a comment keeps its labels and stays open.
+    A closed issue in that repo without the <code>retro</code> label never counts as covering a problem.
 
     Each improvement handled is recorded,
 
