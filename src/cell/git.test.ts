@@ -114,6 +114,45 @@ describe("shellGit", () => {
     assert.equal(git(work, "rev-parse", "HEAD"), head);
   });
 
+  test("historyFrom says a branch that only adds commits on top of the pushed tip adds (PBI 741)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    assert.equal(await g.historyFrom(tip), "adds");
+    commit(work, "b.txt", "one\n");
+    assert.equal(await g.historyFrom(tip), "adds");
+  });
+
+  test("historyFrom says an amend that keeps the pushed commit's message amends (PBI 741)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    commit(work, "b.txt", "one\n");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    writeFileSync(join(work, "c.txt"), "the fix\n");
+    git(work, "add", "-A");
+    git(work, "commit", "-q", "--amend", "--no-edit");
+    assert.equal(await g.historyFrom(tip), "amends");
+  });
+
+  test("historyFrom says a reword, a squash or a dropped pushed commit rewrites (PBI 741)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    commit(work, "b.txt", "one\n");
+    commit(work, "c.txt", "two\n");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    git(work, "commit", "-q", "--amend", "-m", "c.txt, reworded");
+    assert.equal(await g.historyFrom(tip), "rewrites");
+    git(work, "reset", "-q", "--hard", tip);
+    git(work, "reset", "-q", "--soft", "HEAD~2");
+    git(work, "commit", "-q", "-m", "squashed");
+    assert.equal(await g.historyFrom(tip), "rewrites");
+    git(work, "reset", "-q", "--hard", `${tip}~1`);
+    assert.equal(await g.historyFrom(tip), "rewrites");
+  });
+
   test("fetchBase fetches the base and returns the commit it fetched", async () => {
     const { pusher, work } = repos();
     const b1 = commit(pusher, "b.txt", "base\n");
