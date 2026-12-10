@@ -19,8 +19,8 @@ import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { githubSources, missing, sop, type Source } from "../sources.ts";
 import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
-import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo } from "../scheduler/scheduler.ts";
-import { createPool } from "../store/db.ts";
+import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
+import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
@@ -33,6 +33,7 @@ import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts"
 import { agentCovering, fileDueRetros, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
 import { githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import { takeoverWatch } from "./takeover.ts";
+import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
 type Egress = (cfg: { image: string; controlUrl: string; blob: string }) => Promise<void>;
 
@@ -83,6 +84,11 @@ export type WorkerDeps = {
    */
   cellImage?: Omit<CellImageDeps, "pool" | "log">;
   /**
+   * What Docker reports about the cells (PBI 519). With it, the worker logs each item whose cell hit its memory cap or
+   * its process cap, and which cap. Without it, the worker watches no cell.
+   */
+  cellEvents?: (signal: AbortSignal) => AsyncIterable<CellEvent>;
+  /**
    * The Retro agent and its model (PBI 451). With it, the worker sweeps the queued Retros on each tick, each read on its
    * clock. Without it, Retros stay queued.
    */
@@ -115,9 +121,10 @@ export async function attempt(what: string, fn: () => Promise<unknown>, log: Pic
 
 /**
  * Runs `fn` now and then `ms` after each run ends, on `clock`, so two runs never overlap. A failure is logged and the
- * next run goes ahead. Each run is counted in `runs`. Returns the call that stops it, which waits for a run under way.
+ * next run goes ahead. Each run is counted in `runs`. Returns the call that stops it, which waits for a run under way,
+ * with `first`, the first run, which settles once that run ends.
  */
-function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): () => Promise<void> {
+function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void> } {
   let stopped = false;
   let timer: unknown;
   let current = Promise.resolve();
@@ -130,13 +137,15 @@ function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown
     })();
     return current;
   };
-  void run();
-  return async () => {
+  const first = run();
+  return Object.assign(async () => {
     stopped = true;
     clock.clearTimeout(timer);
     await current;
-  };
+  }, { first });
 }
+
+type Stop = () => Promise<void>;
 
 /**
  * The key of the factory's worker lock, a session-level advisory lock. Migrations lock 7400 (src/store/db.ts), so the
@@ -168,9 +177,10 @@ async function anyQueued(pool: pg.Pool): Promise<boolean> {
 /**
  * Opens the worker's lock connection, a client of its own with its pool's settings, outside the pool, so the pool never
  * hands it out or drops it. `onClose` is called once if the connection errors or ends before close() is called, or if
- * holds() finds Postgres no longer lists its session as holding the lock.
+ * holds() finds Postgres no longer lists its session as holding the lock. The scheduler's claims run on it too (PBI
+ * 582). Exported for its tests.
  */
-async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string) => void) {
+export async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string) => void) {
   const client = new pg.Client({ ...(pool.options as pg.ClientConfig), keepAlive: true, query_timeout: LOCK_CHECK_MS * 2 });
   let closing = false;
   let closed = false;
@@ -182,6 +192,14 @@ async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string
   client.on("error", (e) => lost(e.message));
   client.on("end", () => lost("the connection ended"));
   await client.connect();
+  // A claim's transaction and the check's query take turns on the connection, so the check's query never lands inside
+  // a claim, where a failed statement would make it fail too.
+  let turn: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
+    const mine = turn.catch(() => {}).then(fn);
+    turn = mine.catch(() => {});
+    return mine;
+  };
   return {
     /** Takes the worker lock if no other session holds it. True when this connection now holds it. */
     async tryLock(): Promise<boolean> {
@@ -222,12 +240,44 @@ async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string
     },
     /**
      * Checks the lock connection with a timed query first, so a dead connection is caught even while the pool hangs,
-     * then asks whether Postgres still lists its session as holding the lock.
+     * then asks whether Postgres still lists its session as holding the lock. The timed query waits its turn behind a
+     * claim in progress, and a claim can spend a while on GitHub calls when it pins a run. So the wait is given up after
+     * LOCK_CHECK_MS on the worker's clock: a claim still in progress counts as a live connection, the query is skipped
+     * rather than queued, and the check goes on to ask Postgres through the pool. A slow GitHub can't hold up the lock
+     * check that way (PBI 435). Once the query has its turn, its own query_timeout bounds it.
      */
     async check(): Promise<void> {
       if (closing || closed) return;
-      await client.query("select 1");
+      let timer: unknown;
+      let gaveUp = false;
+      const asked = inTurn(async () => {
+        if (gaveUp) return;
+        clock.clearTimeout(timer);
+        await client.query("select 1");
+      });
+      const busy = new Promise<void>((resolve) => {
+        timer = clock.setTimeout(() => {
+          gaveUp = true;
+          resolve();
+        }, LOCK_CHECK_MS);
+      });
+      try {
+        await Promise.race([asked, busy]);
+      } finally {
+        clock.clearTimeout(timer);
+      }
       await this.holds();
+    },
+    /**
+     * Runs `fn` in a transaction on this connection, so in the session that holds the worker lock (PBI 582). When
+     * Postgres ends that session, it ends the transaction with it: the claim's row locks go at once, and it can't
+     * commit. A connection already closed runs nothing.
+     */
+    claim<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+      return inTurn(() => {
+        if (closing || closed) throw new Error("the worker's lock connection has closed, so it claims nothing");
+        return withTxOn(client, fn);
+      });
     },
     /**
      * Gives the lock back, then closes the connection. Postgres frees a closed session's locks only once its backend
@@ -257,7 +307,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // runProcess and the caller read done. Marked handled here, so a worker nobody watches can't crash its process.
   done.catch(() => {});
   let state: "standby" | "holding" | "stopped" = "standby";
-  let stopJobs: (() => Promise<void>) | undefined;
+  let stopJobs: (Stop & { firstTick: Promise<void> }) | undefined;
   let retry: unknown;
   let check: unknown;
   let pending = Promise.resolve();
@@ -307,6 +357,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // Before each tick the holder asks Postgres whether its session still holds the lock, so a holder that hears of its
   // lost lock late claims no item a standby may already be taking over (PBI 435).
   const holding = () => held.holds();
+  // Each claim runs on the lock connection, so a claim the lock check let through still can't outlast the lock (PBI 582).
+  const claimTx = <T>(fn: (c: pg.PoolClient) => Promise<T>) => held.claim(fn);
 
   /** Sets up the egress proxy, then starts the jobs. Called once the worker holds the lock. */
   const work = async () => {
@@ -319,7 +371,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
       throw new Error(`the egress proxy couldn't be set up, so the worker starts no cell: ${e instanceof Error ? e.message : e}`, { cause: e });
     }
     if (state !== "holding") return;
-    stopJobs = jobs(fenced, clock, runs, log, holding);
+    stopJobs = jobs(fenced, clock, runs, log, holding, claimTx);
     checkLater();
   };
   // Each check is set once the one before it has answered, so a fake clock waits for its query.
@@ -347,6 +399,9 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
         watch.retriedFree();
         watch.took();
         await work().catch((e: Error) => fail(e));
+        // The takeover's first tick runs as part of this timer's work, so a fake clock waits for it before it moves on,
+        // as it does for each tick after, and the next tick comes one interval after it on the worker's clock (PBI 581).
+        await stopJobs?.firstTick;
       })();
     }, d.lockRetryMs ?? LOCK_RETRY_MS);
   };
@@ -378,8 +433,14 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   };
 }
 
-/** Starts the outbox loop, the tick and one poll loop per board. Returns the call that stops them all. */
-function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "error">, holding: () => Promise<boolean>): () => Promise<void> {
+/**
+ * Starts the outbox loop, the tick and one poll loop per board. Returns the call that stops them all, with `firstTick`,
+ * which settles once the first scheduler tick ends.
+ */
+function jobs(
+  d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>,
+  claimTx: NonNullable<TickDeps["claimTx"]>,
+): Stop & { firstTick: Promise<void> } {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -390,14 +451,14 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
   // against the current default Definition of Ready (PBI 452).
   const defaults = d.cellImage && mainDefaults(d.cellImage);
-  const loops = [every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
+  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
     try {
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours,
-        slow,
+        slow, claimTx,
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -411,7 +472,8 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     }
     if (!ticked) log.log("The worker ran its first scheduler tick.");
     ticked = true;
-  }, runs, log)];
+  }, runs, log);
+  const loops: Stop[] = [schedulerTick];
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
     const retro = d.retro;
@@ -457,13 +519,25 @@ function jobs(d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<
     await (await listening)();
     await rechecking.catch(() => undefined);
   });
+  if (d.cellEvents) {
+    const watch = cellCapWatch({ pool: d.pool, log });
+    const abort = new AbortController();
+    const events = d.cellEvents(abort.signal);
+    const watching = (async () => {
+      for await (const e of events) await attempt("watching the cells' caps", () => watch.see(e), log);
+    })().catch((e: Error) => log.error("The worker stopped watching the cells' caps:", e.message));
+    loops.push(async () => {
+      abort.abort();
+      await watching;
+    });
+  }
   if (d.cellImage) {
     const cellImage = { ...d.cellImage, pool: d.pool, log };
     loops.push(every(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
   }
-  return async () => {
+  return Object.assign(async () => {
     await Promise.all(loops.map((stop) => stop()));
-  };
+  }, { firstTick: schedulerTick.first });
 }
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
@@ -508,6 +582,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
     ...(retroFiling ? { retroFiling } : {}),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
+    // PBI 519: the worker logs each item whose cell hit its memory cap or its process cap.
+    cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
   });

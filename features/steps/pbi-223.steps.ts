@@ -32,6 +32,7 @@ import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { runToken } from "../../src/control/cell-api.ts";
 import { freePort, scenarioPorts } from "../../src/bdd/ports.ts";
+import { startOnPort } from "../../src/bdd/start-on-port.ts";
 import { CELL_NETWORK, EGRESS, egressAllow, ensureEgress } from "../../src/scheduler/launcher.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
 import { ctx as p16ctx, stageBody, routeCall } from "./pbi-16.steps.ts";
@@ -56,6 +57,10 @@ type Ctx = {
   recorders: Map<number, Recorder>;
   proxy?: ChildProcess;
   proxyPort?: number;
+  /** Everything the scenario's egress proxy has written to stdout and stderr. */
+  proxyOut: string;
+  /** How many times the scenario started an egress proxy. */
+  proxySpawns: number;
   /** What the cell got through the proxy, by the port the scenario names, or the error when nothing answered. */
   viaProxy: Map<number, number | string>;
   /** The docker commands ensureEgress ran, and what it threw. */
@@ -77,16 +82,21 @@ type Ctx = {
   uploadUrl?: string | null;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi223?: Ctx };
-  w.pbi223 ??= { recorders: new Map(), viaProxy: new Map(), docker: [], egressDone: false };
+  w.pbi223 ??= { recorders: new Map(), viaProxy: new Map(), docker: [], egressDone: false, proxyOut: "", proxySpawns: 0 };
   return w.pbi223;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 After({ tags: "@pbi-223", ...long }, async function () {
-  const c = ctx(this);
+  await cleanUp(this);
+});
+
+/** Stops the scenario's egress proxy, recording servers and cell API services. PBI 466's scenarios use it too. */
+export async function cleanUp(world: object): Promise<void> {
+  const c = ctx(world);
   if (c.proxy && c.proxy.exitCode === null) {
     const gone = new Promise((resolve) => c.proxy!.once("exit", resolve));
     c.proxy.kill();
@@ -98,8 +108,8 @@ After({ tags: "@pbi-223", ...long }, async function () {
   }
   await c.localApi?.stop();
   await c.otherApi?.stop();
-  await stopPbi284(this);
-});
+  await stopPbi284(world);
+}
 
 // ---- the egress proxy ----
 
@@ -163,28 +173,83 @@ Given("the worker's environment points cells at {string}", function (url: string
   ctx(this).controlUrl = url;
 });
 
-Given("the egress proxy runs with the allowlist the worker builds for cells, widened to name ports {int} and {int} as well", long, async function (a: number, b: number) {
-  const c = ctx(this);
+/** What PBI 466's scenarios hook into the step that starts the scenario's egress proxy. */
+export type ProxyHooks = {
+  /** Runs with each port the step picks for the proxy, after the pick and before the proxy starts on it. */
+  picked?: (port: number) => Promise<void>;
+  /** Runs once the step counts the proxy as up, with the port it counts it up on, before the step returns. */
+  up?: (port: number) => Promise<void> | void;
+  /** The file the step starts the proxy from, in place of src/scheduler/egress-proxy.mjs. */
+  main?: string;
+  /** The proxy's settings over the step's own. */
+  env?: Record<string, string>;
+};
+
+/**
+ * Starts the real egress proxy as a child process with the allowlist the worker builds for cells, widened to name the
+ * scenario's ports `a` and `b`, and leaves in c.proxyPort the port the scenario's later steps call it on. It counts the
+ * proxy up only when the proxy it started says it listens on its port, is still running, and the port answers (PBI
+ * 466), so another worker's server on the port can't pass for it. When the proxy exits because its port is taken, it
+ * starts it again on another free port. A proxy that exits for any other reason fails the step with its output.
+ */
+export async function startScenarioProxy(world: object, a: number, b: number, hooks: ProxyHooks = {}): Promise<void> {
+  const c = ctx(world);
   assert.ok(c.controlUrl, "the worker's environment doesn't point cells anywhere");
-  const ports = scenarioPorts(this);
+  const ports = scenarioPorts(world);
   const named = new URL(c.controlUrl);
   // The cell API's port as the worker would let it through, swapped for the free port it stands for here.
   named.port = String(await ports.real(Number(named.port)));
   const built = egressAllow({ controlUrl: named.toString(), blob: BLOB });
   const widened = [...built, `http:host.docker.internal:${await ports.real(a)}`, `http:host.docker.internal:${await ports.real(b)}`];
   const allow = widened.map((entry) => entry.replace(":host.docker.internal:", ":127.0.0.1:")).join(",");
-  c.proxyPort = await freePort();
-  c.proxy = spawn(process.execPath, [PROXY_SCRIPT], {
-    env: {
-      PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "",
-      EGRESS_PORT: String(c.proxyPort), EGRESS_ALLOW: allow,
-      EGRESS_REFUSED_PORTS: `${await ports.real(a)},${await ports.real(b)}`,
+  const refusedPorts = `${await ports.real(a)},${await ports.real(b)}`;
+  const listeningLine = /the egress proxy is listening on port (\d+)/;
+  const { port } = await startOnPort({
+    name: "the egress proxy",
+    pick: async () => {
+      const port = await freePort();
+      await hooks.picked?.(port);
+      return port;
     },
-    stdio: "ignore",
+    start: (port) => {
+      c.proxyPort = port;
+      c.proxySpawns += 1;
+      c.proxyOut = "";
+      let closed = false;
+      const proxy = spawn(process.execPath, [hooks.main ?? PROXY_SCRIPT], {
+        env: {
+          PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "",
+          EGRESS_PORT: String(port), EGRESS_ALLOW: allow, EGRESS_REFUSED_PORTS: refusedPorts,
+          ...hooks.env,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      c.proxy = proxy;
+      proxy.stdout?.on("data", (d) => (c.proxyOut += String(d)));
+      proxy.stderr?.on("data", (d) => (c.proxyOut += String(d)));
+      // "close" comes once the proxy has exited and its output has all arrived, so a failure carries all of it.
+      proxy.once("close", () => (closed = true));
+      proxy.once("error", (e) => {
+        c.proxyOut += String(e);
+        closed = true;
+      });
+      return {
+        output: () => c.proxyOut,
+        exited: () => closed,
+        listeningOn: () => {
+          const m = listeningLine.exec(c.proxyOut);
+          return m ? Number(m[1]) : undefined;
+        },
+      };
+    },
+    answers: listening,
   });
-  const end = Date.now() + 30_000;
-  while (c.proxy.exitCode === null && !(await listening(c.proxyPort)) && Date.now() < end) await sleep(100);
-  assert.ok(await listening(c.proxyPort), `the egress proxy never listened (exit code ${c.proxy.exitCode})`);
+  c.proxyPort = port;
+  await hooks.up?.(port);
+}
+
+Given("the egress proxy runs with the allowlist the worker builds for cells, widened to name ports {int} and {int} as well", long, async function (a: number, b: number) {
+  await startScenarioProxy(this, a, b);
 });
 
 When("a cell posts to {string} on port {int} through the egress proxy", long, async function (path: string, port: number) {

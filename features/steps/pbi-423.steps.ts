@@ -139,7 +139,8 @@ function stamped(world: object, sha: string, list: CiCheck[]): CiCheck[] {
   return list.map((x) => (x.conclusion === "pending" ? x : { ...x, completedAt: rerun.has(x.name) ? "2026-11-26T10:30:00.000Z" : "2026-11-26T10:00:00.000Z" }));
 }
 
-function install(world: object) {
+/** PBI 515's steps put this CI on their runs too. */
+export function install(world: object) {
   const m = mine(world);
   const run = cell(world);
   if (m.installedOn === run) return;
@@ -263,12 +264,17 @@ Given("open-pr pushes the PR's first head {string}", function (label: string) {
   assert.deepEqual(roles.get(label), { kind: "head" });
 });
 
-Given("while the factory waits on CI for {string}, a person pushes the commit {string} to the item's branch", function (waitOn: string, label: string) {
-  const c = ci292(this);
+/** On the factory's first read of CI on `waitOn`, a person's commit lands on origin's item branch, and `label` names it. */
+export function pushWhileWaiting(world: object, waitOn: string, label: string) {
+  const c = ci292(world);
   assert.ok(c.roles.has(waitOn), `no commit is labelled "${waitOn}"`);
   // The commit lands while the cell runs. Until then its role holds a placeholder, which the push replaces.
   c.roles.set(label, { kind: "sha", sha: `pending:${label}` });
-  mine(this).push = { waitOn, label, done: false };
+  mine(world).push = { waitOn, label, done: false };
+}
+
+Given("while the factory waits on CI for {string}, a person pushes the commit {string} to the item's branch", function (waitOn: string, label: string) {
+  pushWhileWaiting(this, waitOn, label);
 });
 
 Given("CI reports the check {string} was cancelled on {string} at {string}", function (check: string, label: string, url: string) {
@@ -290,7 +296,8 @@ Given("the check {string} fails again when it is re-run on {string}", function (
 
 // ---- the next claim ----
 
-async function runNextClaim(world: object, stage: string): Promise<void> {
+/** PBI 515's steps run the next claim from pr-review too. */
+export async function runNextClaim(world: object, stage: string): Promise<void> {
   const m = mine(world);
   const run = cell(world);
   const first: Claim = { calls: run.calls, error: run.error, startedOn: null };
@@ -330,7 +337,11 @@ async function runNextClaim(world: object, stage: string): Promise<void> {
     calls: [], agentCalls: [], stage: "", prBodies: [], result: null, error: null, earlierCalls: first.calls,
     startHead: git(dir, "rev-parse", "HEAD"),
   });
-  run.context = { ...run.context, stageAttempts: attempts, failedCiHeads };
+  // PBI 515: a stage that ended its claim while CI on its commit was still running, reported `stopped` with `ciPending`,
+  // is resumed at that CI read: the cell API hands the next claim the commit and when the stage began waiting on it.
+  const waited = first.calls.filter((x) => x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending).at(-1);
+  const ciWait = waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since) } : undefined;
+  run.context = { ...run.context, stageAttempts: attempts, failedCiHeads, ...(ciWait ? { ciWait } : {}) };
   m.claim = 2;
   m.startedOn = null;
   await runTheCell(world);
@@ -345,7 +356,8 @@ When("the next claim's cell runs from address", LONG, async function () {
   await runNextClaim(this, "address");
 });
 
-function nextClaim(world: object): Claim {
+/** The next claim, once it ran. PBI 515's Thens read it too. */
+export function nextClaim(world: object): Claim {
   const m = mine(world);
   assert.equal(m.noNextClaim, null, m.noNextClaim ?? "");
   const next = (world as { pbi315?: { next: Claim | null } }).pbi315?.next;

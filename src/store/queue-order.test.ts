@@ -374,18 +374,28 @@ describe("claim keys (PBI 320)", dbTest, () => {
     assert.deepEqual(await order(), ["G", "S", "O", "B"]);
   });
 
+  test("PBI 515: an addressed item Queued at pr-review while CI on its fix runs keeps its final-stage place", async () => {
+    const a = await item("A", "Queued", 2, 5);
+    await inLoop(a, "pr-review", ["pr-review", "address", "pr-review"]);
+    await item("B", "Queued", 1, 1);
+    assert.equal((await claimKeys(db.pool)).get(a)?.finalStage, true);
+    assert.deepEqual(await order(), ["A", "B"]);
+  });
+
   test("PBI 494: a first claim's run with its PR open, back at green or past open-pr, isn't final-stage", async () => {
     const first = ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr"];
     const ended = await item("F", "Queued", 2, 5);
     await inLoop(ended, "open-pr", first);
+    const reviewing = await item("P", "Queued", 5, 5);
+    await inLoop(reviewing, "pr-review", [...first, "pr-review"]);
     const backQueued = await item("Q", "Queued", 3, 5);
     await inLoop(backQueued, "self-review", [...first, "green"]);
     const backRunning = await item("R", "InProgress", 4, 5);
     await inLoop(backRunning, "green", first);
     await item("B", "Queued", 1, 1);
     const keys = await claimKeys(db.pool);
-    for (const id of [ended, backQueued, backRunning]) assert.equal(keys.get(id)?.finalStage, false);
-    assert.deepEqual(await order(), ["B", "F", "Q"]);
+    for (const id of [ended, backQueued, backRunning, reviewing]) assert.equal(keys.get(id)?.finalStage, false);
+    assert.deepEqual(await order(), ["B", "F", "Q", "P"]);
   });
 
   test("PBI 494: an item InProgress at the green, self-review or open-pr that address runs again is final-stage", async () => {

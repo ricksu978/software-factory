@@ -3,15 +3,15 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { format } from "node:util";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { fakeClock } from "../clock.ts";
-import { LOCK_RETRY_MS, startWorker, type Worker, type WorkerDeps } from "./main.ts";
+import { fakeClock, realClock } from "../clock.ts";
+import { LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
@@ -128,6 +128,25 @@ describe("the worker lock", dbTest, () => {
     assert.equal((await lockPids("fake-two")).length, 1);
   });
 
+  // PBI 581.
+  test("a standby on a fake clock that takes over waits for its first tick before its clock moves on", async () => {
+    const one = deps("first-tick-one");
+    const two = deps("first-tick-two");
+    const first = await start(one.d);
+    await until("the first worker ticks", () => ticks(first) > 0);
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const at: string[] = [];
+    const { lockRetryMs: _, ...rest } = two.d;
+    const second = await start({ ...rest, clock, tickMs: 1_000, now: () => (at.push(clock.now().toISOString()), clock.now()) });
+    await first.stop();
+    await clock.advance(LOCK_RETRY_MS);
+    assert.ok(two.lines.some((l) => /took the worker lock/.test(l)), two.lines.join("\n"));
+    assert.equal(ticks(second), 1);
+    await clock.advance(1_000);
+    assert.equal(ticks(second), 2);
+    assert.deepEqual(at, ["2026-01-01T09:00:15.000Z", "2026-01-01T09:00:16.000Z"]);
+  });
+
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
     await db.pool.query("delete from worker_heartbeat");
     const one = deps("fake-ticks");
@@ -224,6 +243,129 @@ describe("the worker lock", dbTest, () => {
         "select count(*)::int as n from pg_locks where locktype = 'advisory' and granted");
       assert.equal(r.rows[0].n, 0, `stop ${i + 1} returned while the lock was still held`);
     }
+  });
+
+  // PBI 519: the worker watches its cells' caps while it holds the lock, and stops watching when it stops.
+  test("a worker logs a cell's cap from its cell events, and ends their stream when it stops", async () => {
+    const one = deps("caps");
+    let ended = false;
+    async function* cellEvents(signal: AbortSignal) {
+      yield { Type: "container" as const, Action: "pids-max", Actor: { ID: "unknown-cell", Attributes: {} } };
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      ended = true;
+    }
+    const w = await startWorker({ ...one.d, cellEvents });
+    await until("the worker logs the cap", () => one.lines.some((l) => /unknown-cel.*process cap/.test(l)));
+    await w.stop();
+    assert.ok(ended, "the cell events stream is still open after the worker stopped");
+  });
+
+  // PBI 582: a claim runs on the lock connection, so it holds a row lock only while the lock session lives.
+  describe("a claim on the lock connection", () => {
+    const table = "lock_claim_probe";
+    before(async () => {
+      await db.pool.query(`create table if not exists ${table} (n int primary key, claimed boolean not null default false)`);
+    });
+    beforeEach(async () => {
+      await db.pool.query(`truncate ${table}`);
+      await db.pool.query(`insert into ${table} (n) values (1)`);
+    });
+    /** Whether a session other than the test's holds row 1's lock. */
+    const rowLocked = async () => {
+      const c = await db.pool.connect();
+      try {
+        await c.query("begin");
+        return (await c.query(`select n from ${table} where n = 1 for update skip locked`)).rowCount === 0;
+      } finally {
+        await c.query("rollback");
+        c.release();
+      }
+    };
+    const open = async (app: string) => {
+      const { d } = deps(app);
+      const closed: string[] = [];
+      const l = await lockConnection(d.pool, realClock, (why) => void closed.push(why));
+      assert.ok(await l.tryLock());
+      return { l, closed };
+    };
+
+    test("runs in the session that holds the worker lock, and commits while it does", async () => {
+      const { l } = await open("claim-ok");
+      try {
+        const pid = await l.claim(async (c) => {
+          await c.query(`update ${table} set claimed = true where n = 1`);
+          return (await c.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0].pid;
+        });
+        assert.deepEqual(await lockPids("claim-ok"), [pid]);
+        assert.equal((await db.pool.query(`select claimed from ${table} where n = 1`)).rows[0].claimed, true);
+      } finally {
+        await l.close();
+      }
+    });
+
+    test("loses its row lock the moment Postgres ends the lock session, and doesn't commit", async () => {
+      const { l, closed } = await open("claim-lost");
+      try {
+        let freed: boolean | undefined;
+        await assert.rejects(l.claim(async (c) => {
+          await c.query(`select n from ${table} where n = 1 for update`);
+          assert.ok(await rowLocked(), "the claim holds the row");
+          await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("claim-lost")]);
+          await until("Postgres frees the row", async () => !(await rowLocked()));
+          freed = true;
+          await c.query(`update ${table} set claimed = true where n = 1`);
+        }));
+        assert.ok(freed);
+        assert.equal((await db.pool.query(`select claimed from ${table} where n = 1`)).rows[0].claimed, false);
+        await until("the lock connection reports it closed", () => closed.length > 0);
+      } finally {
+        await l.close();
+      }
+    });
+
+    test("doesn't hold up the lock check for longer than a check's time, however long it waits on GitHub", async () => {
+      const { d } = deps("claim-slow");
+      const clock = fakeClock();
+      const closed: string[] = [];
+      const l = await lockConnection(d.pool, clock, (why) => void closed.push(why));
+      assert.ok(await l.tryLock());
+      let letGo!: () => void;
+      const github = new Promise<void>((resolve) => void (letGo = resolve));
+      let inClaim!: () => void;
+      const entered = new Promise<void>((resolve) => void (inClaim = resolve));
+      try {
+        const claim = l.claim(async (c) => {
+          await c.query(`select n from ${table} where n = 1 for update`);
+          inClaim();
+          await github;
+        });
+        await entered;
+        let checked = false;
+        const check = l.check().then(() => void (checked = true));
+        await clock.advance(LOCK_CHECK_MS - 1);
+        assert.equal(checked, false, "the check gave up its wait before LOCK_CHECK_MS");
+        await clock.advance(1);
+        await until("the check gives up its wait and answers", () => checked);
+        await check;
+        assert.deepEqual(closed, [], "a claim still in progress counts as a live connection");
+        letGo();
+        await claim;
+        assert.equal(clock.pending(), 0, "the check left a timer behind");
+      } finally {
+        letGo();
+        await l.close();
+      }
+    });
+
+    test("is refused once the lock connection has closed", async () => {
+      const { l, closed } = await open("claim-after");
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("claim-after")]);
+      await until("the lock connection reports it closed", () => closed.length > 0);
+      let ran = false;
+      await assert.rejects(l.claim(async () => void (ran = true)), /lock connection/);
+      assert.equal(ran, false);
+      await l.close();
+    });
   });
 
   test("a worker whose egress proxy fails throws and gives the lock back", async () => {

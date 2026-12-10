@@ -400,7 +400,8 @@ Then("the item's scenarios are posted on item {int} for sign-off", function (_it
 
 /**
  * PBI 423: the state the cell's claim left the item in. The cell API ends a claim, sending the item back to Queued at
- * the stage the run records, on an attempt reported `stopped` with `supersededBy`, and on a release or a `stopped`
+ * the stage the run records, on an attempt reported `stopped` with `supersededBy`, or (PBI 515) with `ciPending`, the
+ * commit whose CI was still running when the stage ended its claim, and on a release or a `stopped`
  * report while a restart or a drain is set, which the lease's last answer before it names as `restarting`. Otherwise
  * the claim stays, and the last transition moves the item on from InProgress.
  */
@@ -413,7 +414,7 @@ export function endState(c: Ctx): string {
     if (x.route === "/transition") return true;
     const restarting = leases > 0 && answers[leases - 1]?.restarting === true;
     if (x.route === "/release") return restarting;
-    return x.route === "/stage" && x.body.status === "stopped" && (typeof x.body.supersededBy === "string" || restarting);
+    return x.route === "/stage" && x.body.status === "stopped" && (typeof x.body.supersededBy === "string" || !!x.body.ciPending || restarting);
   });
   const last = ends.at(-1);
   assert.ok(last, "the cell sent no transition");
@@ -426,14 +427,20 @@ Then("the item moves to {word}", function (state: string) {
 
 /**
  * PBI 423: the stage the run resumes from once this claim ends: the stage the claim started at, moved on past each
- * stage the claim reported passed, as the cell API moves it (stageAfter).
+ * stage the claim reported passed, as the cell API moves it (stageAfter), or (PBI 515) the stage of an attempt that
+ * ended the claim while CI on its commit still ran.
  */
 export function resumesFrom(world: object): string {
   const c = ctx(world);
   assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
   const sop = loadSop(readFileSync(join(repo, "sop/default.yml"), "utf8"));
   let at = c.nextStage;
-  for (const x of c.calls) if (x.route === "/stage" && x.body.status === "passed") at = stageAfter(sop, String(x.body.stageId)) ?? at;
+  for (const x of c.calls) {
+    if (x.route === "/stage" && x.body.status === "passed") at = stageAfter(sop, String(x.body.stageId)) ?? at;
+    // PBI 515: a claim that ended while CI on its stage's commit still ran goes back to Queued at that very stage, even
+    // pr-review, which no passed stage moves the run on to.
+    if (x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending) at = String(x.body.stageId);
+  }
   return at;
 }
 
@@ -481,8 +488,11 @@ Then("Red ran {int} times", function (n: number) {
   assert.equal(ran(ctx(this)).filter((s) => s === "red").length, n);
 });
 
+// PBI 515: a run of more than one claim counts its earlier claims' Green attempts too.
 Then("Green ran {int} times", function (n: number) {
-  assert.equal(ran(ctx(this)).filter((s) => s === "green").length, n);
+  const c = ctx(this);
+  const earlier = (c.earlierCalls ?? []).filter((x) => x.route === "/stage" && x.body.status === "started" && x.body.stageId === "green").length;
+  assert.equal(earlier + ran(c).filter((s) => s === "green").length, n);
 });
 
 Then("address ran {int} times", function (n: number) {

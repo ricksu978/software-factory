@@ -123,6 +123,8 @@ export type ProductionLineRow = Named & OpenPr & {
   decision?: string | null;
   /** PBI 491: true on a row the claim can take next, from the claim's own list. Only such a row is marked first as a bug item. */
   claimable?: boolean;
+  /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
+  waiting_on_ci?: boolean;
 };
 
 export type Stage = {

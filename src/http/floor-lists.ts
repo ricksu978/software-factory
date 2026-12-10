@@ -55,6 +55,8 @@ export type ProductionLineRow = Issue & OpenPr & {
   decision?: string | null;
   /** PBI 491: true on a row from the claim's own list, one the claim can take next. Only such a row is marked first as a bug item. */
   claimable?: boolean;
+  /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
+  waiting_on_ci?: boolean;
 };
 
 /** PBI 337: a row of "Failed", every Failed item, with its last move to Failed and that move's event. */

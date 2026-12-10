@@ -7,7 +7,9 @@ import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
+import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
+import { NONE_AFTER_MS, type CarriedPr } from "../core/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
@@ -49,7 +51,6 @@ export type CellApiDeps = {
 // The only events a cell may send. Everything else is the control plane's, such as merged, which a steered cell
 // could otherwise use to mark its own PR accepted.
 const cellEvents = new Set<ItemEvent>(["scenarios_written", "blocked", "pr_opened", "retries_exhausted", "usage_limited", "feature_change_requested"]);
-const NONE_AFTER_MS = 600_000;
 // The stages a run stays at while its item goes back to green, from their findings or CI failing on their head.
 const BACK_TO_GREEN_FROM = new Set(["open-pr", "pr-review", "address"]);
 const USAGE_PAUSE_MS = 5 * 3_600_000;
@@ -63,6 +64,81 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
   return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
+}
+
+/**
+ * The gate run a `/stage` report of `status` keeps (PBI 680): a passed report's `gateRun`, read by gateRunOf, and none on
+ * any other report, so a later claim never takes a gate that failed for one that passed.
+ */
+export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
+  return gateRun === undefined || status !== "passed" ? null : gateRunOf(gateRun);
+}
+
+/**
+ * Reads a passed `/stage` report's `gateRun` (PBI 680): the commit Green's gate passed at, its commands, at most 10, each
+ * cut to 2,000 characters, and the counts of scenarios that passed and failed. A gate CI ran (PBI 550) also names its
+ * checks as `ci`, at most 20, each with its run's URL.
+ */
+export function gateRunOf(v: unknown): GateRun {
+  const g = v as { sha?: unknown; commands?: unknown; passed?: unknown; failed?: unknown } | null;
+  const count = (n: unknown) => Number.isInteger(n) && (n as number) >= 0;
+  const isText = (x: unknown): x is string => typeof x === "string";
+  if (!g || typeof g !== "object" || !isText(g.sha) || g.sha === "" || !Array.isArray(g.commands) || !g.commands.every(isText) || !count(g.passed) || !count(g.failed)) {
+    throw new BadRequest("gateRun must be { sha, commands, passed, failed }");
+  }
+  // PBI 550: a gate CI ran names its checks, each with its run's URL.
+  const ci = (g as { ci?: unknown }).ci;
+  if (ci !== undefined && (!Array.isArray(ci) || !ci.every((x) => x && typeof x === "object" && isText(x.name) && isText(x.url)))) {
+    throw new BadRequest("gateRun.ci must be a list of { name, url }");
+  }
+  const cut = (x: string, n: number) => Array.from(x).slice(0, n).join("");
+  return {
+    sha: g.sha.slice(0, 64), commands: (g.commands as string[]).slice(0, 10).map((c) => cut(c, 2000)), passed: g.passed as number, failed: g.failed as number,
+    ...(ci ? { ci: (ci as { name: string; url: string }[]).slice(0, 20).map((x) => ({ name: cut(x.name, 500), url: cut(x.url, 2000) })) } : {}),
+  };
+}
+
+/**
+ * Reads a stopped `/stage` report's `ciPending` (PBI 515): the commit whose CI was still running when the stage ended
+ * its claim, and when the stage began waiting on it, an ISO time, given back as one. Address's also names `fixed`, each
+ * thread its addresser marked fixed, by id, with the thread's comment count when it did, so the next claim resolves
+ * them once CI passes on the fix (PBI 258). At most 100 are kept. `pr` is what the claim that opened the PR wrote its
+ * body from, which the next claim writes it again from: its summary, cut to 60,000 characters, its tier and reasons,
+ * its self-review rounds and at most 500 scenarios, each string cut to 500 characters.
+ * A `since` later than the control plane's `now` is taken as `now`: the cell is untrusted and its clock may be skewed,
+ * and a wait that began in the future would hold the item past the 60-minute cap (PBI 234) and never ask the pending-CI
+ * question. An earlier `since` stays as given, since a wait carried over from an earlier claim began before this attempt.
+ */
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr } {
+  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; pr?: unknown } | null;
+  const since = typeof r?.since === "string" ? new Date(r.since) : null;
+  if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
+    throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
+  }
+  if (since > now) since.setTime(now.getTime());
+  const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
+  if (r.fixed === undefined) return { sha: r.sha, since: since.toISOString(), ...pr };
+  const f = r.fixed as Record<string, unknown> | null;
+  const entries = f && typeof f === "object" && !Array.isArray(f) ? Object.entries(f) : null;
+  if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
+    throw new BadRequest("ciPending.fixed must map each thread id to its comment count");
+  }
+  return { sha: r.sha, since: since.toISOString(), fixed: Object.fromEntries(entries.slice(0, 100)) as Record<string, number>, ...pr };
+}
+
+function carriedPrOf(v: unknown): CarriedPr {
+  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown } | null;
+  const str = (s: unknown): s is string => typeof s === "string";
+  if (!p || !str(p.summary) || !(p.tier === "Low" || p.tier === "Medium" || p.tier === "High")
+    || !Array.isArray(p.reasons) || !p.reasons.every(str)
+    || !Number.isInteger(p.selfReviewRounds) || (p.selfReviewRounds as number) < 0
+    || !Array.isArray(p.scenarios) || !p.scenarios.every((s) => Array.isArray(s) && s.length === 3 && str(s[0]) && (s[1] === null || str(s[1])) && str(s[2]))) {
+    throw new BadRequest("ciPending.pr must be { summary, tier, reasons, selfReviewRounds, scenarios }");
+  }
+  const scenarios = (p.scenarios as [string, string | null, string][]).slice(0, 500)
+    .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]);
+  return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
+    selfReviewRounds: p.selfReviewRounds as number, scenarios };
 }
 
 /**
@@ -102,6 +178,42 @@ type Run = {
 };
 type Call = { c: pg.PoolClient; run: Run; body: Record<string, unknown>; query: URLSearchParams; now: Date };
 type Route = (deps: CellApiDeps, call: Call) => Promise<unknown>;
+
+/** A decided question of the run, as GET /context reads it. */
+export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null };
+
+/**
+ * The decision a claim carries. `answer` comes only with `changes` or `unlocked`: the Product Owner's newest answer to a
+ * question asked since that request.
+ */
+export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null;
+
+/**
+ * The decision a claim carries, from the run's decided questions and its newest unlock. PBI 358: an unlock newer than
+ * the last decision is what Specify must answer, so it gets the operator's reason in place of the old sign-off's
+ * approve. PBI 500: an unlock or a /changes holds until an /approve comes after it, so an answer to a question Specify
+ * asked since then doesn't replace it. The claim carries the reason or the requested changes with that answer, and
+ * Specify must still change a feature file. Without one, the claim carries the newest decision.
+ */
+export function decisionOf(decided: Decided[], unlock?: { reason: string; created_at: Date }): ClaimDecision {
+  const at = (d: Date | null) => d?.getTime() ?? -Infinity;
+  const rows = [...decided].sort((a, b) => at(b.answered_at) - at(a.answered_at));
+  const newest = (kind: Decided["decision"]) => rows.find((r) => r.decision === kind);
+  const changes = newest("changes");
+  const candidates = [
+    ...(unlock ? [{ kind: "unlocked" as const, text: unlock.reason, at: unlock.created_at.getTime() }] : []),
+    ...(changes ? [{ kind: "changes" as const, text: changes.answer ?? "", at: at(changes.answered_at) }] : []),
+  ];
+  // The newer of the two; an unlock wins a tie, as it did over the decision it came with.
+  const request = candidates.sort((a, b) => b.at - a.at)[0];
+  const approve = newest("approve");
+  if (request && !(approve && at(approve.answered_at) >= request.at)) {
+    const answer = rows.find((r) => r.decision === "answer" && at(r.answered_at) > request.at);
+    return { kind: request.kind, text: request.text, ...(answer ? { answer: answer.answer ?? "" } : {}) };
+  }
+  const last = rows[0];
+  return last ? { kind: last.decision, text: last.answer ?? "" } : null;
+}
 
 function same(a: string, b: string): boolean {
   const x = Buffer.from(a);
@@ -332,7 +444,7 @@ const routes: Record<string, Route> = {
     const decided = await c.query<{ decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null }>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
       `select decision, answer, answered_at from question where item_id = $1 and decision is not null and asked_at >= $2
-       order by answered_at desc nulls last limit 1`,
+       order by answered_at desc nulls last`,
       [run.item_id, run.started_at],
     );
     // PBI 358: an unlock newer than the last decision is what Specify must answer, so it gets the operator's reason in
@@ -342,11 +454,7 @@ const routes: Record<string, Route> = {
        order by created_at desc, id desc limit 1`,
       [run.item_id, UNLOCK_KIND, run.started_at],
     );
-    const lastDecided = decided.rows[0];
-    const unlock = unlocked.rows[0];
-    const decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string } | null =
-      unlock && (!lastDecided?.answered_at || unlock.created_at > lastDecided.answered_at) ? { kind: "unlocked", text: unlock.reason }
-        : lastDecided ? { kind: lastDecided.decision, text: lastDecided.answer ?? "" } : null;
+    const decision = decisionOf(decided.rows, unlocked.rows[0]);
     const dod = await c.query<{ criterion_index: number; criterion: string; status: string; reason: string | null; checked_sha: string | null }>(
       `select criterion_index, criterion, status, reason, checked_sha from policy_result
        where run_id = $1 and file = 'dod' and at = (select max(at) from policy_result where run_id = $1 and file = 'dod')
@@ -367,6 +475,12 @@ const routes: Record<string, Route> = {
     );
     const failedCiHeads: CiFailure[] = [];
     for (const r of failed.rows) if (!failedCiHeads.some((f) => f.sha === r.ci_failure.sha)) failedCiHeads.push(r.ci_failure);
+    // PBI 680: each gate run a passed attempt reported, oldest first, so a self-review claim after a hand-back can tell
+    // its reviewer where the full suite passed at the commit under review.
+    const gateRuns = (await c.query<{ gate_run: GateRun }>(
+      "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
+      [run.run_id],
+    )).rows.map((r) => r.gate_run);
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with LEASE_RAN_OUT, an attempt whose cell died (PBI 239). No stop cut that one short and it may
@@ -380,8 +494,15 @@ const routes: Record<string, Route> = {
     // progress: the commit it waited on is pushed and the branch moved on. The next claim starts the stage afresh.
     // PBI 358: an attempt an unlock stopped worked against the scenarios the unlock threw away. Specify rewrote them and
     // the Product Owner signed them off again, so the next claim at that stage starts it afresh too.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null }>(
+    // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
+    // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
+    // stage began waiting on it, so the 60-minute cap runs from then.
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; pr: CarriedPr | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'pr', e.payload->'pr') from event e
+           where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+             and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
+           order by e.at desc limit 1) as ci_wait,
          coalesce((select e.payload->>'reason' = 'restart' from event e
                    where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'lease_expired'
                      and e.at >= s.started_at
@@ -391,13 +512,17 @@ const routes: Record<string, Route> = {
        from stage_run s where s.run_id = $1 and s.stage_id = $2 order by s.attempt desc limit 1`,
       [run.run_id, stageId, run.item_id],
     );
-    const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean } | undefined) =>
-      x?.status === "stopped" && !x.superseded && x.message !== UNLOCK_STOPPED && (x.message !== LEASE_RAN_OUT || x.restarted);
+    const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
+      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (x.message !== LEASE_RAN_OUT || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
+    // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes.
+    const ciWait = l?.status === "stopped" && l.ci_wait
+      ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
+        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : null;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
-    if (!resume && (run.next_stage === "open-pr" || run.next_stage === "address")) {
+    if (!resume && !ciWait && (run.next_stage === "open-pr" || run.next_stage === "address")) {
       const newest = await c.query<{ stage_id: string }>(
         "select stage_id from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1", [run.run_id]);
       const p = newest.rows[0]?.stage_id === "pr-review" ? (await lastAt("pr-review")).rows[0] : undefined;
@@ -407,7 +532,7 @@ const routes: Record<string, Route> = {
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
     // attempt with that attempt's findings, as a retry within one claim would.
     let retry: { stageId: string | null; tried: number; findings: string[] } | null =
-      l?.status === "failed" && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
+      (l?.status === "failed" || (l?.status === "stopped" && l.ci_wait)) && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
     // A pass back to green from open-pr, pr-review or address runs while the run is still at that stage, so its carry
     // is green's, or pr-review's own: the run's last attempt, at any stage but a claim's base merge, when that was green's and it failed
     // with a carry. The next claim goes back to green, through failedCiHeads or on the carry itself, and spends it there.
@@ -457,11 +582,13 @@ const routes: Record<string, Route> = {
       trustedLogins,
       stageAttempts: Object.fromEntries(attempts.rows.map((r) => [r.stage_id, r.attempt])),
       failedCiHeads,
+      gateRuns,
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
       resume,
       retry,
+      ...(ciWait ? { ciWait } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
     };
@@ -587,26 +714,33 @@ const routes: Record<string, Route> = {
       : (() => { throw new BadRequest("restates must be a list of { round, reason }"); })();
     const ciFailure = body.ciFailure === undefined ? null : JSON.stringify(ciFailureOf(body.ciFailure, run.repo_url));
     // PBI 393: a failed attempt that ends its claim at the attempt boundary hands the next claim its tries and findings.
-    const retryCarry = body.retryCarry === undefined || status !== "failed" ? null : JSON.stringify(retryCarryOf(body.retryCarry));
+    // PBI 680: only a passed attempt's gate run counts. A malformed one is turned down on a passed report.
+    const kept = keptGateRun(status, body.gateRun);
+    const gateRun = kept === null ? null : JSON.stringify(kept);
+    // PBI 515: read before anything is written, so a malformed one changes nothing.
+    const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
+    // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
+    // tries hold across the claims its gate on CI spans.
+    const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
     if (!isEffort(body.effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(", ")}`);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
-      body.effort];
+      body.effort, gateRun];
     const updated = await c.query(
       `update stage_run set status = $4, model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
-         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16
+         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb)`,
         values,
       );
     }
@@ -625,11 +759,23 @@ const routes: Record<string, Route> = {
     // PBI 423: a stopped attempt whose CI run a later push to the branch cancelled ends the claim, and the item goes
     // back to Queued at the same stage. It counts against none of the stage's retries, as any stopped one. An operator's
     // stop_run on the item keeps the claim, as above, so the scheduler fails and holds the item instead of dropping the stop.
+    // PBI 515: a stopped attempt whose stage pushed a commit and found CI on it still running ends the claim the same way,
+    // through ci_pending, which names the commit and when the stage began waiting on it. The run resumes at that stage,
+    // pr-review included, which no passed stage moves it to. The scheduler claims the item again once that CI finishes,
+    // and the next claim's context hands the cell the wait, so the stage goes on from its CI read.
+    // The ci_pending record comes before a restart's or a red main's wrap-up, which would end the claim the same way but
+    // through lease_expired, so the next claim would find no wait and run the stage's agent again on a pushed commit.
     const supersededBy = status === "stopped" && body.supersededBy !== undefined ? str(body.supersededBy, "supersededBy") : null;
-    if (status === "stopped" && !(await endClaimForWrapUp(c, run, now, false)) && supersededBy !== null
-      && !(await overridesOver(deps, c, run, now)).stopRun) {
-      await closeStartedAttempts(c, run.item_id, now);
-      await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
+    if (status === "stopped") {
+      const ciStop = (supersededBy !== null || ciPending !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
+      if (ciStop && supersededBy === null) {
+        await closeStartedAttempts(c, run.item_id, now);
+        await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
+        await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending! });
+      } else if (!(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
+        await closeStartedAttempts(c, run.item_id, now);
+        await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
+      }
     }
     const usage = body.usage as { utilization?: unknown; resetsAt?: unknown } | undefined;
     if (typeof usage?.utilization === "number") {

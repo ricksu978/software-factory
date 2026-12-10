@@ -2,7 +2,7 @@
 # factory-cell:local and never pushed. It runs as the non-root factory user, with the factory's own agents.
 FROM node:26.13.0-bookworm
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends git curl bubblewrap socat ca-certificates \
+  && apt-get install -y --no-install-recommends git curl bubblewrap socat ca-certificates tini \
   && rm -rf /var/lib/apt/lists/*
 
 # Postgres 17 server binaries, so every test can start its own server in the cell (PBI 22, plan Global Constraints).
@@ -33,5 +33,14 @@ COPY policy ./policy
 COPY cell/claude/agents ./cell/claude/agents
 COPY --chown=factory:factory cell/claude/agents /home/factory/.claude/agents
 ENV FACTORY_POLICY_DIR=/app/policy
+# `npm run bdd` runs the suite in BDD_WORKERS workers, 4 when unset (PBI 390). PBI 519 and PBI 548: a cell runs under
+# a 6 GiB memory cap and a 2 CPU limit (src/scheduler/launcher.ts). The full suite alone fit 4 GiB in 2 BDD workers, 2,607 MiB anon peak (#548's
+# measurement, 2026-12-08), and 4 workers OOM-killed #548's Red, so cells run 2 (PBI 559). CI and a person's machine
+# set nothing and keep the default.
+ENV BDD_WORKERS=2
 USER factory
+# PBI 486: tini is the cell's first process. A process whose parent exits first, such as a test's Postgres server, is
+# handed to it, and it collects the process once it exits, so no `<defunct>` entry piles up over the cell's life. It
+# runs the cell's own program and passes signals on to it.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "src/cell/main.ts"]
