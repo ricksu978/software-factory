@@ -29,6 +29,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import pg from "pg";
 import { freePort } from "../../src/bdd/ports.ts";
+import { keepProcess } from "../../src/bdd/scenario-processes.ts";
 import { startOnPort } from "../../src/bdd/start-on-port.ts";
 import { startProvider, type Provider } from "../fixtures/pbi-288-provider.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
@@ -198,6 +199,8 @@ function spawnBff(c: Ctx, env: Record<string, string>): Bff {
     cwd: repo,
     env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", ...env },
   });
+  // PBI 468: the BFF exits with the scenario that started it, and with the run, whoever's scenario that is.
+  keepProcess(child);
   const b: Bff = { child, out: "" };
   child.stdout!.setEncoding("utf8").on("data", (d: string) => (b.out += d));
   child.stderr!.setEncoding("utf8").on("data", (d: string) => (b.out += d));
