@@ -5502,6 +5502,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and its `Before` hook does the same for any worker still kept.
   `endWorker` in `src/bdd/started-workers.ts` holds that rule,
   and `src/bdd/started-workers.test.ts` covers it.
+  PBI 468 does the same for the BFF a scenario starts, so no BFF holds a port past its scenario or its run.
+  `spawnBff` in `features/steps/pbi-288.steps.ts` hands each BFF it starts to `keepProcess` in `src/bdd/scenario-processes.ts`,
+  whichever item's scenario starts it.
+  The `After` hook in `features/support/scenario-processes.ts` runs after every step file's,
+  sends each kept process SIGTERM,
+  sends SIGKILL to any that hasn't exited within 2 seconds,
+  and waits until it has exited,
+  and its `Before` hook does the same for any process still kept.
+  `npm run bdd` (`src/bdd/run.ts`) makes a temp directory and names it to cucumber-js in `BDD_RUN_PROCESSES`.
+  `keepProcess` lists each process there by its process id, with its start time from `/proc` so a reused id isn't taken for it,
+  and takes it off when the process exits.
+  Once cucumber-js has ended, after SIGINT, SIGTERM or a killed process too,
+  `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
+  A process the run didn't start isn't listed, so it's left running.
+  `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,

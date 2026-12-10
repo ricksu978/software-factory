@@ -21,6 +21,7 @@ import { parseGitHubWebhook } from "../../src/adapters/github/backlog.ts";
 import { freePort, scenarioPorts, type ScenarioPorts } from "../../src/bdd/ports.ts";
 import { main as apiMain } from "../../src/api/main.ts";
 import { main as bffMain } from "../../src/bff/main.ts";
+import { keepProcess } from "../../src/bdd/scenario-processes.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const repo = process.cwd();
@@ -395,6 +396,8 @@ When("the BFF starts", long, async function () {
     env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", ...c.bffEnv },
   });
   c.child = child;
+  // PBI 468: the scenario and the run both end this BFF, so a dead cucumber-js doesn't leave it on port 7400.
+  keepProcess(child);
   child.stdout.setEncoding("utf8").on("data", (d: string) => (c.childOut += d));
   child.stderr.setEncoding("utf8").on("data", (d: string) => (c.childOut += d));
   child.once("exit", (code) => (c.childExit = { code }));
