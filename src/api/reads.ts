@@ -12,6 +12,7 @@ import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
+import { actorJoin } from "../store/events.ts";
 import { issueRepos } from "../store/issues.ts";
 import { claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, mainIsRed, nextUp } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
@@ -239,7 +240,7 @@ export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
        coalesce(u.github_login, e.actor_id) as actor, e.payload->>'setting' as setting,
        case when e.kind = 'setting' then e.payload->>'reason' end as reason
      from event e left join item i on i.id = e.item_id
-       left join "user" u on e.kind = 'setting' and u.id::text = e.actor_id
+       ${actorJoin("e.kind = 'setting'")}
      order by e.at desc, e.id desc limit 100`,
   )).rows;
   const repos = await issueRepos(pool, [...new Set(rows.flatMap((r) => (r.item_id ? [r.item_id] : [])))]);
@@ -301,7 +302,7 @@ export async function ruleChangesOf(pool: pg.Pool, id: string, isOwner: boolean)
 export async function featureChangeDecision(pool: pg.Pool, id: string): Promise<{ kind: "approve" | "changes"; by: string; at: Date } | null> {
   return (await pool.query<{ kind: "approve" | "changes"; by: string; at: Date }>(
     `select e.payload->>'kind' as kind, coalesce(u.github_login, u.email, u.subject) as by, e.at from event e
-     left join "user" u on u.id::text = e.actor_id
+     ${actorJoin()}
      where e.item_id = $1 and e.kind = 'decision' and e.payload->>'about' = $2 order by e.at desc limit 1`, [id, FEATURE_CHANGE],
   )).rows[0] ?? null;
 }
