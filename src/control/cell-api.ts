@@ -179,6 +179,42 @@ type Run = {
 type Call = { c: pg.PoolClient; run: Run; body: Record<string, unknown>; query: URLSearchParams; now: Date };
 type Route = (deps: CellApiDeps, call: Call) => Promise<unknown>;
 
+/** A decided question of the run, as GET /context reads it. */
+export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null };
+
+/**
+ * The decision a claim carries. `answer` comes only with `changes` or `unlocked`: the Product Owner's newest answer to a
+ * question asked since that request.
+ */
+export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null;
+
+/**
+ * The decision a claim carries, from the run's decided questions and its newest unlock. PBI 358: an unlock newer than
+ * the last decision is what Specify must answer, so it gets the operator's reason in place of the old sign-off's
+ * approve. PBI 500: an unlock or a /changes holds until an /approve comes after it, so an answer to a question Specify
+ * asked since then doesn't replace it. The claim carries the reason or the requested changes with that answer, and
+ * Specify must still change a feature file. Without one, the claim carries the newest decision.
+ */
+export function decisionOf(decided: Decided[], unlock?: { reason: string; created_at: Date }): ClaimDecision {
+  const at = (d: Date | null) => d?.getTime() ?? -Infinity;
+  const rows = [...decided].sort((a, b) => at(b.answered_at) - at(a.answered_at));
+  const newest = (kind: Decided["decision"]) => rows.find((r) => r.decision === kind);
+  const changes = newest("changes");
+  const candidates = [
+    ...(unlock ? [{ kind: "unlocked" as const, text: unlock.reason, at: unlock.created_at.getTime() }] : []),
+    ...(changes ? [{ kind: "changes" as const, text: changes.answer ?? "", at: at(changes.answered_at) }] : []),
+  ];
+  // The newer of the two; an unlock wins a tie, as it did over the decision it came with.
+  const request = candidates.sort((a, b) => b.at - a.at)[0];
+  const approve = newest("approve");
+  if (request && !(approve && at(approve.answered_at) >= request.at)) {
+    const answer = rows.find((r) => r.decision === "answer" && at(r.answered_at) > request.at);
+    return { kind: request.kind, text: request.text, ...(answer ? { answer: answer.answer ?? "" } : {}) };
+  }
+  const last = rows[0];
+  return last ? { kind: last.decision, text: last.answer ?? "" } : null;
+}
+
 function same(a: string, b: string): boolean {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
@@ -408,7 +444,7 @@ const routes: Record<string, Route> = {
     const decided = await c.query<{ decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null }>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
       `select decision, answer, answered_at from question where item_id = $1 and decision is not null and asked_at >= $2
-       order by answered_at desc nulls last limit 1`,
+       order by answered_at desc nulls last`,
       [run.item_id, run.started_at],
     );
     // PBI 358: an unlock newer than the last decision is what Specify must answer, so it gets the operator's reason in
@@ -418,11 +454,7 @@ const routes: Record<string, Route> = {
        order by created_at desc, id desc limit 1`,
       [run.item_id, UNLOCK_KIND, run.started_at],
     );
-    const lastDecided = decided.rows[0];
-    const unlock = unlocked.rows[0];
-    const decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string } | null =
-      unlock && (!lastDecided?.answered_at || unlock.created_at > lastDecided.answered_at) ? { kind: "unlocked", text: unlock.reason }
-        : lastDecided ? { kind: lastDecided.decision, text: lastDecided.answer ?? "" } : null;
+    const decision = decisionOf(decided.rows, unlocked.rows[0]);
     const dod = await c.query<{ criterion_index: number; criterion: string; status: string; reason: string | null; checked_sha: string | null }>(
       `select criterion_index, criterion, status, reason, checked_sha from policy_result
        where run_id = $1 and file = 'dod' and at = (select max(at) from policy_result where run_id = $1 and file = 'dod')
