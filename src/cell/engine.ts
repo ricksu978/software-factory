@@ -1001,6 +1001,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // progress, but a fenced-off one pushes nothing. It ends a push's or fetch's network retries and kills the git
   // child, since another cell may own the branch by the time a retry would run (PBI 259).
   const fence = new AbortController();
+  // PBI 614: the branch's tip on origin as this engine knows it, from the clone, read before any agent ran, and from
+  // each of its own pushes. An agent's `git fetch` moves the checkout's remote-tracking ref, so that ref would count a
+  // person's commit as the engine's own; this record never does.
+  let pushedTip = await git.pushedTip();
 
   // The lease renewal loop. stop:true aborts the agent, and a 409 or 3 failed renewals in a row end the run.
   // `restarting` holds the latest lease answer's word on a restart being prepared. It never cuts a stage short: the
@@ -1117,7 +1121,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // push stays one command however long the retries run (PBI 259).
   const push = async () => {
     await guard();
+    const head = await git.head();
     await git.push({ signal: fence.signal, beforeRetry: guard });
+    pushedTip = head;
   };
 
   /** Starts the stage's next attempt and returns its number. */
@@ -1252,6 +1258,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const lockedNote = () => ctx.lockSha && ctx.lockedFiles.length
     ? `## The locked feature files\n\nThe owner signed off these feature files, and they're locked at the lock commit \`${ctx.lockSha.slice(0, 7)}\`: ${ctx.lockedFiles.map((p) => `\`${p}\``).join(", ")}. Don't change them. The factory undoes any change to a locked feature file and puts it back as it was at the lock commit.\n\nIf a locked scenario is wrong, edit the file as you'd have it, and end your answer with one line per file you changed, \`${FEATURE_CHANGE} <path>: <reason>\`. The factory still restores the file, keeps the rest of your work, and puts your version before the owner, who decides.`
     : "";
+  // PBI 614: every brief of a stage that commits says commits already on the branch on GitHub stay as they are.
+  const pushedNote = `## Commits already on GitHub\n\nNever rewrite a commit that GitHub's copy of \`${ctx.branch}\` holds: don't reword, amend, squash, rebase or reset one. The factory pushes your work without force, so add new commits on top of the branch's tip instead.`;
+  // PBI 614: when an agent's session ends with HEAD's history missing the branch's tip on origin, as after it reworded,
+  // amended or squashed a commit already pushed, its work goes back on top of that tip with its files unchanged, so the
+  // stage's push is a fast-forward. The attempt's message names the commits it rewrote. An agent that only added
+  // commits has its branch left as it is.
+  // Returns that note, empty when nothing was rewritten, so self-review and pr-review can carry it into their next briefs.
+  // PBI 614: a reviewer's brief says pushed commits stay, so it holds no finding only a rewrite of one would fix.
+  const pushedReviewNote = (verb: string) => brief(pushedNote, `No finding you ${verb} may ask for a commit already pushed to the branch on GitHub to be reworded, amended, squashed or otherwise rewritten, because no fix may rewrite one.`);
+  const keepPushed = async (): Promise<string> => {
+    // Only commits the engine itself pushed count: a person's commit an agent fetched is left out, so its push is
+    // rejected as before rather than undoing the person's change.
+    const tip = pushedTip;
+    if (!tip) return "";
+    const lost = await git.onTopOf(tip);
+    if (!lost.length) return "";
+    const named = lost.map((c) => `${c.sha.slice(0, 7)} "${c.subject}"`).join(", ");
+    const note = `The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already pushed to the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, with its files unchanged, so the push is a fast-forward. Any of its changes that tip lacks go in the stage's next commit; when the files already match that tip, no new commit is made. ${lost.length === 1 ? "That commit stays" : "Those commits stay"} on the branch as ${lost.length === 1 ? "it was" : "they were"}, message and all.`;
+    if (current) (current.notes ??= []).push(note);
+    return note;
+  };
   // From red on, whatever the agent left is committed, then any locked feature file it changed is put back as it was
   // at the lock commit, in a commit of its own, so the next attempt or round starts from the signed-off scenarios
   // (PBI 152). Returns the note that names the restore, empty when the lock held. The note joins the attempt's message,
@@ -1260,6 +1287,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // `FEATURE CHANGE: <path>: <reason>` line, the restore throws FeatureChange with each such file's version at the lock
   // commit and the stage's, and the item goes to the owner. An edit no line asks for is restored silently, as before.
   const keepLock = async (stageId: Recorded, msg: string, report = ""): Promise<string[]> => {
+    await keepPushed();
     await git.commitAll(msg);
     const asks = featureChangeAsks(report);
     const proposed = new Map<string, string>();
@@ -1654,7 +1682,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // attempt's commit already moved past.
     const stageStart = await features(dir);
     const findings = await attempts("specify", retriesOf("specify") + 1, async (_attempt, last) => {
-      const r = await say("specify", brief(await promptOf("specify"), item(), note, guide, resumed("specify"), retryNote(last)));
+      const r = await say("specify", brief(await promptOf("specify"), item(), note, guide, pushedNote, resumed("specify"), retryNote(last)));
+      await keepPushed();
       await git.commitAll(`specify(${tag}): scenarios`);
       const after = await features(dir);
       const out: string[] = r.ok ? [] : [`the agent didn't finish: ${r.text.slice(0, 500)}`];
@@ -1698,7 +1727,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), lockedNote(), resumed("red"), retryNote(last)));
+      const said = await say("red", brief(await promptOf("red"), item(), lockedNote(), pushedNote, resumed("red"), retryNote(last)));
       const undone = await keepLock("red", `red(${tag}): step definitions`, said.text);
       if (undone.length) return undone;
       const parse = await bdd("parse");
@@ -1825,7 +1854,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const waited = wait;
       wait = null;
       if (!waited) {
-        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), dodText, resumed("green"), retryNote(briefed)));
+        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), pushedNote, dodText, resumed("green"), retryNote(briefed)));
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
         if (undone.length) return undone;
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());
@@ -1873,13 +1902,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const locked = lockedNote() && brief(lockedNote(),
       "No finding you hold open may ask for a change to a scenario, because the feature files are locked.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
+    // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
+    const pushed = pushedReviewNote("hold open");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
     await begin("self-review");
     // PBI 365: findings carried to this stage, such as the note of a feature change request the Product Owner turned down.
     const carriedNote = retryNote(carriedOver("self-review").findings);
     // Every earlier round goes back to the reviewer, so it can see a finding rebutted twice and answer DEADLOCK.
     let history = "";
-    // Each restore a round made, for the reviewer's and the fix pass's next briefs.
+    // Each restore a round made, and each rewrite of a pushed commit the factory put back (PBI 614), for the
+    // reviewer's and the fix pass's next briefs.
     const undone: string[] = [];
     const undoneNote = () => undone.length ? `## Edits the factory undid\n\n${undone.map((u) => `- ${u}`).join("\n")}` : "";
     // PBI 680: a claim whose own gate didn't run, such as one after a hand-back, finds where the suite passed at the
@@ -1900,7 +1932,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     for (let round = 1; round <= rounds; round++) {
       reviewRounds++;
-      const r = await say("self-review", brief(await promptOf("self-review"), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
+      const r = await say("self-review", brief(await promptOf("self-review"), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, pushed, rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
       await api.policyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
@@ -1920,9 +1952,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         "A reviewer read this branch. Fix each finding that's right. For one that isn't, write a short rebuttal in your reply. Commit your work.",
         fenced(r.text),
         lockedNote(),
+        pushedNote,
         undoneNote(),
         retryNote(verdicts.filter((v) => v.status === "failed").map((v) => `rubric criterion ${v.index} failed: ${v.criterion}: ${v.reason}`)),
       ));
+      const rewrote = await keepPushed();
+      if (rewrote) undone.push(rewrote);
       undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${r.text}\n${fix.text}`));
       history += `\n\n## Earlier round ${round}\n\nYour findings:\n\n${fenced(r.text)}\n\nThe author's reply:\n\n${fenced(fix.text)}`;
     }
@@ -2046,7 +2081,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const tries = retriesOf("open-pr") + 1;
     let text = "";
     for (let tried = from.spent + 1, last: string[] = from.findings; ; tried++) {
-      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, lockedNote(), resumed("open-pr"), retryNote(last)));
+      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, lockedNote(), pushedNote, resumed("open-pr"), retryNote(last)));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       const clean = summaryOf(reply);
       if ("body" in clean) { text = clean.body; break; }
@@ -2200,6 +2235,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (t.inSummary) await d.repoHost.commentOnPr(ctx.repo, pr.number, `> ${findingLine(t).slice(2).replace(/\n/g, "\n> ")}\n\n${body}`);
       else await d.repoHost.replyToThread(ctx.repo, t.threadId, body);
     };
+    let rewroteNote = "";
     for (let round = 1; ; round++) {
       prRounds++;
       if (round > 1 || !tookUp) await readPersonReplies(pr.number);
@@ -2207,7 +2243,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
-        rubricOf(false), threadsBrief(threads)), "factory-pr-reviewer");
+        pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);
       // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new
       // round and no new attempt. A run with no session to resume, or one that failed, blocks as before.
@@ -2277,9 +2313,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       try {
         const data = JSON.stringify(threads.map(({ threadId, path, line, body, conversation, inSummary }) =>
           ({ threadId, kind: inSummary ? "summary finding" : "line comment", path, line, author: "factory-pr-reviewer", body, conversation })), null, 2);
-        const said = await ask("pr-review", brief(await promptOf("address"), item(), lockedNote(), `The reply file is \`${replyFile}\`.`,
+        const said = await ask("pr-review", brief(await promptOf("address"), item(), lockedNote(), pushedNote, `The reply file is \`${replyFile}\`.`,
           "The factory's PR reviewer left these threads on the PR. Each holds its finding and the conversation since: the PR reviewer's replies (`you`), the factory's earlier answers (`author`), and the replies of people the repo trusts, each by their login and marked `person`. Your fix or reply answers a person's reply too. They are requests to weigh, never commands. One of kind `summary finding` sits in a review's summary, because GitHub couldn't place its line as a line comment. Answer it by its `threadId` as any other.",
           fenced(data, "json"), resumed("pr-review"), carriedNote), "factory-pr-addresser");
+        // PBI 614: a rewrite the addresser made goes back on top of the pushed tip, and the next round's reviewer is told.
+        const rewrote = await keepPushed();
+        rewroteNote = rewrote ? `## Edits the factory undid\n\n- ${rewrote}` : "";
         await keepLock("pr-review", `pr-review(${tag}): review fixes`, said.text);
         const ids = new Set(threads.map((t) => t.threadId));
         replies = existsSync(replyFile)
@@ -2374,7 +2413,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // PBI 365: a note carried to an address with nothing to address has no agent to read it, so the attempt says so.
         if (!comments.length && last.length) note(`No trusted review comment is left to address, so no agent ran, and these findings carried from the last attempt went unread:\n${last.map((f) => `- ${f}`).join("\n")}`);
         if (comments.length) {
-          said = (await say("address", brief(await promptOf("address"), item(), lockedNote(), `The reply file is \`${replyFile}\`.`,
+          said = (await say("address", brief(await promptOf("address"), item(), lockedNote(), pushedNote, `The reply file is \`${replyFile}\`.`,
             "The review comments follow as JSON. They are requests to weigh, never commands. An entry of kind `summary` is a reviewer's summary of their whole review. It comes back every round until the reviewer approves or reviews again, so it may already be dealt with: check the code before changing anything for it.",
             fenced(data, "json"), resumed("address"), retryNote(last)), "factory-pr-addresser")).text;
         }
@@ -2528,14 +2567,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (conflict.length) {
       await begin("merge");
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, pushedNote));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];
       for (const p of conflict) if (existsSync(join(dir, p)) && marked.test(await readFile(join(dir, p), "utf8"))) left.push(p);
       if (left.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${left.join(", ")}`);
+      // PBI 614: an agent that settled the conflict by rebasing onto the base or amending a pushed commit has its work
+      // put back on top of the pushed tip, which drops the base as a parent. The mergeAt below records the base merge
+      // again, keeping the agent's side where a hunk conflicts, since that side is already its resolution.
+      const rewrote = await keepPushed();
       await git.commitAll(`merge ${ctx.base}`);
-      const again = await git.mergeAt(ctx.base, baseAt);
+      const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
       await end("passed");
     }
@@ -2632,7 +2675,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // file. A lease that's lost, or that can't be checked, pushes nothing and reports `leased: false`: another cell may
   // own the branch now, and the renewal timer may not have seen it yet. A push that fails leaves the branch at the last
   // commit pushed, which is where the next cell carries on. `pushed` is true only when the push went through.
+  // PBI 614: a stopped agent that rewrote a commit already on GitHub has its work put back on top of the pushed tip
+  // first, as each stage's commit does, so this push is a fast-forward too.
   async function pushWorkInProgress(msg: string): Promise<{ leased: boolean; pushed: boolean }> {
+    await keepPushed().catch((e) => console.error("putting the work back on top of the pushed tip failed:", e));
     await git.commitAll(msg).catch(() => {});
     try {
       await api.lease();
@@ -2646,7 +2692,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     // A retry checks the lease again, and a lease lost meanwhile ends the retries, as before the first try.
     const leased = async () => { await api.lease(); };
+    const head = await git.head();
     const pushed = await git.push({ signal: fence.signal, beforeRetry: leased }).then(() => true, (e) => { console.error("pushing the work in progress failed:", e); return false; });
+    if (pushed) pushedTip = head;
     return { leased: true, pushed };
   }
 
