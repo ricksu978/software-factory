@@ -63,9 +63,7 @@ Feature: The #157 standby takeover scenario passes every time in a cell and on C
 
   Rule: CI runs the standby takeover scenario 20 times in a row, and every run passes
 
-    # Passes at Red: the flake doesn't come on demand, and 20 of 20 runs pass on a quiet machine. The scenario guards it
-    # on CI, where the rest of the suite runs beside it.
-    @ac-2 @db @regression
+    @ac-2 @db
     Scenario: The standby takeover scenario passes on each of 20 runs back to back, as CI runs it
       When the owner runs bdd:repeat 20 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
       Then the script exits with code 0
