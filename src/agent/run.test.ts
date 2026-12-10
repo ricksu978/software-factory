@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 
@@ -406,6 +406,42 @@ describe("a test run the call starts in the background (PBI 437)", () => {
       assert.ok(isTestRun(c), c);
     for (const c of [`until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, "tail -f /tmp/test.log", "cat /tmp/bdd.log", "npm run dev", "grep -n spec src/a.ts", "sleep 30; cat test.log", "timeout 5 tail -f /tmp/test.log", "npm --prefix test run dev"])
       assert.ok(!isTestRun(c), c);
+  });
+
+  test("a test suite run inside bash -c, sh -c or zsh -c is a test run, by its quoted command's program (PBI 509)", () => {
+    for (const c of [`bash -c "npm run bdd > /tmp/bdd.log 2>&1"`, `sh -c "npm test > /tmp/test.log 2>&1"`, `zsh -c "npx vitest run > /tmp/unit.log 2>&1"`,
+      `bash -c 'npm run bdd > /tmp/bdd.log 2>&1'`, `/bin/sh -c "npm test"`, `bash -lc "npm run bdd"`, `bash -c "cd web && npm test"`,
+      `bash -c "timeout 900 npm run bdd > /tmp/bdd.log"`, `sh -c "pytest -q > /tmp/py.log 2>&1"`, `nohup sh -c "npm test" > /tmp/test.log 2>&1 &`,
+      `bash -c "sh -c \\"npm test\\""`, `env CI=1 bash -c "npm test"`])
+      assert.ok(isTestRun(c), c);
+    for (const c of [`bash -c "tail -f /tmp/bdd.log"`, `bash -c "until grep -q 'scenarios' /tmp/bdd.log; do sleep 10; done"`,
+      `sh -c 'while ! grep -q passing /tmp/test.log; do sleep 5; done'`, `zsh -c "npm run dev"`, `bash -c "echo npm test"`, `bash script-test.sh`])
+      assert.ok(!isTestRun(c), c);
+  });
+
+  test("a wrapped test run sent to the background, outside or inside its quoted command, is refused with the unwrapped run's message (PBI 509)", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    for (const command of [`bash -c "npm run bdd > /tmp/bdd.log 2>&1" &`, `nohup sh -c "npm test" > /tmp/test.log 2>&1 &`,
+      `bash -c "npm run bdd > /tmp/bdd.log 2>&1 &"`, `zsh -c "nohup npm test > /tmp/test.log 2>&1 &"`])
+      for (const run_in_background of [false, true]) {
+        const out = await hook({ command, run_in_background }) as any;
+        assert.equal(out.hookSpecificOutput.permissionDecision, "deny", command);
+        assert.equal(out.hookSpecificOutput.permissionDecisionReason, SHELL_BACKGROUND_REFUSED(command));
+      }
+    assert.deepEqual(runs, []);
+    for (const command of [`bash -c "tail -f /tmp/bdd.log" &`, `nohup bash -c "tail -f /tmp/test.log" > /dev/null 2>&1 &`])
+      assert.deepEqual(await hook({ command }), {}, command);
+  });
+
+  test("a wrapped background test run made with run_in_background is the cell's to run (PBI 509)", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const command = `bash -c "npm run bdd > /tmp/bdd.log 2>&1"`;
+    const out = await hook({ command, run_in_background: true }) as any;
+    assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN(command));
+    assert.deepEqual(await hook({ command: `bash -c "tail -f /tmp/bdd.log"`, run_in_background: true }), {});
+    assert.deepEqual(runs, [command]);
   });
 
   test("a call given no hand, and a judge, get no hook", () => {

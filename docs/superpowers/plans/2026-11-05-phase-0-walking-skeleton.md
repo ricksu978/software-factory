@@ -4640,6 +4640,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     with a reason that tells the agent the cell runs it and hands it the run's result once it has ended.
     `isTestRun` knows a test run by the program it runs,
     not by a word anywhere in the command:
+    since PBI 509 it first puts each `bash -c`, `sh -c`, `zsh -c` (or `dash`, `ksh`) call outside quotes,
+    its shell named by a path such as `/bin/sh` or given options such as `-l` in `bash -lc`,
+    as its quoted string in parentheses (`unwrapShells`, recursively),
+    so the quoted command's program, and any `&` or `nohup` in it, are read as the command's own;
     it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
     skips leading variable assignments and words such as `nohup`, `env` or `time`,
     and `timeout` together with its options and duration, as in `timeout 900 npm run bdd`,
