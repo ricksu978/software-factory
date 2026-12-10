@@ -3002,6 +3002,14 @@ Feature: Export invoices to CSV
 
     so a person's commit that an agent fetched is never undone.
 
+    The self-reviewer and the PR reviewer are told the same,
+
+    so neither holds open or posts a finding that only a rewrite of a pushed commit could fix,
+
+    and when a fix pass's rewrite was put back on top of the remote tip,
+
+    the next round's reviewer is told which commits it rewrote.
+
     The merge stage's conflict pass gets the same note and the same step.
 
     When that pass's agent rebased onto the base,

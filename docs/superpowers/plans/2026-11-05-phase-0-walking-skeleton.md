@@ -6591,7 +6591,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   green,
   the self-review fix pass,
   open-pr,
-  address and the merge stage's conflict pass says a commit already on the branch on GitHub is never rewritten (PBI 614).
+  address,
+  pr-review's fix pass (its addresser) and the merge stage's conflict pass says a commit already on the branch on GitHub is never rewritten (PBI 614).
   The engine keeps its own record of the branch's tip on origin, `pushedTip`.
   It reads it once with `git.pushedTip` before any agent runs, from the clone, without asking origin,
   and sets it to the pushed HEAD after each push of its own, a stage's push or `pushWorkInProgress`'s push when it goes through.
@@ -6626,6 +6627,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Self-review carries that note into the next round's reviewer and fix-pass briefs, beside the restore notes,
   and the self-reviewer's brief says commits already on GitHub are never rewritten,
   so it holds no finding open that only such a rewrite could fix.
+  Pr-review does the same.
+  Each round's PR reviewer brief gets `pushedReviewNote("post")`,
+  which says no finding it posts may ask for a commit already pushed to the branch on GitHub to be reworded, amended, squashed or otherwise rewritten.
+  Its fix pass runs `keepPushed` after the addresser's session ends and before `keepLock`,
+  and when that put rewritten work back, the next round's reviewer brief carries the note naming the rewritten commits as `rewroteNote`, under "Edits the factory undid".
   Understand and specify skip the lock restore,
   since no lock exists until sign-off and `restoreLock` throws on an empty file list.
   Every brief from red on,
