@@ -3328,6 +3328,40 @@ Feature: Export invoices to CSV
 
     It claims no item a standby may already be taking over.
 
+    A lock session can still end after that check, partway through a tick (PBI 582).
+
+    So the holder runs each claim's transaction on its lock connection,
+
+    in the very session that holds the worker lock.
+
+    When Postgres ends that session, it ends the claim with it:
+
+    the claim can't commit,
+
+    its row lock on the item goes at once,
+
+    and the worker launches no cell for it.
+
+    A claim and the lock check's query take turns on the lock connection.
+
+    A claim that pins a run can wait a while on GitHub,
+
+    so the lock check waits at most 5 seconds for its turn.
+
+    If a claim still holds the connection by then,
+
+    the check skips its query on the connection and counts the connection as live,
+
+    and it asks Postgres through the pool whether the session still holds the lock.
+
+    So while a claim runs, a dead lock connection shows up through that question
+
+    or through the connection's own events, not through the check's query.
+
+    A slow GitHub doesn't hold up the lock check.
+
+    An item that was Queued before a takeover is therefore free for the new holder's first tick.
+
     A standby logs each step of a takeover with the time on its own clock:
 
     the retry that found the lock free,
