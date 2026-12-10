@@ -1275,7 +1275,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const lost = await git.onTopOf(tip);
     if (!lost.length) return "";
     const named = lost.map((c) => `${c.sha.slice(0, 7)} "${c.subject}"`).join(", ");
-    const note = `The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already pushed to the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, as one new commit with its files unchanged, so the push is a fast-forward. ${lost.length === 1 ? "That commit stays" : "Those commits stay"} on the branch as ${lost.length === 1 ? "it was" : "they were"}, message and all.`;
+    const note = `The agent rewrote ${lost.length === 1 ? "a commit" : "commits"} already pushed to the branch on GitHub: ${named}. The factory put the agent's work back on top of the branch's tip on GitHub, ${tip.slice(0, 7)}, with its files unchanged, so the push is a fast-forward. Any of its changes that tip lacks go in the stage's next commit; when the files already match that tip, no new commit is made. ${lost.length === 1 ? "That commit stays" : "Those commits stay"} on the branch as ${lost.length === 1 ? "it was" : "they were"}, message and all.`;
     if (current) (current.notes ??= []).push(note);
     return note;
   };
