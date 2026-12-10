@@ -34,11 +34,11 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renam
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
+import { LOCK_CHECK_MS, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
-import { moved, onFakeClocks } from "../support/worker-clocks.ts";
+import { moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
 /** Long enough for 20 runs of the takeover scenario back to back. */
@@ -492,10 +492,14 @@ function newsThrough(): NewsWay | undefined {
   return String(run) === only ? way : undefined;
 }
 
+/** The way the news of the lost lock is let through in the scenario, when it is. */
+const newsWays = new WeakMap<object, NewsWay>();
+
 Before({ tags: "@pbi-157" }, function () {
   if (fault(this) !== "first-keeps-working") return;
   const world = this;
   const through = newsThrough();
+  if (through) newsWays.set(world, through);
   const proto = pg.Client.prototype as unknown as Patched;
   patched = { query: proto.query, emit: proto.emit };
   const original = patched;
@@ -556,6 +560,15 @@ Before({ tags: "@pbi-157" }, function () {
     }
     return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
   } as pg.Client["emit"];
+});
+
+// Let through by pg_locks, the news reaches the first worker only at its next lock check or tick, which its fake clock
+// sets (PBI 396). #157's Then that it exits waits in real time and moves no clock, so once its lock connection is
+// ended the clocks are moved on until it has exited, by no more than two of its lock checks.
+AfterStep({ tags: "@pbi-157", ...long }, async function ({ pickleStep }) {
+  if (newsWays.get(this) !== "pg_locks" || pickleStep.text !== LOSS_STEP) return;
+  const first = p157(this).workers.find((w) => w.name === "first");
+  await passWithin(this, 15_000, () => first?.exit !== undefined, 2 * LOCK_CHECK_MS);
 });
 
 After({ tags: "@pbi-157" }, async function () {

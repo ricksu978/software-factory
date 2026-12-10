@@ -10,7 +10,8 @@
 //   an error on its lock connection                         "error": the lock client's error, and a failed lock-client
 //                                                           query, reach the worker
 //   the end of its lock connection                          "end": the lock client's end reaches the worker
-//   Postgres no longer listing its lock session as holding  "pg_locks": the pool's check of pg_locks is answered truly
+//   Postgres no longer listing its lock session as holding  "pg_locks": the pool's check of pg_locks is answered truly,
+//                                                           and the clocks are moved on to the first worker's next check
 // "On run <i> only" sets PBI571_NEWS_RUN to i, and PBI571_RUN_COUNT to a file the inner runs count themselves in.
 //
 // The report of a run is the part of the script's output from the line naming that run, "run <i> of <n> passed" or
@@ -218,7 +219,8 @@ When("the owner reads the faults #376's steps list in `FAULTS`", function () {
   ctx(this).faults = [...FAULTS];
 });
 
-Then(/^`FAULTS` lists "(.*)", "(.*)" and "(.*)"$/, function (...names: string[]) {
+Then(/^`FAULTS` lists "(.*)", "(.*)" and "(.*)"$/, function (a: string, b: string, c: string) {
+  const names = [a, b, c];
   const listed = ctx(this).faults;
   assert.ok(listed, "`FAULTS` was never read");
   for (const n of names) assert.ok(listed.includes(n), `\`FAULTS\` lists ${JSON.stringify(listed)}, not "${n}"`);
