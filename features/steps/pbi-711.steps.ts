@@ -77,9 +77,6 @@ Before({ tags: "@pbi-711", ...long }, async function () {
   // PBI 17's running items take their leases from this clock, the real one the tick and the cell API run on.
   p17(this).now = new Date();
   p17(this).ticked = true;
-  // PBI 379's "green passes and cell ... ends its claim at the stage boundary" leaves whether the claim ended to the
-  // Thens: `item "A" is "Queued"` and its run resuming from self-review.
-  (this as { boundaryInThens?: boolean }).boundaryInThens = true;
   p89(this).runTick = async () => {
     await schedulerTick(this);
   };

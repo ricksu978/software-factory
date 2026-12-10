@@ -870,6 +870,19 @@ describe("scheduler", dbTest, () => {
     assert.equal(calls, 1);
   });
 
+  test("a bug item whose start fails isn't claimed again the same tick, while its break stands with no item charged (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 3");
+    const bug = await item("1", "Queued");
+    await standingBreak(bug, false);
+    const tried: string[] = [];
+    launcher.start = async (env) => {
+      tried.push(env.ITEM_ID);
+      throw new Error("docker is down");
+    };
+    await run();
+    assert.deepEqual(tried, [bug]);
+  });
+
   test("a start that fails moves the item out of InProgress, so the generation it handed out is never valid again", async () => {
     const id = await item("1", "Queued");
     launcher.start = async () => {

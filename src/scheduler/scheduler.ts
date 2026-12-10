@@ -714,8 +714,8 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * Damping). Nothing starts while usage is paused or any run waits for its usage reset, as spec §7 requires.
  * PBI 711: each item with an open factory PR keeps one slot until its PR closes, in claim order, and is claimed into it
  * once it can be. One blocked by an item it depends on lends that item its slot. The slots left take other work only
- * while the open factory PRs are below review_capacity. A pin
- * failure or a failed start ends the tick's other starts, so an item sent back to Queued is never claimed twice in one tick.
+ * while the open factory PRs are below review_capacity. Each item is tried at most once a tick, so one a pin failure or
+ * a failed start sent back to Queued is never claimed twice in one tick, and either ends the starts of other work.
  */
 async function startNext(d: TickDeps, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
@@ -745,13 +745,18 @@ async function startNext(d: TickDeps, result: TickResult) {
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the 60-minute cap is up. Read once per tick. PBI 711: a PR item's slot stays kept for it all the same.
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
-  // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work too.
-  while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result))) free--;
+  // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work too. With no
+  // such bug item, no claim is tried for one. A bug item this tick tried is never tried again in it, even one a failed
+  // start sent back to Queued.
+  const bugs = (await d.pool.query<{ id: string }>(
+    "select bug_item_id as id from main_break where cleared_at is null and bug_item_id is not null")).rows.map((r) => r.id);
+  if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result))) free--;
+  const tried = new Set([...skip, ...bugs]);
   const work = await prWork(d.pool);
   const share = shareSlots(free, work, policy.review_capacity);
   // A kept slot whose item can't be claimed now, InReview or waiting on CI, stays empty. Each item is tried once.
-  for (const id of share.kept) await startOne(d, { only: [id], skip }, result);
-  const others = new Set([...skip, ...work.map((w) => w.id)]);
+  for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
+  const others = new Set([...tried, ...work.map((w) => w.id)]);
   for (let free = share.others; free > 0; free--) {
     if (!(await startOne(d, { skip: others }, result))) return;
   }
