@@ -1429,7 +1429,13 @@ stateDiagram-v2
 
     it keeps that final stage,
 
-    and the factory queues a Retro on it in the same transaction (PBI 451).
+    and when at least one of its stages ran,
+
+    the factory queues a Retro on it in the same transaction (PBI 451).
+
+    A PBI that closes before any stage ran gets no Retro,
+
+    since its run holds nothing but readiness checks (PBI 710).
 
     The close,
 
@@ -1525,27 +1531,7 @@ stateDiagram-v2
 
     since each of its children gets one.
 
-    A PBI that ran no stage gets no Retro either (PBI 710).
-
-    One whose run holds readiness checks and no stage attempt,
-
-    as when the Product Owner withdraws it from the queue before any stage ran,
-
-    still closes at its final stage,
-
-    but has nothing to look back on,
-
-    so no Retro is queued for it and nothing is filed for it.
-
-    A Retro queued for such a PBI before this rule is settled by the worker's next sweep:
-
-    no agent call,
-
-    recorded as done,
-
-    and nothing filed or commented on.
-
-    It closes once every child it filed has closed:
+    A split parent closes once every child it filed has closed:
 
     Done when they all closed as Done,
 
@@ -1558,6 +1544,16 @@ stateDiagram-v2
     through <code>children_done</code> to Done as Done or Partially Done,
 
     and through <code>children_not_done</code> to Abandoned as Not Done.
+
+    A Retro queued before PBI 710 for a PBI that ran no stage
+
+    is settled by the worker's next sweep:
+
+    no agent call,
+
+    recorded as done,
+
+    and nothing filed or commented on.
 
     A close handled twice queues one Retro.
 
