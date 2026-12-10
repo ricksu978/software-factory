@@ -734,12 +734,15 @@ async function startNext(d: TickDeps, result: TickResult) {
     while (await startOne(d, { bugOnly: true, skip }, result));
     return;
   }
-  const work = await prWork(d.pool);
-  const share = shareSlots(policy.current_wip - counts.running, work, policy.review_capacity);
-  if (!share.kept.length && !share.others) return;
+  let free = policy.current_wip - counts.running;
+  if (free <= 0) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the 60-minute cap is up. Read once per tick. PBI 711: a PR item's slot stays kept for it all the same.
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+  // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work too.
+  while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result))) free--;
+  const work = await prWork(d.pool);
+  const share = shareSlots(free, work, policy.review_capacity);
   // A kept slot whose item can't be claimed now, InReview or waiting on CI, stays empty. Each item is tried once.
   for (const id of share.kept) await startOne(d, { only: [id], skip }, result);
   const others = new Set([...skip, ...work.map((w) => w.id)]);

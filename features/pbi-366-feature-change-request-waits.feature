@@ -15,6 +15,9 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
   In each scenario, item "482" titled "Hold empty orders" is an issue in the repo "acme/widgets". Its request asks
   to change "features/pbi-482-orders.feature" because "An empty order is held, not refused". Scenarios tagged @db
   need Postgres, which each test starts for itself, so cells and CI both run them.
+  PBI 711 changed what review capacity counts: open factory PRs, so an item in FeatureChangeRequest counts toward it
+  only while its PR is open. Its scenarios replaced the ones here in which such an item with no PR filled review
+  capacity on its own, and an answered sign-off or a priority-1 item got past the brake it held on.
 
   Rule: An item in FeatureChangeRequest holds no WIP slot
 
@@ -43,15 +46,6 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       And Floor shows "3 of 3 waiting"
 
     @ac-1 @db
-    Scenario: An item in FeatureChangeRequest alone fills a review capacity of 1
-      Given a factory with WIP 1 and a review capacity of 1
-      And item "482" moved to FeatureChangeRequest 1 hour ago
-      And item "B" is queued
-      When the scheduler ticks
-      Then no cell starts
-      And item "B" is "Queued"
-
-    @ac-1 @db
     Scenario: Each item in FeatureChangeRequest counts once toward review capacity
       Given a factory with WIP 1 and a review capacity of 3
       And item "482" moved to FeatureChangeRequest 1 hour ago
@@ -60,26 +54,6 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       When the scheduler ticks
       Then a cell starts for item "B"
       And Floor shows "2 of 3 waiting"
-
-    @ac-1 @db
-    Scenario: An answered sign-off still resumes while an item in FeatureChangeRequest holds the brake on
-      Given a factory with WIP 2 and a review capacity of 1
-      And item "482" moved to FeatureChangeRequest 1 hour ago
-      And item "S" waits for a sign-off that has been answered
-      And item "B" is queued
-      When the scheduler ticks
-      Then a cell starts for item "S"
-      And item "B" is "Queued"
-
-    @ac-1 @db
-    Scenario: A priority-1 item still gets past the brake an item in FeatureChangeRequest holds on
-      Given a factory with WIP 2 and a review capacity of 1
-      And item "482" moved to FeatureChangeRequest 1 hour ago
-      And item "P" is queued with priority 1
-      And item "B" is queued with priority 2
-      When the scheduler ticks
-      Then a cell starts for item "P"
-      And item "B" is "Queued"
 
     @ac-1 @db
     Scenario: An item whose request the owner has decided no longer counts, while one still waiting does
@@ -182,15 +156,14 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       And Floor shows "1 of 3 waiting"
 
     @ac-1 @db
-    Scenario: An item that has waited 30 days stays in FeatureChangeRequest and still holds the brake on
+    Scenario: An item that has waited 30 days stays in FeatureChangeRequest and still holds no slot
       Given a factory with WIP 1 and a review capacity of 1
       And item "482" moved to FeatureChangeRequest 30 days ago
       And item "482" got its day-2 and day-4 reminders
       And item "B" is queued
       When the scheduler ticks
       Then item "482" is "FeatureChangeRequest"
-      And no cell starts
-      And item "B" is "Queued"
+      And a cell starts for item "B"
 
     @ac-1 @db
     Scenario: An item waiting in SignOff past 5 days is still abandoned, while one in FeatureChangeRequest as long is not

@@ -380,6 +380,7 @@ A task that touches one of them follows this section and does not restate it.
    A PR item that depends on an item the factory holds keeps no slot,
    so the dependency takes it,
    and a dependency keeps one only while it's claimable.
+   `tick` first claims a standing break's bug item into a free slot (PBI 255).
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
    A slot kept for an InReview item or one waiting on CI stays empty.
