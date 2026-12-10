@@ -3520,6 +3520,23 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
   });
 
+  test("a PR review addresser that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+    let reviews = 0;
+    const h = harness({ nextStage: "open-pr", script: (a) => {
+      if (a.agent === "factory-pr-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: '{"finding":"The last commit\'s message names a PBI.","path":"app.txt","line":1}\nOPEN: 1' };
+      }
+      if (a.agent === "factory-pr-addresser") git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+    } });
+    await h.run();
+    const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer");
+    assert.match(first!.prompt, /## Commits already on GitHub/);
+    assert.match(first!.prompt, /No finding you post may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
+    assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
+  });
+
   test("a merge pass that rebases the branch onto the base is told pushed commits stay, and its push is a fast-forward", async () => {
     let pushed = "";
     const h = harness({ conflict: true, script: (a, stage) => {

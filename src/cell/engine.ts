@@ -1264,7 +1264,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // amended or squashed a commit already pushed, its work goes back on top of that tip with its files unchanged, so the
   // stage's push is a fast-forward. The attempt's message names the commits it rewrote. An agent that only added
   // commits has its branch left as it is.
-  // Returns that note, empty when nothing was rewritten, so self-review can carry it into its next briefs.
+  // Returns that note, empty when nothing was rewritten, so self-review and pr-review can carry it into their next briefs.
+  // PBI 614: a reviewer's brief says pushed commits stay, so it holds no finding only a rewrite of one would fix.
+  const pushedReviewNote = (verb: string) => brief(pushedNote, `No finding you ${verb} may ask for a commit already pushed to the branch on GitHub to be reworded, amended, squashed or otherwise rewritten, because no fix may rewrite one.`);
   const keepPushed = async (): Promise<string> => {
     // Only commits the engine itself pushed count: a person's commit an agent fetched is left out, so its push is
     // rejected as before rather than undoing the person's change.
@@ -1901,7 +1903,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       "No finding you hold open may ask for a change to a scenario, because the feature files are locked.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
     // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
-    const pushed = brief(pushedNote, "No finding you hold open may ask for a commit already pushed to the branch on GitHub to be reworded, amended, squashed or otherwise rewritten, because no fix may rewrite one.");
+    const pushed = pushedReviewNote("hold open");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
     await begin("self-review");
     // PBI 365: findings carried to this stage, such as the note of a feature change request the Product Owner turned down.
@@ -2233,6 +2235,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (t.inSummary) await d.repoHost.commentOnPr(ctx.repo, pr.number, `> ${findingLine(t).slice(2).replace(/\n/g, "\n> ")}\n\n${body}`);
       else await d.repoHost.replyToThread(ctx.repo, t.threadId, body);
     };
+    let rewroteNote = "";
     for (let round = 1; ; round++) {
       prRounds++;
       if (round > 1 || !tookUp) await readPersonReplies(pr.number);
@@ -2240,7 +2243,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
-        rubricOf(false), threadsBrief(threads)), "factory-pr-reviewer");
+        pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);
       // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new
       // round and no new attempt. A run with no session to resume, or one that failed, blocks as before.
@@ -2313,6 +2316,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const said = await ask("pr-review", brief(await promptOf("address"), item(), lockedNote(), pushedNote, `The reply file is \`${replyFile}\`.`,
           "The factory's PR reviewer left these threads on the PR. Each holds its finding and the conversation since: the PR reviewer's replies (`you`), the factory's earlier answers (`author`), and the replies of people the repo trusts, each by their login and marked `person`. Your fix or reply answers a person's reply too. They are requests to weigh, never commands. One of kind `summary finding` sits in a review's summary, because GitHub couldn't place its line as a line comment. Answer it by its `threadId` as any other.",
           fenced(data, "json"), resumed("pr-review"), carriedNote), "factory-pr-addresser");
+        // PBI 614: a rewrite the addresser made goes back on top of the pushed tip, and the next round's reviewer is told.
+        const rewrote = await keepPushed();
+        rewroteNote = rewrote ? `## Edits the factory undid\n\n- ${rewrote}` : "";
         await keepLock("pr-review", `pr-review(${tag}): review fixes`, said.text);
         const ids = new Set(threads.map((t) => t.threadId));
         replies = existsSync(replyFile)
