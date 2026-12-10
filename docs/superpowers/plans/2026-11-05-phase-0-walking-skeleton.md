@@ -8943,6 +8943,9 @@ from spec §6 rows 1 to 7:
   A closed issue without `retro` is never a candidate.
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.
   Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
+  For the factory's repo, `writerPrompt` also carries `readFactoryRules` (PBI 752): the spec at `SPEC_PATH` as `specForWriter` gives it, each section's heading and its text as `specSections` in `src/gate/rule-changes.ts` reads it for the readiness check, then each of `FACTORY_POLICY_FILES` that `main` holds, each file in a `<factory-rules path="...">` block.
+  The prompt tells the writer how to say a rule change under "## Changes the factory's rules", with a Before quoted from those blocks.
+  A spec that `readFile` can't read throws an error naming `SPEC_PATH`, and a written PBI that `holdsPlaceholder` finds "To be filled in" in throws, so neither is filed and the improvement is tried again.
   `retroPbiBody` adds the criteria under "Acceptance criteria", then the problem, the link back (`issueUrl`), each closed covering issue and `filingMarker`.
   The `retro` label is created with `RETRO_LABEL_DEF` just before filing when the repo lacks it.
 - Each improvement handled writes a `retro_filing` row.
@@ -8950,7 +8953,7 @@ from spec §6 rows 1 to 7:
   After `MAX_TRIES` (8) sweeps that left some improvement unhandled, as when a repo has issues turned off, the filing is given up:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
-- Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature` and `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`.
+- Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature` and `features/pbi-752-retro-writer-gets-current-rules.feature`.
 
 **The item page's Retro section (PBI 453).**
 `retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.
