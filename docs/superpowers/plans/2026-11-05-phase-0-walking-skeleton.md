@@ -1308,8 +1308,10 @@ A task that touches one of them follows this section and does not restate it.
       whose `why` is the answer's `error`,
       and any other 4xx fails at once with its status and body,
       as before.
-      PBI 784: when the `/stage` report that ends an attempt is `Refused`,
-      the engine's `end` throws `ReportRefused`,
+      PBI 784: when an attempt's `started` `/stage` report,
+      or the one that ends it,
+      is `Refused`,
+      the engine's `begin` or `end` throws `ReportRefused`,
       and the claim's exit reports the attempt `failed` with no `retryCarry`,
       `ciPending` or other part of the turned-down report,
       best effort,

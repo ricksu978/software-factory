@@ -7778,7 +7778,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
-    When the cell API turns down a stage report that ends an attempt with 400,
+    When the cell API turns down an attempt's <code>started</code> stage report,
+    or the one that ends it,
+    with 400,
     the report changed nothing,
     and sending it again would get the same answer (PBI 784).
     The cell reports the attempt failed instead,
