@@ -25,6 +25,8 @@ export async function ciWaits(c: pg.Pool | pg.PoolClient, now: Date): Promise<Ci
   return rows.map((r) => ({ itemId: r.id, repo: repoName(r.repo_url), sha: r.sha, since: r.since }));
 }
 
+type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">;
+
 /**
  * The items of ciWaits on whose commit CI is still running, as the repo host answers now. CI that passed, failed or
  * was cancelled lets the item be claimed, and its claim reads the answer. No checks on the commit yet holds the item for
@@ -33,22 +35,51 @@ export async function ciWaits(c: pg.Pool | pg.PoolClient, now: Date): Promise<Ci
  * A failure while other checks on the commit still run is CI still running too: the host answers failure as soon as
  * one check fails, and the claim waits for every check to finish before it re-runs the failed ones.
  */
-export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> | undefined, now: Date): Promise<Set<string>> {
+export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader | undefined, now: Date): Promise<Set<string>> {
+  if (!repoHost) return new Set();
+  return heldOnCi(await ciWaits(c, now), repoHost, now);
+}
+
+/** What CI on one commit says for the items waiting on it: still running, no checks yet, or neither (or unread). */
+type CiOnCommit = "running" | "none" | "free";
+
+/**
+ * PBI 728: the items of `waits` that CI holds back. Every commit is read at once, once per repo and commit however many
+ * items wait on it, so a slow host costs about one answer, not one per item. A read that fails frees only the items on
+ * its commit.
+ */
+export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): Promise<Set<string>> {
+  const byCommit = new Map<string, CiWait[]>();
+  for (const w of waits) {
+    const key = `${w.repo}@${w.sha}`;
+    byCommit.set(key, [...(byCommit.get(key) ?? []), w]);
+  }
+  const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId)) })));
   const out = new Set<string>();
-  if (!repoHost) return out;
-  for (const w of await ciWaits(c, now)) {
-    const status = await repoHost.checksOnSha(w.repo, w.sha).catch((e: unknown) => {
-      console.error(`reading CI on ${w.sha} for item ${w.itemId} failed, so the item isn't held back for it:`, e);
-      return null;
-    });
-    if (status === "pending" || (status === "none" && now.getTime() - w.since.getTime() < NONE_AFTER_MS)) out.add(w.itemId);
-    else if (status === "failure") {
-      const checks = await repoHost.ciChecksOnSha(w.repo, w.sha).catch((e: unknown) => {
-        console.error(`reading the checks on ${w.sha} for item ${w.itemId} failed, so the item isn't held back for them:`, e);
-        return null;
-      });
-      if (checks?.some((x) => x.conclusion === "pending")) out.add(w.itemId);
+  for (const { ws, ci } of answers) {
+    for (const w of ws) {
+      if (ci === "running" || (ci === "none" && now.getTime() - w.since.getTime() < NONE_AFTER_MS)) out.add(w.itemId);
     }
   }
   return out;
+}
+
+async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string[]): Promise<CiOnCommit> {
+  const who = `item${items.length > 1 ? "s" : ""} ${items.join(", ")}`;
+  try {
+    const status = await repoHost.checksOnSha(repo, sha);
+    if (status === "pending") return "running";
+    if (status === "none") return "none";
+    if (status !== "failure") return "free";
+  } catch (e) {
+    console.error(`reading CI on ${sha} for ${who} failed, so it isn't held back for it:`, e);
+    return "free";
+  }
+  try {
+    const checks = await repoHost.ciChecksOnSha(repo, sha);
+    return checks?.some((x) => x.conclusion === "pending") ? "running" : "free";
+  } catch (e) {
+    console.error(`reading the checks on ${sha} for ${who} failed, so it isn't held back for them:`, e);
+    return "free";
+  }
 }
