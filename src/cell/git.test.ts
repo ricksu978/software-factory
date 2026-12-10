@@ -51,6 +51,69 @@ describe("shellGit", () => {
     assert.equal(await g.branchHead(), pushed);
   });
 
+  test("onTopOf puts reworded work back on the branch's tip, with its files unchanged, for one new commit (PBI 614)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    const first = commit(work, "b.txt", "tests\n");
+    assert.equal(await g.pushedTip(), null);
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    assert.equal(await g.pushedTip(), tip);
+    git(work, "commit", "-q", "--amend", "-m", "b.txt, reworded");
+    commit(work, "c.txt", "pass\n");
+    writeFileSync(join(work, "d.txt"), "not committed\n");
+    const tree = git(work, "rev-parse", "HEAD^{tree}");
+    const lost = await g.onTopOf(tip);
+    assert.deepEqual(lost, [{ sha: first, subject: "b.txt" }]);
+    assert.equal(git(work, "rev-parse", "HEAD"), tip);
+    assert.equal(git(work, "write-tree"), tree);
+    await g.commitAll("green: implementation");
+    assert.equal(git(work, "log", "--format=%s", `${tip}..HEAD`), "green: implementation");
+    assert.equal(git(work, "diff", "--name-only", tip, "HEAD"), "c.txt\nd.txt");
+  });
+
+  test("onTopOf adds no commit that deletes later pushed work when an earlier pushed commit was reworded (PBI 614)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    commit(work, "a.txt", "red\n");
+    commit(work, "b.txt", "green\n");
+    commit(work, "c.txt", "review fix\n");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    const [c, b, a] = git(work, "rev-list", "HEAD").split("\n");
+    const a2 = git(work, "commit-tree", `${a}^{tree}`, "-p", `${a}^`, "-m", "a.txt, reworded");
+    const b2 = git(work, "commit-tree", `${b}^{tree}`, "-p", a2, "-m", "b.txt");
+    const c2 = git(work, "commit-tree", `${c}^{tree}`, "-p", b2, "-m", "c.txt");
+    git(work, "reset", "-q", "--soft", c2);
+    assert.equal((await g.onTopOf(tip)).length, 3);
+    await g.commitAll("self-review: fixes");
+    assert.equal(git(work, "rev-parse", "HEAD"), tip);
+  });
+
+  test("onTopOf names every commit a squash rewrote and leaves HEAD at the tip when the files match it (PBI 614)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    const a = commit(work, "b.txt", "one\n");
+    const b = commit(work, "c.txt", "two\n");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    git(work, "reset", "-q", "--soft", "HEAD~2");
+    git(work, "commit", "-q", "-m", "squashed");
+    assert.deepEqual((await g.onTopOf(b)).map((c) => c.sha), [a, b]);
+    assert.equal(git(work, "rev-parse", "HEAD"), b);
+  });
+
+  test("onTopOf changes nothing when the agent only added commits (PBI 614)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const tip = git(work, "rev-parse", "HEAD");
+    commit(work, "b.txt", "one\n");
+    git(work, "commit", "-q", "--amend", "-m", "b.txt, amended");
+    const head = git(work, "rev-parse", "HEAD");
+    assert.deepEqual(await g.onTopOf(tip), []);
+    assert.equal(git(work, "rev-parse", "HEAD"), head);
+  });
+
   test("fetchBase fetches the base and returns the commit it fetched", async () => {
     const { pusher, work } = repos();
     const b1 = commit(pusher, "b.txt", "base\n");
