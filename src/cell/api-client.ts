@@ -5,7 +5,7 @@ import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
-import type { CellContext } from "./engine.ts";
+import type { CellContext, GateRun } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr } from "../core/ci-wait.ts";
@@ -15,6 +15,19 @@ export const CALL_TIMEOUT_MS = 90_000;
 
 export class LeaseLost extends Error {
   override name = "LeaseLost";
+}
+
+/**
+ * The cell API turned a call down with 400 (PBI 784): the call is wrong as sent, so sending it again gets the same
+ * answer. `why` is the cell API's reason, its `error`, or the answer's text when it names none.
+ */
+export class Refused extends Error {
+  override name = "Refused";
+  readonly why: string;
+  constructor(message: string, why: string) {
+    super(message);
+    this.why = why;
+  }
 }
 
 /** CI's verdict on a commit, as the cell API answers it. `cancelled` neither failed nor passed (PBI 423). */
@@ -46,6 +59,11 @@ export type StageReport = {
    */
   retryCarry?: { tried: number; findings: string[] };
   /**
+   * PBI 680: set on Green's passed attempt whose gate passed: the commit, the gate's commands and the scenarios that
+   * passed and failed. The next claim's context hands each back as `gateRuns`, for self-review's brief.
+   */
+  gateRun?: GateRun;
+  /**
    * PBI 423: set on a stopped attempt whose wait on CI a later push to the branch ended, cancelling the run on the
    * commit the attempt pushed: the branch's head on origin then. The report ends the claim, and the item goes back to
    * Queued at the same stage, whose next claim starts from that commit.
@@ -58,7 +76,15 @@ export type StageReport = {
    * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
    */
   ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
+  /**
+   * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
+   * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
+   * when the gate ran in CI, the attempt's message names the check and its URL for Floor.
+   */
+  gate?: GateLine[];
 };
+/** PBI 550: one line of Green's gate, the repo's command for it, and its verdict. */
+export type GateLine = { line: "bdd.run" | "commands.test" | "commands.lint"; command: string; status: "passed"; reason: string };
 /** PBI 292: a CI failure on a commit a stage pushed, as Green gets it back to fix. */
 export type { CiFailure };
 export type TransitionBody = {
@@ -128,6 +154,17 @@ export type HttpDeps = {
   sleep?: (ms: number) => Promise<void>;
 };
 
+/** The `error` a cell API answer names, or its text when it names none. */
+function reasonOf(text: string): string {
+  try {
+    const error = (JSON.parse(text) as { error?: unknown } | null)?.error;
+    if (typeof error === "string") return error;
+  } catch {
+    // Not JSON: the text is the reason.
+  }
+  return text;
+}
+
 export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: string; generation: number }, deps: HttpDeps = {}): HttpCellApi {
   const fetch = deps.fetch ?? globalThis.fetch;
   const base = `${cfg.controlUrl.replace(/\/$/, "")}/internal/cells/${encodeURIComponent(cfg.runId)}`;
@@ -147,6 +184,10 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     }
     if (res.status === 409) throw new LeaseLost(`${method} ${path}: the lease generation moved on`);
     if (res.status >= 500) throw new Transient(`${method} ${path}: ${res.status} ${await res.text().catch(() => "")}`);
+    if (res.status === 400) {
+      const text = await res.text().catch(() => "");
+      throw new Refused(`${method} ${path}: 400 ${text}`, reasonOf(text));
+    }
     if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
     return res.json();
   };

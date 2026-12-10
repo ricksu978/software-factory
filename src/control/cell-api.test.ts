@@ -402,6 +402,7 @@ describe("cell API", dbTest, () => {
       trustedLogins: [],
       stageAttempts: { specify: 2 },
       failedCiHeads: [],
+      gateRuns: [],
       effort: "medium",
       resume: null,
       retry: null,
@@ -565,6 +566,29 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.nextStage, "pr-review");
     assert.deepEqual(ctx.ciWait, { stageId: "pr-review", sha: "f1x0001", since });
     assert.equal(ctx.resume, null);
+  });
+
+  test("Green's stop on running CI keeps its retry carry, and the next claim gets it with the wait (PBI 550)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 2, status: "started" })).status, 200);
+    const since = "2026-11-06T09:55:00.000Z";
+    const retryCarry = { tried: 1, findings: ["the check \"ci\" failed"] };
+    assert.equal((await post("/stage", { stageId: "green", attempt: 2, status: "stopped", ciPending: { sha: "f1x0001", since }, retryCarry, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "green", sha: "f1x0001", since });
+    assert.deepEqual(ctx.retry, { stageId: "green", ...retryCarry });
+  });
+
+  test("a stopped attempt with no ciPending stores no retry carry", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "stopped", retryCarry: { tried: 1, findings: [] } })).status, 200);
+    const s = (await db.pool.query("select retry_carry from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.equal(s.retry_carry, null);
   });
 
   test("address's ciPending names the threads its addresser fixed, and the next claim's wait hands them back (PBI 515)", async () => {
@@ -871,6 +895,35 @@ describe("cell API", dbTest, () => {
     const a = { sha: "c0ffee3", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/2", failingTests: [] }] };
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, ci_failure) values ($1, 'open-pr', 1, 'failed', $2)", [cell.runId, JSON.stringify(a)]);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [a]);
+  });
+
+  test("context hands the next claim each gate run Green's passed attempts reported, oldest first (PBI 680)", async () => {
+    const cell = await claimed("green");
+    const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt, status, model: "m", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const a = { sha: "c0ffee1", commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 };
+    // PBI 550: a gate CI ran keeps its checks.
+    const b = { ...a, sha: "c0ffee2", passed: 0, ci: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/3" }] };
+    await report(1, "started");
+    assert.equal((await report(1, "passed", { gateRun: a })).status, 200);
+    await report(2, "started");
+    assert.equal((await report(2, "passed", { gateRun: b })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, [a, b]);
+  });
+
+  test("a gate run on any report but a passed one is kept nowhere, and a malformed one is turned down (PBI 680)", async () => {
+    const cell = await claimed("green");
+    const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt, status, model: "m", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const a = { sha: "c0ffee1", commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 };
+    await report(1, "started");
+    assert.equal((await report(1, "failed", { gateRun: a })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, []);
+    await report(2, "started");
+    for (const bad of [{ ...a, sha: "" }, { ...a, commands: "npm test" }, { ...a, passed: -1 }, { ...a, failed: 1.5 }, { ...a, ci: [{ name: "ci" }] }, "x"]) {
+      assert.equal((await report(2, "passed", { gateRun: bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, []);
   });
 
   test("context hands the next claim the tries and findings of a failed attempt that ended its claim at the attempt boundary (PBI 393)", async () => {

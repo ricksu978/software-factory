@@ -21,6 +21,7 @@ import { parseGitHubWebhook } from "../../src/adapters/github/backlog.ts";
 import { freePort, scenarioPorts, type ScenarioPorts } from "../../src/bdd/ports.ts";
 import { main as apiMain } from "../../src/api/main.ts";
 import { main as bffMain } from "../../src/bff/main.ts";
+import { keepProcess } from "../../src/bdd/scenario-processes.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const repo = process.cwd();
@@ -84,14 +85,14 @@ type Ctx = {
   backOn?: { url: string; reply: Outcome };
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi281?: Ctx };
   w.pbi281 ??= { childOut: "", replies: [], deliveries: [], jar: new Map(), ports: scenarioPorts(world) };
   return w.pbi281;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const failed = (o: Outcome | undefined): o is { error: string } | undefined => !o || "error" in o;
+export const failed = (o: Outcome | undefined): o is { error: string } | undefined => !o || "error" in o;
 
 After({ tags: "@pbi-281", ...long }, async function () {
   const c = ctx(this);
@@ -156,14 +157,14 @@ function cookieHeader(c: Ctx, url: string): Record<string, string> {
 }
 
 /** A browser's GET: its cookies for that host go along, and the cookies it's given are kept. */
-async function browse(c: Ctx, url: string, opts: { method?: string; headers?: Record<string, string>; body?: Buffer } = {}): Promise<Outcome> {
+export async function browse(c: Ctx, url: string, opts: { method?: string; headers?: Record<string, string>; body?: Buffer } = {}): Promise<Outcome> {
   const r = await send(url, { ...opts, headers: { ...cookieHeader(c, url), ...(opts.headers ?? {}) } });
   if (!failed(r)) remember(c, url, r);
   return r;
 }
 
 /** Follows redirects as a browser does, keeping each host's cookies, until a page that isn't a redirect. */
-async function follow(c: Ctx, url: string, first?: Outcome): Promise<{ url: string; reply: Outcome }> {
+export async function follow(c: Ctx, url: string, first?: Outcome): Promise<{ url: string; reply: Outcome }> {
   let at = url;
   let r = first ?? (await browse(c, at));
   for (let hops = 0; hops < 20 && !failed(r) && r.status >= 300 && r.status < 400 && r.headers.location; hops++) {
@@ -184,7 +185,7 @@ async function answers(port: number): Promise<boolean> {
   return (await on("127.0.0.1")) || (await on("::1"));
 }
 
-function describeOutcome(o: Outcome | undefined): string {
+export function describeOutcome(o: Outcome | undefined): string {
   if (!o) return "no call was made";
   if ("error" in o) return `the call failed: ${o.error}`;
   return `status ${o.status}`;
@@ -395,6 +396,8 @@ When("the BFF starts", long, async function () {
     env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", ...c.bffEnv },
   });
   c.child = child;
+  // PBI 468: the scenario and the run both end this BFF, so a dead cucumber-js doesn't leave it on port 7400.
+  keepProcess(child);
   child.stdout.setEncoding("utf8").on("data", (d: string) => (c.childOut += d));
   child.stderr.setEncoding("utf8").on("data", (d: string) => (c.childOut += d));
   child.once("exit", (code) => (c.childExit = { code }));
@@ -958,7 +961,7 @@ Then("I'm sent to Keycloak's sign-in page on port {int}", function (port: number
   assert.match(c.page.reply.body.toString("utf8"), /id="kc-form-login"|name="password"/, "the page isn't Keycloak's sign-in form");
 });
 
-function testOwner(): { username: string; password: string } {
+export function testOwner(): { username: string; password: string } {
   const realm = JSON.parse(readFileSync(join(repo, "aspire-apphost", "keycloak", "factory-realm.json"), "utf8")) as {
     users?: { username?: string; credentials?: { type?: string; value?: string }[] }[];
   };

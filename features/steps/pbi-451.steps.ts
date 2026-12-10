@@ -30,7 +30,8 @@
 //   started does. A call nothing is scripted for ends in an API error.
 // - The sweep runs every Retro due in the database, so each scenario starts with none waiting.
 // - Retros recorded are retrosOf's, calls recorded are retroCalls's, and a Retro waiting to finish or to be tried
-//   again is retroWaiting's: waiting to be tried again means at least one call was made for it.
+//   again is retroWaiting's: waiting to be tried again means at least one call was made for it. A recorded Retro whose
+//   filing (PBI 452) is neither finished nor given up is waiting to be tried again as well (PBI 752).
 import { After, Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
@@ -183,7 +184,45 @@ export async function sweep(world: object): Promise<void> {
   await Promise.race([run, c.hung]);
 }
 
-async function addItem(world: object, title: string, state: string): Promise<{ id: string; ext: string }> {
+/** The stage id of a record's stage, as the SOP names it: "Self Review" is "self-review". */
+const stageId = (stage: string) => stage.trim().toLowerCase().replace(/\s+/g, "-");
+
+/**
+ * Gives the item a stage attempt for each record of a stage the SOP runs (PBI 710), in its latest run, which is opened
+ * when it has none. A readiness check, a question or a CI re-run is no stage attempt. "Green attempt 2 transcript" is
+ * Green's second attempt, and a record naming no attempt, such as a review round's findings, is its stage's first.
+ */
+export async function ranStages(itemId: string, records: RetroRecord[]): Promise<void> {
+  const runId = (await pool().query<{ id: string }>(
+    "select id from run where item_id = $1 order by run_number desc, started_at desc limit 1", [itemId],
+  )).rows[0]?.id ?? (await openRunOf(itemId));
+  const seen = new Set<string>();
+  for (const r of records) {
+    if (/^(readiness|ci|needsinput|signoff)$/i.test(r.stage.replace(/\s+/g, ""))) continue;
+    const attempt = Number(/attempt (\d+)/.exec(r.record)?.[1] ?? 1);
+    const key = `${stageId(r.stage)}#${attempt}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await pool().query(
+      "insert into stage_run (run_id, stage_id, attempt, status, ended_at) values ($1, $2, $3, 'passed', now())",
+      [runId, stageId(r.stage), attempt],
+    );
+  }
+}
+
+/** Opens a run for the item with no stage attempt in it, and gives back its id. */
+export async function openRunOf(itemId: string): Promise<string> {
+  const n = (await pool().query<{ n: number }>("select coalesce(max(run_number), 0)::int + 1 as n from run where item_id = $1", [itemId])).rows[0].n;
+  return (await pool().query<{ id: string }>(
+    "insert into run (item_id, run_number, config_sha, sop_version, scenarios_sha) values ($1, $2, 'pinned', 'default@1', 'scen') returning id",
+    [itemId, n],
+  )).rows[0].id;
+}
+
+/** A stage attempt a scenario's item ran when the scenario names none: Green's first, the record readableRows cites. */
+const ONE_STAGE: RetroRecord[] = [{ stage: "Green", record: "Green attempt 1 transcript" }];
+
+async function addItem(world: object, title: string, state: string, records: RetroRecord[] = ONE_STAGE): Promise<{ id: string; ext: string }> {
   const c = ctx(world);
   const ext = await c.board.seed({ title, labels: [OPT_IN_LABEL], status: "In Progress" });
   const id = (await pool().query<{ id: string }>(
@@ -191,6 +230,8 @@ async function addItem(world: object, title: string, state: string): Promise<{ i
   )).rows[0].id;
   const it = { id, ext };
   c.items.set(title, it);
+  // Every item this feature closes was worked on, so it ran at least one stage and gets its Retro (PBI 710).
+  if (state !== "Split") await ranStages(id, records);
   return it;
 }
 
@@ -226,7 +267,7 @@ export async function newSource(world: object): Promise<void> {
 }
 
 // PBI 452 and PBI 453 run on the same close path and Retro sweep, so their scenarios get this set-up too.
-Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453", ...long }, async function () {
+Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752", ...long }, async function () {
   const db = await testDb();
   assert.ok(db, "src/store/test-db.ts doesn't exist");
   // A worker's scenarios share its database one at a time, and the sweep runs every Retro due in it. Retros an earlier
@@ -237,7 +278,7 @@ Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453", ...long }, async function () 
   onTimeSet.push(told);
 });
 
-After({ tags: "@pbi-451 or @pbi-452 or @pbi-453", ...long }, async function () {
+After({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752", ...long }, async function () {
   const c = ctx(this);
   c.release();
   await Promise.all(c.sweeps);
@@ -259,8 +300,9 @@ Given("the Retro agent runs on the model {string}", function (model: string) {
 });
 
 Given("an item {string} whose run has these records:", long, async function (title: string, table: DataTable) {
-  await addItem(this, title, "Accepted");
-  ctx(this).records.set(title, table.hashes().map((r) => ({ stage: r.stage, record: r.record })));
+  const records = table.hashes().map((r) => ({ stage: r.stage, record: r.record }));
+  await addItem(this, title, "Accepted", records);
+  ctx(this).records.set(title, records);
 });
 
 Given("{string} is at Human Review", long, async function (title: string) {
@@ -346,11 +388,11 @@ Given("the Retro agent's first call ends in an API error before using any tokens
 
 // ---- closing ----
 
-const po = { actor: "human" as const, actorId: "pbi-451-product-owner" };
+export const po = { actor: "human" as const, actorId: "pbi-451-product-owner" };
 const scheduler = { actor: "system" as const, actorId: "scheduler" };
 
 /** Closes each split parent of the scenario whose children have all closed, as the poller's step 5 does, until none. */
-async function closeParents(world: object): Promise<void> {
+export async function closeParents(world: object): Promise<void> {
   const c = ctx(world);
   for (;;) {
     const parents = (await pool().query<{ id: string; external_id: string }>(
@@ -369,7 +411,7 @@ async function closeParents(world: object): Promise<void> {
 }
 
 /** The worker's board mirror, over the board mirror outbox rows of this scenario's items, in the order they were written. */
-async function mirrorBoard(world: object): Promise<void> {
+export async function mirrorBoard(world: object): Promise<void> {
   const c = ctx(world);
   const ids = [...c.items.values()].map((i) => i.id);
   const deps = { pool: pool(), backlogFor: () => c.board.adapter, repoHost: {} as RepoHost };
@@ -382,7 +424,7 @@ async function mirrorBoard(world: object): Promise<void> {
   }
 }
 
-async function close(world: object, title: string, final: "Done" | "Not Done", again = false): Promise<void> {
+export async function close(world: object, title: string, final: "Done" | "Not Done", again = false): Promise<void> {
   const it = item(world, title);
   if (final === "Not Done") await pool().query("update item set state = 'InReview' where id = $1 and state = 'Accepted'", [it.id]);
   const event = final === "Done" ? "dod_verified" : "withdrawn";
@@ -483,6 +525,18 @@ Then("a Retro on {string} is waiting to finish", long, async function (title: st
   assert.equal((await retrosOf(pool(), id)).length, 0, `"${title}" already has a Retro recorded`);
 });
 
+/**
+ * PBI 752: a recorded Retro whose filing (PBI 452) has been tried at least once and is neither finished nor given up, so a
+ * later sweep tries it again. A Retro no filing has been tried on isn't waiting to be tried *again*.
+ */
+async function filingWaiting(itemId: string): Promise<boolean> {
+  const r = await pool().query(
+    "select 1 from retro where item_id = $1 and recorded_at is not null and filing_tries > 0 and filed_at is null and filing_given_up_at is null",
+    [itemId],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
 async function waitingAgain(world: object, title: string) {
   const w = await retroWaiting(pool(), item(world, title).id);
   assert.ok(w, `no Retro on "${title}" is waiting`);
@@ -490,7 +544,9 @@ async function waitingAgain(world: object, title: string) {
   return w;
 }
 
+// A recorded Retro whose filing failed and is tried again later (PBI 452, PBI 752) is waiting to be tried again too.
 Then("a Retro on {string} is waiting to be tried again", long, async function (title: string) {
+  if (await filingWaiting(item(this, title).id)) return;
   await waitingAgain(this, title);
 });
 

@@ -13,6 +13,9 @@
 // that names a label reads the real commit it stands for, and a text that names the commit holds its first 7
 // characters.
 //
+// CI answers that no CI ran on a commit while Green runs, so Green's gate runs in the cell even when a Definition of
+// Done line names a `ci:` check (PBI 550), and CI passes on any commit afterwards, unless a step says otherwise.
+//
 // What "the cell ran" reads is the fake's log. Green's gate runs `bdd.run`, `commands.test` and `commands.lint` in
 // that order, so at Green's commit a run that comes after the gate's `commands.lint` run is the Definition of Done
 // check's. At a commit no gate ran at, every run is the check's. "Line N's command" stands for the commands its
@@ -38,6 +41,7 @@ import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pollCtx, setup as pollSetup } from "./pbi-12.steps.ts";
 import { editBody, holdItem, prOf } from "./pbi-181.steps.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
+import { pbi680 } from "./pbi-680.steps.ts";
 
 const PROSE_LINT = "node scripts/prose-lint.mjs";
 const FILLER = "The change is described. `run: true`";
@@ -45,7 +49,7 @@ const FILLER = "The change is described. `run: true`";
 type Run = { cmd: string; head: string };
 type PolicyCall = { file: string; stageId: string; checkedSha: string; verdicts: { index: number; criterion: string; status: string; reason: string }[] };
 
-type Ctx = {
+export type Ctx = {
   /** The Definition of Done's lines, by number. A number below the highest that no step set is a filler line. */
   lines: Map<number, string>;
   bddRun: string;
@@ -53,8 +57,10 @@ type Ctx = {
   lint: string;
   /** Exit codes by command key, for the commands that fail. */
   fails: Record<string, number>;
-  /** The scenarios the gate's report holds, all passing. */
+  /** The scenarios the gate's report holds that pass. */
   passed: number;
+  /** The scenarios the gate's report holds that fail, after the passing ones. With any, `bdd.run` exits 1 (PBI 680). */
+  failed: number;
   /** Labels to the commits they stand for, once made. */
   labels: Map<string, string>;
   greenLabel: string | null;
@@ -76,19 +82,24 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-function mine(world: object): Ctx {
+export function mine(world: object): Ctx {
   const w = world as { pbi389?: Ctx };
   assert.ok(w.pbi389, "this isn't a PBI 389 scenario");
   return w.pbi389;
 }
 
 Before({ tags: "@pbi-389" }, function () {
-  (this as { pbi389?: Ctx }).pbi389 = {
-    lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 12, labels: new Map(),
+  start(this);
+});
+
+/** Sets up this file's context on the world. PBI 680's scenarios, which share this harness, start it too. */
+export function start(world: object): void {
+  (world as { pbi389?: Ctx }).pbi389 = {
+    lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 12, failed: 0, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
     logFile: "", planFile: "", fixture: "",
   };
-});
+}
 
 Before({ tags: "@pbi-389 and @ac-5", ...long }, async function () {
   const d = await testDb();
@@ -138,15 +149,15 @@ appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ cmd: ${JSON.stringif
 `;
 }
 
-/** A Cucumber Messages report of `n` passing scenarios, in the shape classify reads. */
-function passingReport(n: number): string {
-  return Array.from({ length: n }, (_, i) => [
+/** A Cucumber Messages report of `n` passing scenarios, then `failed` whose outcome step fails, in the shape classify reads. */
+function gateReport(n: number, failed = 0): string {
+  return Array.from({ length: n + failed }, (_, i) => [
     { pickle: { id: `p${i}`, name: `Scenario ${i + 1}`, tags: [{ name: "@pbi-482" }],
       steps: [{ id: `s${i}a`, type: "Action", text: "the thing runs" }, { id: `s${i}b`, type: "Outcome", text: "it works" }] } },
     { testCase: { id: `c${i}`, pickleId: `p${i}`, testSteps: [{ id: `t${i}a`, pickleStepId: `s${i}a` }, { id: `t${i}b`, pickleStepId: `s${i}b` }] } },
     { testCaseStarted: { id: `r${i}`, testCaseId: `c${i}` } },
     { testStepFinished: { testCaseStartedId: `r${i}`, testStepId: `t${i}a`, testStepResult: { status: "PASSED" } } },
-    { testStepFinished: { testCaseStartedId: `r${i}`, testStepId: `t${i}b`, testStepResult: { status: "PASSED" } } },
+    { testStepFinished: { testCaseStartedId: `r${i}`, testStepId: `t${i}b`, testStepResult: i < n ? { status: "PASSED" } : { status: "FAILED", message: "it didn't work" } } },
   ].map((m) => JSON.stringify(m)).join("\n")).join("\n") + "\n";
 }
 
@@ -155,7 +166,7 @@ function dodText(m: Ctx): string {
   return Array.from({ length: max }, (_, i) => `- [ ] ${m.lines.get(i + 1) ?? FILLER}`).join("\n") + "\n";
 }
 
-function commitAs(m: Ctx, cwd: string, label: string, content: string, files: Record<string, string> = {}) {
+export function commitAs(m: Ctx, cwd: string, label: string, content: string, files: Record<string, string> = {}) {
   writeFileSync(join(cwd, "app.txt"), content);
   for (const [p, text] of Object.entries(files)) {
     mkdirSync(join(cwd, p, ".."), { recursive: true });
@@ -192,6 +203,10 @@ function install(world: object): void {
     config.commands.test = m.test;
     config.commands.lint = m.lint;
   };
+  // Green's gate runs in the cell here. Since PBI 550 a Definition of Done that names a `ci:` check, as this repo's line 1
+  // does, moves the gate to CI on Green's pushed commit, unless no CI ran there. So while Green runs, no CI has run.
+  const ci = c.checks;
+  c.checks = async (s: string) => (c.stage === "green" ? "none" : ci ? ci(s) : "success");
   let selfRounds = 0;
   c.agent = async (a, base) => {
     const judge = String(a.prompt).startsWith("# Definition of Done");
@@ -219,11 +234,12 @@ function install(world: object): void {
 }
 
 function writePlan(m: Ctx) {
-  writeFileSync(m.fixture, passingReport(m.passed));
-  writeFileSync(m.planFile, JSON.stringify(m.fails));
+  writeFileSync(m.fixture, gateReport(m.passed, m.failed));
+  writeFileSync(m.planFile, JSON.stringify(m.failed ? { ...m.fails, [key(m.bddRun)]: m.fails[key(m.bddRun)] || 1 } : m.fails));
 }
 
-async function runIt(world: object): Promise<void> {
+/** Readies the cell to run the scenario's repo: the fake npm, its plan and the Definition of Done. PBI 680 runs it too. */
+export function prepare(world: object): void {
   const m = mine(world);
   const c = cell(world);
   install(world);
@@ -231,6 +247,10 @@ async function runIt(world: object): Promise<void> {
   m.ran = true;
   c.dod = dodText(m);
   writePlan(m);
+}
+
+async function runIt(world: object): Promise<void> {
+  prepare(world);
   await runTheCell(world);
 }
 
@@ -240,7 +260,7 @@ function settled(c: CellCtx): void {
   assert.equal(c.error, null, `the cell failed: ${c.error instanceof Error ? c.error.stack : String(c.error)}`);
 }
 
-function sha(m: Ctx, label: string): string {
+export function sha(m: Ctx, label: string): string {
   const s = m.labels.get(label);
   assert.ok(s, `no commit was made as "${label}"; the commits made were ${JSON.stringify([...m.labels.keys()])}`);
   return s;
@@ -292,7 +312,7 @@ function verdict(world: object, n: number) {
   return v;
 }
 
-const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+export const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
 const escapeRe = (s: string) => s.replace(/[-.*+?^${}()|[\]\\]/g, "\\$&");
 const namesCount = (text: string, n: number, word: string) => new RegExp(`(^|[^\\d])${n}\\s+(scenarios?\\s+)?${word}`, "i").test(text) || new RegExp(`${word}:?\\s+${n}([^\\d]|$)`, "i").test(text);
 
@@ -538,11 +558,11 @@ function reviewBrief(world: object, round: number): string {
 }
 
 /** The brief of the round the last "self-review runs its ... round" step named: the second when a finding was held. */
-function theBrief(world: object): string {
+export function theBrief(world: object): string {
   return reviewBrief(world, mine(world).holdFirstRound ? 2 : 1);
 }
 
-const fullSuite = /\bfull (test )?suite\b/i;
+export const fullSuite = /\bfull (test )?suite\b/i;
 
 Then("the self-reviewer's brief says the full suite passed in Green's gate at {string}", function (label: string) {
   const short = sha(mine(this), label).slice(0, 7);
@@ -633,7 +653,8 @@ Given("CI reports the check {string} failed on {string}", function (name: string
   reportCi(this, name, sha, "failure");
 });
 
-Given("CI hasn't reported the check {string} on {string}", function (_name: string, sha: string) {
+Given("CI hasn't reported the check {string} on {string}", function (name: string, sha: string) {
+  if (pbi680.active(this)) return pbi680.unreported(this, name, sha);
   const host = pollCtx(this).host!;
   host.checks.delete(`${REPO}@${sha}`);
   host.ciChecks.delete(`${REPO}@${sha}`);

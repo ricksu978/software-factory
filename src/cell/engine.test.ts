@@ -9,7 +9,7 @@ import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
-import { LeaseLost } from "./api-client.ts";
+import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
@@ -755,6 +755,50 @@ describe("runCell", () => {
     assert.ok(!h.routes().includes("/repo/requestReviewers"));
   });
 
+  // PBI 784: a stage report the cell API turns down with 400 blocks the item, so it leaves InProgress at once.
+  const refusing = (h: ReturnType<typeof harness>, refuse: (b: any) => boolean) => {
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      await stage(b);
+      if (refuse(b)) throw new Refused(`POST /stage: 400 {"error":"no good"}`, "no good");
+    };
+  };
+
+  test("a stopped report on running CI turned down with 400 reports the attempt failed and blocks the item, without crashing (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    refusing(h, (b) => b.status === "stopped");
+    assert.equal(await h.run(), "waiting");
+    const ended = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(ended.map((b) => b.status), ["stopped", "failed"]);
+    assert.equal(ended[1]!.attempt, ended[0]!.attempt);
+    assert.equal(ended[1]!.ciPending, undefined, "the failed report carries none of what was turned down");
+    assert.match(ended[1]!.message, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+    const [blocked] = h.transitions();
+    assert.equal(blocked.event, "blocked");
+    assert.equal(blocked.question.kind, "needs_input");
+    assert.match(blocked.question.body, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+  });
+
+  test("a failed report turned down with 400 still blocks the item when its plain failed report is turned down too (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    refusing(h, (b) => b.status !== "started");
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+  });
+
+  test("a started report turned down with 400 reports the attempt failed and blocks the item, without crashing (PBI 784)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    refusing(h, (b) => b.status === "started");
+    assert.equal(await h.run(), "waiting");
+    const sent = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr").map((c) => c.body);
+    assert.deepEqual(sent.map((b) => b.status), ["started", "failed"]);
+    assert.equal(sent[1]!.attempt, sent[0]!.attempt);
+    assert.match(sent[1]!.message, /turned down open-pr attempt \d+'s started report with 400: no good/);
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+  });
+
   test("with holdClaimOnPendingCi the cell waits on CI in its claim, as before PBI 515", async () => {
     let reads = 0;
     const h = harness({ nextStage: "open-pr", deps: { holdClaimOnPendingCi: true } });
@@ -947,6 +991,174 @@ describe("runCell", () => {
     assert.ok(h.calls.findIndex((c) => c.route === "/checks" && c.body.sha === "f1x0001") < greenAt);
   });
 
+  // PBI 550: a Definition of Done that names a CI check moves Green's gate to CI on Green's pushed commit.
+  describe("Green's gate on CI (PBI 550)", () => {
+    const RUN_URL = "https://github.com/acme/app/actions/runs/7001";
+    /** A harness at green whose DoD line names the check "ci", whose gate commands leave a mark in `root` when they run. */
+    const onCi = (o: { ctx?: Partial<CellContext>; deps?: Partial<CellDeps>; dod?: string } = {}) => {
+      // Each of Green's own calls commits, so a fix moves the head on from the commit CI failed on.
+      let n = 0;
+      const h = harness({ nextStage: "green", ctx: { prNumber: null, ...o.ctx }, deps: o.deps, script: (a, stage) => {
+        if (stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")) {
+          writeFileSync(join(a.cwd, "app.txt"), `green ${++n}\n`);
+          git(a.cwd, "commit", "-qam", `green ${n}`);
+        }
+      } });
+      const mark = (name: string) => `touch "${fwd(join(h.root, name))}"`;
+      h.deps.config.bdd.run = `${mark("bdd-ran")} && ${h.deps.config.bdd.run}`;
+      h.deps.config.commands = { test: mark("test-ran"), lint: mark("lint-ran") };
+      h.deps.policies.dod = policy("dod", o.dod ?? "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const ran = () => ["bdd-ran", "test-ran", "lint-ran"].filter((f) => existsSync(join(h.root, f)));
+      return { h, ran };
+    };
+    const ciAnswers = (h: ReturnType<typeof harness>, status: (sha: string) => "pending" | "success" | "failure" | "none", failing: string[] = []) => {
+      h.deps.api.checks = async (sha) => {
+        h.calls.push({ route: "/checks", body: { sha } });
+        const s = status(sha);
+        return s === "failure" ? { status: s, failedChecks: [{ name: "ci", url: RUN_URL, log: "Failed scenarios:\n" }] } : { status: s, failedChecks: [] };
+      };
+      h.deps.api.ciChecks = async (sha) => {
+        const s = status(sha);
+        if (s === "none") return null;
+        return [{ name: "ci", conclusion: s, url: RUN_URL, failingTests: s === "failure" ? failing : [] }];
+      };
+    };
+    const greenOwn = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.stage === "green" && !a.agent && a.mode !== "judge" && !a.prompt.startsWith("# Definition of Done"));
+
+    test("Green pushes its commit, runs no gate command, and ends its claim stopped while CI on it runs, charging nothing", async () => {
+      const t0 = Date.parse("2026-12-06T09:00:00Z");
+      const { h, ran } = onCi({ deps: { now: () => new Date(t0) } });
+      ciAnswers(h, () => "pending");
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(ran(), [], "no gate command ran in the cell");
+      const head = git(h.dir, "rev-parse", "HEAD");
+      assert.equal(git(h.origin, "rev-parse", BRANCH), head, "Green's commit is on origin");
+      const stop = stopReport(h, "green");
+      assert.equal(stop.status, "stopped");
+      assert.deepEqual(stop.ciPending, { sha: head, since: "2026-12-06T09:00:00.000Z" });
+      assert.equal(stop.retryCarry, undefined);
+      assert.deepEqual(h.transitions(), []);
+      assert.ok(!h.calls.some((c) => c.route === "/policy-results"), "no DoD check before CI has judged the commit");
+    });
+
+    test("a DoD that names its CI check on a later line moves the gate to CI too", async () => {
+      const { h, ran } = onCi({ dod: "- [ ] Prose holds. `run: true`\n- [ ] Tests pass. `run: npm test` `ci: ci`\n" });
+      ciAnswers(h, () => "pending");
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(ran(), []);
+    });
+
+    test("the next claim, once CI passed, checks the DoD at the commit without Green's agent, and the gate's lines pass on the check", async () => {
+      const { h, ran } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      ciAnswers(h, () => "success");
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(greenOwn(h), [], "Green's agent didn't run");
+      assert.deepEqual(ran(), [], "no gate command ran in the cell");
+      const dod = h.calls.find((c) => c.route === "/policy-results" && c.body.file === "dod" && c.body.stageId === "green")!.body;
+      assert.equal(dod.checkedSha, head);
+      assert.equal(dod.verdicts[0].status, "passed");
+      assert.match(dod.verdicts[0].reason, /CI check "ci" passed/);
+      const passed = stopReport(h, "green");
+      assert.equal(passed.status, "passed");
+      assert.deepEqual(passed.gate.map((g: any) => [g.line, g.status]), [["bdd.run", "passed"], ["commands.test", "passed"], ["commands.lint", "passed"]]);
+      for (const g of passed.gate) {
+        assert.match(g.reason, /"ci"/);
+        assert.ok(g.reason.includes(RUN_URL), g.reason);
+      }
+    });
+
+    test("the next claim, once CI failed, runs Green's agent with the failing scenarios and the run's link, and pushes the fix", async () => {
+      const { h, ran } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      ciAnswers(h, (sha) => (sha === head ? "failure" : "pending"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "stopped");
+      const own = greenOwn(h);
+      assert.equal(own.length, 1);
+      assert.match(own[0]!.prompt, /Totals include VAT/);
+      assert.ok(own[0]!.prompt.includes(RUN_URL));
+      assert.deepEqual(ran(), []);
+      const fix = git(h.dir, "rev-parse", "HEAD");
+      assert.notEqual(fix, head);
+      assert.equal(stopReport(h, "green").ciPending.sha, fix);
+      const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "failed");
+      assert.equal(failed.length, 1, "the attempt that read the failure fails");
+      assert.equal(failed[0]!.body.ciFailure.sha, head);
+    });
+
+    test("a stop on running CI after a failed try carries Green's spent tries and findings to the next claim", async () => {
+      const { h } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      ciAnswers(h, (sha) => (sha === head ? "failure" : "pending"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "stopped");
+      const stop = stopReport(h, "green");
+      assert.equal(stop.retryCarry.tried, 1, "the try that read CI's failure is spent; the one CI now runs on isn't yet");
+      assert.ok(stop.retryCarry.findings.some((f: string) => f.includes("Totals include VAT")));
+    });
+
+    test("Green whose CI keeps failing across claims runs out of retries instead of looping", async () => {
+      const { h } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since: new Date().toISOString() };
+      h.deps.ctx.retry = { stageId: "green", tried: 3, findings: ["CI check \"ci\" failed"] };
+      const base = git(h.dir, "rev-parse", "origin/main");
+      ciAnswers(h, (sha) => (sha === base ? "success" : "failure"), ["Totals include VAT"]);
+      assert.equal(await h.run(), "failed");
+      const last = h.transitions().at(-1)!;
+      assert.equal(last.event, "retries_exhausted");
+      assert.match(last.question.body, /Green failed after 4 attempts/);
+      assert.deepEqual(greenOwn(h), [], "no agent run past the budget");
+    });
+
+    test("CI that passed on Green's commit, with its checks unreadable, leaves the gate to the cell", async () => {
+      const { h, ran } = onCi();
+      ciAnswers(h, () => "success");
+      h.deps.api.ciChecks = async () => { throw new Error("GitHub answered 502"); };
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(ran(), ["bdd-ran", "test-ran", "lint-ran"]);
+      const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+      assert.match(passed.message, /couldn't be read/);
+      assert.ok(passed.gate.every((g: any) => /in the cell/.test(g.reason)));
+    });
+
+    test("the next claim, with CI still running 60 minutes after the push, asks the pending-CI question without Green's agent", async () => {
+      const since = new Date(Date.now() - 60 * 60_000).toISOString();
+      const { h, ran } = onCi();
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "green", sha: head, since };
+      ciAnswers(h, () => "pending");
+      h.deps.api.pendingChecks = async () => ["ci"];
+      assert.equal(await h.run(), "waiting");
+      const [blocked] = h.transitions();
+      assert.equal(blocked.event, "blocked");
+      assert.match(blocked.question.body, /ci/);
+      assert.deepEqual(greenOwn(h), []);
+      assert.deepEqual(ran(), []);
+    });
+
+    test("CI that never ran on Green's commit leaves the gate to the cell", async () => {
+      const { h, ran } = onCi();
+      // No CI on Green's commit, and CI passes on the PR's head once open-pr pushes it.
+      let reads = 0;
+      ciAnswers(h, () => (reads++ === 0 ? "none" : "success"));
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(ran(), ["bdd-ran", "test-ran", "lint-ran"]);
+      assert.match(h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body.message, /no CI ran/i);
+    });
+
+    test("a DoD that names no CI check keeps the gate in the cell, and reports its lines", async () => {
+      const { h, ran } = onCi({ dod: "- [ ] Tests pass. `run: true`\n" });
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(ran(), ["bdd-ran", "test-ran", "lint-ran"]);
+      const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+      assert.deepEqual(passed.gate.map((g: any) => g.line), ["bdd.run", "commands.test", "commands.lint"]);
+      assert.match(passed.gate[0].reason, /in the cell/);
+    });
+  });
+
   test("a CI refusal while the PR is still open fails the attempt with the refusal, as before", async () => {
     const h = harness({ nextStage: "open-pr" });
     const last = refusedCi(h, { merged: false, open: true });
@@ -1119,6 +1331,26 @@ describe("runCell", () => {
     assert.match(briefed, /An operator unlocked the signed-off scenarios/);
     assert.match(briefed, /main renamed github-app-key/);
   });
+
+  // PBI 500: a question Specify asked after an unlock or /changes was answered. The brief carries the request and the
+  // answer, and Specify must still change a feature file.
+  for (const [kind, text, finding] of [
+    ["unlocked", "the refund rule changed", /an operator unlocked the scenarios, and no feature file changed/],
+    ["changes", "Refunds over 500 EUR need a second approval", /the owner asked for changes, and no feature file changed/],
+  ] as const) {
+    test(`after ${kind} and an answer, Specify's brief carries both, and leaving every feature file as it was blocks`, async () => {
+      let briefed = "";
+      const s = harness({ nextStage: "specify", signedOff: true, ctx: { decision: { kind, text, answer: "Yes, partial refunds count" } },
+        script: (a, stage) => { if (stage === "specify") briefed = a.prompt; } });
+      assert.equal(await s.run(), "waiting");
+      assert.ok(briefed.includes(text), "the brief holds the request");
+      assert.match(briefed, /The Product Owner answered your question/);
+      assert.ok(briefed.includes("Yes, partial refunds count"), "the brief holds the answer");
+      const t = s.transitions().at(-1);
+      assert.equal(t.event, "blocked");
+      assert.match(t.question.body, finding);
+    });
+  }
 
   // PBI 105: a cell that resumed past green started from a fresh clone, so open-pr's dod.md check exited 127.
   test("commands.setup runs in the checkout before any stage, even on a resume at open-pr", async () => {
@@ -1349,16 +1581,77 @@ describe("runCell", () => {
     assert.match(kept, /the CI check "ci" that Definition of Done line 1 names was missing on [0-9a-f]{40}/);
   });
 
-  test("green with no PR never asks CI about a check, and runs the line's command (PBI 229)", async () => {
+  test("green with no PR whose gate ran in the cell never asks CI about a check, and runs the line's command (PBI 229)", async () => {
     const asked: string[] = [];
     const h = harness({ nextStage: "green", ctx: { prNumber: null } });
     h.deps.api.ciChecks = async (sha) => (asked.push(sha), [{ name: "ci", conclusion: "failure", url: "https://ci/3" }]);
+    // PBI 550: no CI ran on Green's commit, so its gate ran in the cell. CI passes on the PR's head later.
+    let reads = 0;
+    h.deps.api.checks = async () => ({ status: reads++ === 0 ? "none" : "success", failedChecks: [] });
     // A command Green's gate didn't run, so the line isn't passed on the gate's run (PBI 389).
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: echo ok` `ci: ci`\n");
     assert.equal(await h.run(), "done");
     const green = h.calls.find((c) => c.route === "/policy-results" && c.body.stageId === "green")!.body;
     assert.deepEqual(green.verdicts.map((v: any) => v.reason), ["exit 0"]);
     assert.ok(!asked.includes(green.checkedSha), `green asked CI about ${green.checkedSha}`);
+  });
+
+  // PBI 680: Green's passed report carries its gate run, and a self-review claim with no gate run of its own finds
+  // where the full suite passed at the commit under review.
+  test("green's passed report carries the gate run at the commit it pushed (PBI 680)", async () => {
+    const h = harness({ nextStage: "green" });
+    assert.equal(await h.run(), "done");
+    const passed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed");
+    assert.equal(passed.length, 1);
+    const g = passed[0].body.gateRun;
+    assert.ok(g, "green's passed report has no gateRun");
+    assert.deepEqual(g.commands, [h.deps.config.bdd.run, h.deps.config.commands.test, h.deps.config.commands.lint]);
+    assert.equal(g.failed, 0);
+    const greenCheck = h.calls.find((c) => c.route === "/policy-results" && c.body.stageId === "green")!.body;
+    assert.equal(g.sha, greenCheck.checkedSha);
+    assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId !== "green" && c.body.gateRun), "another stage reported a gate run");
+  });
+
+  const selfReviewBrief = (h: ReturnType<typeof harness>) => h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!.prompt;
+
+  test("a self-review claim names an earlier claim's gate run at its head and asks CI nothing (PBI 680)", async () => {
+    const asked: string[] = [];
+    let reviewing = false;
+    const h = harness({ nextStage: "self-review", script: (a) => { if (a.agent === "factory-self-reviewer") reviewing = true; } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.gateRuns = [{ sha: "beef002", commands: ["x", "y", "z"], passed: 1, failed: 0 }, { sha: head, commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 }];
+    h.deps.api.ciChecks = async (sha) => (reviewing || asked.push(sha), [{ name: "ci", conclusion: "success", url: "https://ci/7001" }]);
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");
+    await h.run();
+    const b = selfReviewBrief(h);
+    assert.ok(b.includes(`The full suite passed in Green's gate at ${head.slice(0, 7)}, in an earlier claim of this run: \`npm run bdd\` reported 12 scenarios passed and 0 failed`), b);
+    assert.match(b, /Don't run the full suite\./);
+    assert.ok(!b.includes("https://ci/7001"), b);
+    assert.deepEqual(asked, [], "self-review asked CI before its first round, though an earlier gate run covers the head");
+  });
+
+  test("a self-review claim with no gate run at its head names the passed check its Definition of Done names (PBI 680)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.gateRuns = [{ sha: "beef002", commands: ["x", "y", "z"], passed: 1, failed: 0 }];
+    h.deps.api.ciChecks = async (sha) => sha === head ? [{ name: "ci", conclusion: "success", url: "https://ci/7001" }] : null;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");
+    await h.run();
+    const b = selfReviewBrief(h);
+    assert.ok(b.includes(`The full suite passed in the CI check "ci" at ${head.slice(0, 7)}, which Definition of Done line 1 names: https://ci/7001`), b);
+    assert.match(b, /Don't run the full suite\./);
+  });
+
+  test("a self-review claim whose CI read fails says the Definition of Done check will run the full suite (PBI 680)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    let reads = 0;
+    // Only self-review's own read fails. The Definition of Done check after it reads CI as before.
+    h.deps.api.ciChecks = async () => { if (++reads === 1) throw new Error("503"); return null; };
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");
+    await h.run();
+    const b = selfReviewBrief(h);
+    assert.match(b, /Don't run the full suite: the Definition of Done check will run it/);
+    assert.doesNotMatch(b, /full suite passed in/);
   });
 
   test("a self-review fix that edits a locked feature file has it restored and committed, and the review carries on", async () => {
@@ -3071,6 +3364,68 @@ test("ciLogs keeps the whole finding under CI_LOGS_CHARS however many checks fai
   assert.ok(finding.includes(`CI failed ${100 - LOGGED_CHECKS - NAMED_CHECKS} more checks`));
 });
 
+describe("the PR review at a commit the repo host has (PBI 727)", () => {
+  // Pushes a commit to origin's main, so the claim's base merge makes a merge commit only the cell's clone holds.
+  const moveMain = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "other");
+    git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "base.txt"), "moved on\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "main moves on");
+    git(other, "push", "-q", "origin", "main");
+  };
+  const held = (h: ReturnType<typeof harness>, sha: string) => {
+    try { git(h.origin, "merge-base", "--is-ancestor", sha, BRANCH); return true; } catch { return false; }
+  };
+
+  test("a claim resuming at pr-review after its base merge made a commit pushes it, then reads the diff and posts the review there", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    const reads: { sha: string; held: boolean }[] = [];
+    h.deps.repoHost.diffLines = async (_r, _n, sha) => (reads.push({ sha, held: held(h, sha) }), [{ path: "app.txt", from: 1, to: 10 }]);
+    assert.equal(await h.run(), "done");
+    const head = git(h.origin, "rev-parse", BRANCH);
+    assert.notEqual(git(h.origin, "rev-parse", "main"), head);
+    assert.ok(held(h, git(h.origin, "rev-parse", "main")), "the base merge is on the PR's branch");
+    assert.deepEqual(reads, [{ sha: head, held: true }]);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body.commitSha), [head]);
+    assert.ok(h.calls.some((c) => c.route === "/checks" && c.body.sha === head), "CI is read on the pushed merge");
+    assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed"));
+  });
+
+  test("CI failing on the pushed base merge goes back to Green before any review, and hands nothing over", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let merged: string | null = null;
+    h.deps.api.checks = async (sha) => {
+      h.calls.push({ route: "/checks", body: { sha } });
+      if (merged === null && sha !== before) merged = sha;
+      return { status: sha === merged ? "failure" : "success", failedChecks: [] };
+    };
+    await h.run().catch(() => {});
+    assert.ok(merged, "CI is read on the pushed merge");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(failed.body.message, new RegExp(`CI failed on ${merged}, the claim's merge of \`origin/main\``));
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview" && c.body.commitSha === merged), "the failed head is never reviewed");
+    assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
+  });
+
+  test("a repo host that doesn't have the commit fails the attempt with its message", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    h.deps.repoHost.diffLines = async (_r, _n, sha) => { throw new Error(`The repo host doesn't have commit ${sha}.`); };
+    await h.run().catch(() => {});
+    const head = git(h.origin, "rev-parse", BRANCH);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(failed.body.message, new RegExp(`doesn't have commit ${head}`));
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview"));
+  });
+});
+
 describe("a test run a stage's agent starts in the background (PBI 437)", () => {
   test("a run that sent its output to a file and appended its own exit line is pointed at that file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "r437-"));
@@ -3245,5 +3600,139 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const next = green[green.findIndex((a) => a.prompt.startsWith("# Green")) + 1]!;
     assert.equal(next.resume, undefined);
     assert.match(next.prompt, /^# Green[\s\S]*`npm test`.*exited 0/);
+  });
+});
+
+describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
+  test("a stop after the agent reworded a pushed commit puts its work back on the pushed tip, so the stopped push goes through", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    let armed = false;
+    const h = harness({
+      nextStage: "green",
+      lease: async () => ({ stop: armed }),
+      script: async (a, stage) => {
+        if (stage !== "green") return;
+        git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+        writeFileSync(join(a.cwd, "app.txt"), "half done\n");
+        armed = true;
+        mock.timers.tick(60_000);
+        await new Promise((r) => a.signal.addEventListener("abort", r, { once: true }));
+        return { ok: false, text: "Claude Code process aborted by user" };
+      },
+    });
+    assert.equal(await h.run(), "stopped");
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", h.lockSha!, BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), git(h.dir, "rev-parse", "HEAD"));
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "half done");
+    const stopped = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "stopped");
+    assert.match(String(stopped?.body.message ?? ""), /The agent rewrote a commit already pushed to the branch on GitHub/);
+  });
+
+  test("a self-review fix pass that amends its fix into a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+    let reviews = 0;
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: "1. app.txt reads wrong\nOPEN: 1" };
+      }
+      if (a.prompt.startsWith("# Fix review findings")) {
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--amend", "--no-edit");
+      }
+    } });
+    assert.equal(await h.run(), "done");
+    assert.equal(reviews, 2);
+    const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
+    assert.match(first!.prompt, /## Commits already on GitHub/);
+    assert.match(first!.prompt, /No finding you hold open may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(first!.prompt, /The messages of commits already pushed aren't findings/);
+    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "fixed");
+  });
+
+  test("a self-review fix pass that rewords a pushed commit fails the attempt and pushes nothing (PBI 741)", async () => {
+    let reviews = 0;
+    let tip = "";
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: "1. the last commit's message names a PBI\nOPEN: 1" };
+      }
+      if (a.prompt.startsWith("# Fix review findings")) {
+        tip = git(a.cwd, "rev-parse", "HEAD");
+        git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+      }
+    } });
+    await h.run().catch(() => {});
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), tip);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed");
+    const message = String(failed?.body.message ?? "");
+    assert.match(message, /history was rewritten/);
+    assert.ok(message.includes(tip.slice(0, 7)), message);
+    assert.ok(message.includes(git(h.dir, "rev-parse", "--short=7", "HEAD")), message);
+  });
+
+  test("a PR review addresser that rewords a pushed commit has the note reach the next round's reviewer, who is told such commits stay", async () => {
+    let reviews = 0;
+    const h = harness({ nextStage: "open-pr", script: (a) => {
+      if (a.agent === "factory-pr-reviewer") {
+        reviews++;
+        if (reviews === 1) return { text: '{"finding":"The last commit\'s message names a PBI.","path":"app.txt","line":1}\nOPEN: 1' };
+      }
+      if (a.agent === "factory-pr-addresser") git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+    } });
+    await h.run();
+    const [first, second] = h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer");
+    assert.match(first!.prompt, /## Commits already on GitHub/);
+    assert.match(first!.prompt, /No finding you post may ask for a commit already pushed to the branch on GitHub to be reworded/);
+    assert.match(second!.prompt, /## Edits the factory undid[\s\S]*The agent rewrote a commit already pushed to the branch on GitHub/);
+    assert.doesNotMatch(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH), /^reworded$/m);
+  });
+
+  test("a merge pass that rebases the branch onto the base is told pushed commits stay, and its push is a fast-forward", async () => {
+    let pushed = "";
+    const h = harness({ conflict: true, script: (a, stage) => {
+      if (stage !== "merge" || !a.prompt.includes("merge conflict")) return;
+      pushed = git(a.cwd, "rev-parse", "HEAD");
+      git(a.cwd, "merge", "--abort");
+      try { git(a.cwd, "rebase", "-q", "origin/main"); } catch { /* the rebase stops on the conflict */ }
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "-c", "core.editor=true", "rebase", "--continue");
+    } });
+    assert.equal(await h.run(), "done");
+    const merge = h.agentCalls.find((a) => a.stage === "merge")!;
+    assert.match(merge.prompt, /## Commits already on GitHub/);
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", pushed, BRANCH);
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", "main", BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "both sides");
+    const ended = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed");
+    assert.match(String(ended?.body.message ?? ""), /The agent rewrote commits already pushed to the branch on GitHub/);
+  });
+
+  test("a person's commit an agent fetched is never counted as the engine's, so the push is rejected rather than undoing it", async () => {
+    let person = "";
+    const h = harness({ script: async (_a, stage) => {
+      if (stage !== "green" || person) return {};
+      const other = join(h.root, "person");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+      git(other, "config", "user.email", "p@example.com");
+      git(other, "config", "user.name", "p");
+      writeFileSync(join(other, "person.txt"), "the person's change\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "a person's change");
+      git(other, "push", "-q", "origin", BRANCH);
+      person = git(other, "rev-parse", "HEAD");
+      git(h.dir, "fetch", "-q", "origin");
+      writeFileSync(join(h.dir, "app.txt"), "green\n");
+      return {};
+    } });
+    await h.run().catch(() => undefined);
+    assert.ok(person, "the person pushed during green");
+    git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", person, BRANCH);
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:person.txt`), "the person's change");
+    const messages = h.calls.filter((c) => c.route === "/stage").map((c) => String(c.body.message ?? ""));
+    assert.ok(!messages.some((m) => m.includes("The agent rewrote")), "no attempt says the agent rewrote the person's commit");
   });
 });

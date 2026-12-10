@@ -12,11 +12,13 @@
 // - deps.factoryRepo is the factory's own repo, deps.optInLabel its opt-in label, and deps.tracker a fake issue host:
 //   - Each repo holds issues by number, each with its title, body, labels, whether it is open, and its comments in
 //     order. A retro PBI filed is an issue fileIssue made; a comment is one comment made. issuesWithLabel answers the
-//     issues carrying the label, open and closed.
+//     issues carrying the label, open and closed, and openIssues (PBI 547) every open issue, whatever its labels.
 //   - Each repo holds its labels. createLabel adds one, and is counted. A repo "refuses" an issue by throwing from
 //     fileIssue, once.
 //   - readFile answers the repo's ".factory/dor.md" as one "- [ ] " line per criterion a scenario gives it, and null
-//     when the scenario gives none, so the factory's default policy/dor.md applies.
+//     when the scenario gives none, so the factory's default policy/dor.md applies. Since PBI 752 it answers the
+//     factory's repo's spec as the spec in this checkout reads, unless a scenario sets a file's text on main (or its
+//     absence) itself, which then wins for that path.
 // - deps.covering answers, of the candidates it's given, the issues a scenario says cover the improvement's text,
 //   whatever their labels or state. deps.writer replies with one JSON object, {"title", "body", "acceptanceCriteria"},
 //   whatever it is asked, and records each request with the repo it is for.
@@ -26,6 +28,8 @@
 //   PBI "has acceptance criteria" when its body has an "Acceptance criteria" heading with at least one list item after.
 import { Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { SPEC_PATH } from "../../src/gate/rule-changes.ts";
 import type { AgentArgs, AgentResult } from "../../src/agent/run.ts";
 import { issueUrl } from "../../src/core/links.ts";
 import { loadPolicy } from "../../src/policy/policy.ts";
@@ -33,14 +37,18 @@ import type { RetroImprovement } from "../../src/control/retro.ts";
 import {
   fileDueRetros, fileRetro, type RepoLabel, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "../../src/control/retro-filing.ts";
-import { ctx as retroCtx, item, now, onSweep, setNow, sweep } from "./pbi-451.steps.ts";
+import { ctx as retroCtx, item, now, onSweep, ranStages, setNow, sweep } from "./pbi-451.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
 
 const DAY_MS = 24 * 3600 * 1000;
 const DEFAULT_LABEL: RepoLabel = { name: "retro", color: "ededed", description: "" };
 
 type Issue = RetroIssue & { comments: string[]; filed: boolean; seq: number };
-type Repo = { issues: Map<number, Issue>; labels: Map<string, RepoLabel>; created: RepoLabel[]; dor: string[] | null; refuse: number };
+type Repo = {
+  issues: Map<number, Issue>; labels: Map<string, RepoLabel>; created: RepoLabel[]; dor: string[] | null; refuse: number;
+  /** PBI 752: a file's text on main as a scenario sets it, or null when the scenario says main holds none. */
+  files: Map<string, string | null>;
+};
 type WriteRequest = { repo: string; prompt: string };
 
 type Ctx = {
@@ -57,30 +65,37 @@ type Ctx = {
   thatComment?: string;
   thatRepo?: string;
   seq: number;
+  /** PBI 752: the writer's reply to a request, when a scenario scripts one in place of the fixed reply. */
+  write?: (prompt: string, repo: string) => string;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi452?: Ctx };
   w.pbi452 ??= { factoryRepo: "", optInLabel: "", repos: new Map(), covers: new Map(), writes: [], seq: 0 };
   return w.pbi452;
 }
 
-function repo(world: object, name: string): Repo {
+export function repo(world: object, name: string): Repo {
   const c = ctx(world);
   let r = c.repos.get(name);
   if (!r) {
-    r = { issues: new Map(), labels: new Map(), created: [], dor: null, refuse: 0 };
+    r = { issues: new Map(), labels: new Map(), created: [], dor: null, refuse: 0, files: new Map() };
     c.repos.set(name, r);
   }
   return r;
 }
 
-function tracker(world: object): RetroTracker {
+export function tracker(world: object): RetroTracker {
   const c = ctx(world);
   return {
     async issuesWithLabel(name, label) {
       return [...repo(world, name).issues.values()]
         .filter((i) => i.labels.includes(label))
+        .map(({ repo: r, number, title, body, open, labels }) => ({ repo: r, number, title, body, open, labels: [...labels] }));
+    },
+    async openIssues(name) {
+      return [...repo(world, name).issues.values()]
+        .filter((i) => i.open)
         .map(({ repo: r, number, title, body, open, labels }) => ({ repo: r, number, title, body, open, labels: [...labels] }));
     },
     async fileIssue(name, { title, body, labels }) {
@@ -110,6 +125,8 @@ function tracker(world: object): RetroTracker {
     },
     async readFile(name, path) {
       const r = repo(world, name);
+      if (r.files.has(path)) return r.files.get(path) ?? null;
+      if (path === SPEC_PATH && name === c.factoryRepo) return readFileSync(new URL(`../../${SPEC_PATH}`, import.meta.url), "utf8");
       if (path !== ".factory/dor.md" || r.dor === null) return null;
       return ["# Definition of Ready", "", ...r.dor.map((t) => `- [ ] ${t}`), ""].join("\n");
     },
@@ -120,7 +137,7 @@ function writer(world: object): RetroFilingDeps["writer"] {
   const c = ctx(world);
   return async (a: AgentArgs, name: string): Promise<AgentResult> => {
     c.writes.push({ repo: name, prompt: a.prompt });
-    const text = JSON.stringify({
+    const text = c.write ? c.write(a.prompt, name) : JSON.stringify({
       title: "Stop the problem the Retro found from happening again",
       body: "The factory keeps making the mistake the Retro found. Change the stage so it doesn't.",
       acceptanceCriteria: ["Given the stage runs again on a like PBI, the problem doesn't happen."],
@@ -146,7 +163,7 @@ onSweep.push(async (world) => {
   if ((world as { pbi452?: Ctx }).pbi452) await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752" }, function () {
   ctx(this);
 });
 
@@ -161,17 +178,25 @@ Given("the factory's opt-in label is {string}", function (label: string) {
   ctx(this).optInLabel = label;
 });
 
-async function addPbi(world: object, title: string, number: number, name: string, records: { stage: string; record: string }[]): Promise<void> {
+/**
+ * Adds the PBI, issue `number` in the repo `name`, in `state`, whose run has `records`: a stage attempt for each
+ * record of a stage (PBI 451's ranStages). PBI 710 adds one whose run holds no stage attempt.
+ */
+export async function addPbi(
+  world: object, title: string, number: number, name: string, records: { stage: string; record: string }[], state = "Accepted",
+): Promise<string> {
   const c = retroCtx(world);
   repo(world, name);
   // The filing sweep files every recorded Retro in the database, so the Retros earlier scenarios recorded count as filed.
   await need().pool.query("update retro set filed_at = now() where recorded_at is not null and filed_at is null");
   const ext = await c.board.seed({ externalId: String(number), title, labels: [ctx(world).optInLabel || "factory"], status: "In Progress", repo: name });
   const id = (await need().pool.query<{ id: string }>(
-    "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, 'Accepted', $4) returning id", [c.sourceId, ext, title, name],
+    "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, $5, $4) returning id", [c.sourceId, ext, title, name, state],
   )).rows[0].id;
   c.items.set(title, { id, ext });
   c.records.set(title, records);
+  await ranStages(id, records);
+  return id;
 }
 
 Given("a PBI {string}, issue {int} in {string}, whose run has these records:", long,
@@ -189,7 +214,12 @@ Given("{string} and {string} each already have a `retro` label", function (a: st
   for (const name of [a, b]) repo(this, name).labels.set("retro", { ...DEFAULT_LABEL });
 });
 
+// PBI 547 reads this as an outcome too, after the factory acted: then it checks the repo has none, and changes nothing.
 Given("{string} has no `retro` label", function (name: string) {
+  if ((this as { stepType?: string }).stepType === "Outcome") {
+    assert.ok(!repo(this, name).labels.has("retro"), `${name} has a retro label`);
+    return;
+  }
   repo(this, name).labels.delete("retro");
 });
 
@@ -207,7 +237,7 @@ Given("{string} has no {string}", function (name: string, path: string) {
   repo(this, name).dor = null;
 });
 
-function seedIssue(world: object, name: string, number: number, title: string, open: boolean, labels: string[]): void {
+export function seedIssue(world: object, name: string, number: number, title: string, open: boolean, labels: string[]): void {
   const c = ctx(world);
   repo(world, name).issues.set(number, { repo: name, number, title, body: `${title}.`, open, labels, comments: [], filed: false, seq: ++c.seq });
   c.lastIssue = { repo: name, number };
@@ -306,7 +336,7 @@ function onlyOne(world: object, name: string): Issue {
   return filed[0];
 }
 
-function that(world: object): Issue {
+export function that(world: object): Issue {
   const i = ctx(world).thatPbi;
   assert.ok(i, "no retro PBI was named before");
   return i;
@@ -431,7 +461,12 @@ Then("the request to write the retro PBI for {string} lists every criterion of t
 
 // ---- comments ----
 
-function issue(world: object, name: string, n: number): Issue {
+/** Every issue in every fake repo of the scenario, the ones it seeded and the retro PBIs filed. */
+export function allIssues(world: object): Issue[] {
+  return [...ctx(world).repos.values()].flatMap((r) => [...r.issues.values()]);
+}
+
+export function issue(world: object, name: string, n: number): Issue {
   const i = repo(world, name).issues.get(n);
   assert.ok(i, `no issue ${n} in ${name}`);
   return i;

@@ -24,7 +24,7 @@ import { apiApp } from "../../src/api/main.ts";
 import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import { NO_ACCESS_TEXT } from "../../web/src/shell.ts";
 import { callApi, renderNoAccess, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
-import { long, need, testDb } from "./pbi-8.steps.ts";
+import { long, need, ownDb, testDb } from "./pbi-8.steps.ts";
 import { ctx as schedulerCtx, newItem, tick } from "./pbi-17.steps.ts";
 import { browserOf, ctx as pbi19, openSpa, recordResponse } from "./pbi-19.steps.ts";
 
@@ -513,9 +513,28 @@ Then("the queued item is in progress", long, async function () {
 
 /** The SPA's Activity page as `login` opens it, drawn from GET /v1/activity. */
 export async function activityPage(world: object, login: string): Promise<string> {
+  const own = ownDb(world);
+  if (own) return ownActivityPage(own.pool);
   const r = await callApi((await dashboard(ctx(world))).app, pool(), login, "GET", "/v1/activity");
   assert.equal(r.status, 200, `the activity log answered ${r.status} for ${login}: ${r.text.slice(0, 300)}`);
   return renderPage("activity", r.json, { zone: "UTC" });
+}
+
+/**
+ * The Activity page of a scenario with a database of its own (PBI 489), drawn from an API on that database. A viewer
+ * of its own opens it, so the login the row names needn't be a user who can sign in, and no user it names changes.
+ */
+async function ownActivityPage(own: import("pg").Pool): Promise<string> {
+  const viewer = "pbi-175-activity-viewer";
+  await own.query(`insert into "user" (issuer, subject, role) values ($1, $2, 'viewer') on conflict do nothing`, [TEST_ISSUER, viewer]);
+  const api = apiApp({ pool: own, issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-175", readBlob: async () => null, env: {}, verify: testBearer });
+  try {
+    const r = await callApi(api.app, own, viewer, "GET", "/v1/activity");
+    assert.equal(r.status, 200, `the activity log answered ${r.status}: ${r.text.slice(0, 300)}`);
+    return renderPage("activity", r.json, { zone: "UTC" });
+  } finally {
+    await api.close();
+  }
 }
 
 export async function activityRows(world: object, login: string): Promise<string[]> {

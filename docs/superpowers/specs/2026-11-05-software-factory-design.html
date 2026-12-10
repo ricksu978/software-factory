@@ -1429,7 +1429,13 @@ stateDiagram-v2
 
     it keeps that final stage,
 
-    and the factory queues a Retro on it in the same transaction (PBI 451).
+    and when at least one of its stages ran,
+
+    the factory queues a Retro on it in the same transaction (PBI 451).
+
+    A PBI that closes before any stage ran gets no Retro,
+
+    since its run holds nothing but readiness checks (PBI 710).
 
     The close,
 
@@ -1525,7 +1531,7 @@ stateDiagram-v2
 
     since each of its children gets one.
 
-    It closes once every child it filed has closed:
+    A split parent closes once every child it filed has closed:
 
     Done when they all closed as Done,
 
@@ -1538,6 +1544,16 @@ stateDiagram-v2
     through <code>children_done</code> to Done as Done or Partially Done,
 
     and through <code>children_not_done</code> to Abandoned as Not Done.
+
+    A Retro queued before PBI 710 for a PBI that ran no stage
+
+    is settled by the worker's next sweep:
+
+    no agent call,
+
+    recorded as done,
+
+    and nothing filed or commented on.
 
     A close handled twice queues one Retro.
 
@@ -1595,9 +1611,9 @@ stateDiagram-v2
 
     and a code problem goes to the PBI's repo.
 
-    There the factory reads every issue carrying the <code>retro</code> label,
+    There the factory reads every open issue in the repo
 
-    open and closed,
+    and every closed issue carrying the <code>retro</code> label,
 
     and one agent call on the coding model says which of them cover the problem.
 
@@ -1625,6 +1641,18 @@ stateDiagram-v2
 
     its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
 
+    A retro PBI for the factory's own repo is written with the factory's rules as <code>main</code> holds them when it is filed (PBI 752):
+
+    the spec, each section's text as the readiness check reads it,
+
+    and each policy file under <code>policy/</code> and <code>.factory/</code> that <code>main</code> holds,
+
+    so a rule change's Before quotes <code>main</code> word for word.
+
+    A spec that can't be read from <code>main</code> fails that filing with an error naming the spec's path,
+
+    and a writer reply that still holds a "To be filled in" placeholder isn't filed.
+
     The factory adds the problem's text,
 
     kind,
@@ -1641,7 +1669,9 @@ stateDiagram-v2
 
     and a repo that only gets a comment gets none.
 
-    An issue in that repo without the <code>retro</code> label never counts as covering a problem.
+    A closed issue in that repo without the <code>retro</code> label never counts as covering a problem.
+
+    Nor does the issue of the PBI the Retro was on.
 
     Each improvement handled is recorded,
 
@@ -1649,7 +1679,9 @@ stateDiagram-v2
 
     One that a repo refuses,
 
-    or whose writer reply can't be read,
+    or whose writer reply can't be read or holds a placeholder,
+
+    or whose filing found no spec on <code>main</code>,
 
     is tried again with the Retro's backoff,
 
@@ -1689,7 +1721,7 @@ stateDiagram-v2
 
     Beside each improvement is a link to the PBI the Retro filed for it, marked as filed,
 
-    or to the open retro PBI it commented on, marked as commented on.
+    or to the open issue it commented on, marked as commented on.
 
     An improvement whose filing hasn't been done yet says so and has no link until a later try files it.
 
@@ -1703,7 +1735,7 @@ stateDiagram-v2
 
     A Retro given up after its calls kept failing says so,
 
-    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
+    and an item that gets no Retro, such as a split parent, an item abandoned before it was ever queued or an item closed before any of its stages ran, says it has none.
 
     <span class="tag call">My call</span></li>
 
@@ -1907,7 +1939,50 @@ stateDiagram-v2
 
       the feature files still match the lock,
 
-      and no <code>dod.md</code> line failed.</td>
+      and no <code>dod.md</code> line failed.
+
+      When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
+
+      Green pushes its commit to the item's branch
+
+      and runs none of <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code>.
+
+      CI still running on the commit ends the claim as at stage 7 (PBI 515):
+
+      the attempt counts against no retries,
+
+      the item goes back to Queued at Green,
+
+      and the freed WIP slot starts the next item.
+
+      Green's next claim reads CI on that commit without its agent running again.
+
+      Green's retries hold across the claims a CI wait spans:
+
+      the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
+
+      so a Green whose CI keeps failing still runs out of retries.
+      A first try briefed with findings,
+      such as one PR review sent back to Green,
+      has spent no tries before it,
+      so it hands on zero tries and those findings,
+      and the cell API records them (PBI 784).
+
+      When the check passed, Green checks <code>dod.md</code> at that commit,
+
+      and each of the gate's lines passes with the check's name and its run's URL as its reason.
+
+      When it failed, the attempt fails,
+
+      and the next attempt's brief names each scenario CI failed, as the control plane reads them from the run's job log, and links the run.
+
+      CI still running 60 minutes after the push makes the item claimable,
+
+      and its claim asks the pending-CI question.
+
+      When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
+
+      as it does for a <code>dod.md</code> that names no CI check.</td>
       
       <td>Retry up to 3 times</td></tr>
 
@@ -1935,7 +2010,19 @@ stateDiagram-v2
 
       The builder fixes or rebuts each finding and sends it back,
 
-      the same loop your CLAUDE.md sets for every PR.</td>
+      the same loop your CLAUDE.md sets for every PR.
+
+      Commits already on the item's branch are its history:
+
+      their messages aren't findings,
+
+      and the builder never rewrites them,
+
+      so a finding only a rewrite would fix is rebutted.
+
+      A stage whose HEAD no longer holds the branch's head doesn't push,
+
+      and its attempt fails naming both commits.</td>
       
       <td>A finding still held after 2 rebuttals,
 
@@ -2324,6 +2411,12 @@ stateDiagram-v2
 
       and claims it in its own place in the claim order once that run finishes.
 
+      It reads CI for every item waiting on it at once, once per commit however many items wait on it,
+
+      so the Floor and the scheduler wait about one answer from the repo host, not one per item,
+
+      and a read that fails leaves only the items on its commit claimable (PBI 728).
+
       Its next claim goes on from that CI read,
 
       without the stage's agent running again:
@@ -2411,6 +2504,22 @@ stateDiagram-v2
       and the reviewer checks it on the next round.
 
       The stage's message names each finding moved to the summary and why (PBI 266).
+
+      GitHub has only the commits the cell pushed,
+
+      and a claim's base merge may make one only the cell holds,
+
+      so the stage pushes that merge before its first round
+
+      and judges it as it would any head the PR gets.
+
+      CI failing on it goes back to Green,
+
+      CI still running ends the claim waiting on it,
+
+      and the Definition of Done is checked at it before <code>pr-reviewer</code> looks (PBI 727).
+
+      A diff GitHub can't give because it doesn't have the commit fails the attempt with a message that names the commit and says GitHub doesn't have it.
 
       <code>pr-addresser</code> answers the findings in the same cell,
 
@@ -2852,7 +2961,7 @@ stateDiagram-v2
 
       with the factory's opt-in label and a <code>retro</code> label.
 
-      A problem an open <code>retro</code> PBI already covers gets a comment there instead of a new PBI.</td>
+      A problem an open issue already covers, a <code>retro</code> PBI or an ordinary one, gets a comment there instead of a new PBI.</td>
       
       <td>Retry.
 
@@ -2950,9 +3059,73 @@ Feature: Export invoices to CSV
 
     Every later gate compares the feature files against the lock.
 
-    Every agent that works after sign-off is told which feature files are locked.
+    Every agent that works after sign-off is told which feature files are locked,
 
-    When a stage's work changes one anyway,
+    and every stage that commits is told that commits already on the branch's remote are never rewritten.
+
+    When a stage's work rewrites one anyway,
+
+    the factory keeps the work's content on top of the branch's remote tip as one new commit,
+
+    names the rewritten commits in the attempt's findings and carries on (PBI 614).
+
+    The remote tip it keeps is the one the cell itself cloned or last pushed,
+
+    so a person's commit that an agent fetched is never undone.
+
+    The self-reviewer and the PR reviewer are told the same,
+
+    so neither holds open or posts a finding that only a rewrite of a pushed commit could fix,
+
+    and when a fix pass's rewrite was put back on top of the remote tip,
+
+    the next round's reviewer is told which commits it rewrote.
+
+    The merge stage's conflict pass gets the same note and the same step.
+
+    When that pass's agent rebased onto the base,
+
+    the step drops the base as a parent,
+
+    so the factory merges the base again at once with conflicting hunks taking the branch's side,
+
+    which already holds the agent's resolution.
+
+    The push of a stopped run's work in progress takes the same step first,
+
+    so it is a fast-forward too.
+
+    Self-review's fix pass is the exception (PBI 741).
+
+    When it only folds new work into a pushed commit and keeps its message, as an amend does, the work is put back as above.
+
+    When it rewords,
+
+    squashes or drops a pushed commit,
+
+    the factory pushes nothing,
+
+    and the attempt fails with a message that names the local HEAD,
+
+    the branch head on the remote and that the branch's history was rewritten.
+
+    Before any push,
+
+    the cell checks that the local branch only adds commits to the remote tip it cloned or last pushed,
+
+    and fails the attempt the same way when it doesn't.
+
+    The self-reviewer is also told that the messages of commits already pushed aren't findings,
+
+    and which commit is the last one pushed,
+
+    so a finding on an old commit message can't loop the stage.
+
+    Each brief of a stage that commits names the rules the repo's CLAUDE.md sets for commit messages,
+
+    so new commits meet them from the start.
+
+    When a stage's work changes a locked feature file anyway,
 
     the factory restores the locked files to the lock commit,
 
@@ -3290,6 +3463,40 @@ Feature: Export invoices to CSV
 
     It claims no item a standby may already be taking over.
 
+    A lock session can still end after that check, partway through a tick (PBI 582).
+
+    So the holder runs each claim's transaction on its lock connection,
+
+    in the very session that holds the worker lock.
+
+    When Postgres ends that session, it ends the claim with it:
+
+    the claim can't commit,
+
+    its row lock on the item goes at once,
+
+    and the worker launches no cell for it.
+
+    A claim and the lock check's query take turns on the lock connection.
+
+    A claim that pins a run can wait a while on GitHub,
+
+    so the lock check waits at most 5 seconds for its turn.
+
+    If a claim still holds the connection by then,
+
+    the check skips its query on the connection and counts the connection as live,
+
+    and it asks Postgres through the pool whether the session still holds the lock.
+
+    So while a claim runs, a dead lock connection shows up through that question
+
+    or through the connection's own events, not through the check's query.
+
+    A slow GitHub doesn't hold up the lock check.
+
+    An item that was Queued before a takeover is therefore free for the new holder's first tick.
+
     A standby logs each step of a takeover with the time on its own clock:
 
     the retry that found the lock free,
@@ -3387,9 +3594,59 @@ Feature: Export invoices to CSV
 
     and even when it never stops on its own.
 
+    A BFF a scenario starts holds a port while it runs,
+
+    so it must not outlive its scenario either (PBI 468).
+
+    The shared BFF start step hands each BFF it starts to the suite's support code,
+
+    whoever's scenario starts it.
+
+    After the scenario's own hooks have run,
+
+    that code asks each BFF still running to stop,
+
+    gives it 2 seconds,
+
+    then kills it and waits until it has exited,
+
+    so it has exited before the next scenario in the cucumber worker begins,
+
+    whether the scenario passed, failed, or timed out on a step.
+
+    <code>npm run bdd</code> lists each such BFF in a directory of the run's own,
+
+    and once cucumber-js has ended,
+
+    however it ended, a signal or a killed process included,
+
+    it kills every BFF still listed,
+
+    so no BFF the run started is left holding a port.
+
+    A BFF the run didn't start is never listed, so it's left running.
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.
+
+    Every Postgres server a run starts from the cell's binaries has stopped by the time the run ends,
+
+    however it ends (PBI 486).
+
+    The run keeps a registry of its own,
+
+    named in an environment variable every process in the run inherits,
+
+    and the test database records each server there before it starts it and takes the record out when it is stopped.
+
+    Once cucumber-js exits, the run stops each server still recorded.
+
+    A guard in a session of its own does the same once the pipe from the run's main process closes,
+
+    so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
+
+    A server another run, or no run, started is in no registry of this run's, so it keeps running.
 
     <span class="tag call">My call</span></li>
 
@@ -3989,9 +4246,9 @@ Feature: Export invoices to CSV
 
     Running the full suite in the cell again repeats work CI has already done on the same commit.
 
-    So once the item has a PR,
+    So once the commit it is judging is pushed,
 
-    the cell asks the control plane which checks CI reported on the commit it is judging.
+    the cell asks the control plane which checks CI reported on it.
 
     When the named check passed there,
 
@@ -4009,13 +4266,9 @@ Feature: Export invoices to CSV
 
     A check on an earlier commit stands in for nothing.
 
-    When there is no PR,
+    When CI hasn't reported on the commit,
 
-    as at green,
-
-    or CI hasn't reported on the commit,
-
-    or the check is still running,
+    or the check is still running outside Green's gate,
 
     the cell runs the line's command or judges the line as it did before.
 
@@ -4042,6 +4295,28 @@ Feature: Export invoices to CSV
     <li><b>Green's gate run (PBI 389).</b>
 
     Green's gate runs <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code> before the Definition of Done check runs at the same commit.
+
+    When the repo's <code>dod.md</code> names a CI check with a <code>ci:</code> line,
+
+    the gate pushes the commit and lets CI run them instead.
+
+    While CI runs,
+
+    Green ends its claim without charging the attempt,
+
+    and the item goes back to Queued at Green,
+
+    as a stage that waits on CI does.
+
+    Once CI on the commit has finished,
+
+    the item can be claimed again.
+
+    A pass counts as the gate passing at that commit,
+
+    and a failure goes back to Green with the scenarios CI reported failing.
+
+    A repo whose <code>dod.md</code> names no CI check runs the gate in the cell as before.
 
     When the gate passed at the commit being checked,
 
@@ -4079,11 +4354,61 @@ Feature: Export invoices to CSV
 
     only single scenarios with the repo's <code>bdd.run</code> and a <code>--tags</code> filter, or single test files.
 
+    That holds in every self-review claim, including one that starts after a hand-back and runs no gate.
+
+    Its brief then names Green's gate run at the reviewer's head from an earlier claim, or the <code>dod.md</code> <code>ci:</code> check that passed on that head.
+
+    When neither passed there, it says the suite has no pass on record at that head, and still tells the reviewer to run no full suite.
+
     A fix commit from self-review gets the full suite once, in open-pr's Definition of Done check,
 
     and CI runs it again on the PR's head,
 
     which nothing merges without.
+
+    When CI ran Green's gate (PBI 550),
+
+    a line the gate covers passes on the CI check,
+
+    its reason naming the check and its run's URL,
+
+    and the self-reviewer's brief says the full suite passed in CI.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Where the full suite passed, after a hand-back (PBI 680).</b>
+
+    A run can be handed back at a stage boundary, under a drain or a restart being prepared, and claimed again from self-review.
+
+    That claim has no gate run of its own,
+
+    so Green's passed attempt reports its gate run to the cell API,
+
+    and each later claim's context hands back every one, oldest first.
+
+    A self-review claim with no gate run of its own looks once, as the stage starts, for where the full suite passed at the commit under review.
+
+    An earlier claim's gate run at that commit comes first.
+
+    Next comes a CI check that a <code>dod.md</code> <code>ci:</code> line names and that passed on that commit, with its URL.
+
+    A gate run or a check at any other commit stands in for nothing,
+
+    and so does a check that failed, is pending or was cancelled.
+
+    The brief names what it found and tells the reviewer to run no full suite.
+
+    When it found nothing, the brief still tells the reviewer to run no full suite,
+
+    and says the Definition of Done check will run it.
+
+    It allows single scenarios and single test files either way.
+
+    A claim whose own gate passed gets the brief PBI 389 gave it.
+
+    The earlier gate run stands in only in the brief:
+
+    the Definition of Done check in that claim runs its lines as before.
 
     <span class="tag call">My call</span></li>
 
@@ -6612,6 +6937,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       or the attempt fails with "an operator unlocked the scenarios, and no feature file changed".
 
+      If Specify asks a question and the Product Owner answers it,
+
+      the next Specify brief carries both the reason and the answer,
+
+      and the same rule holds.
+
+      The same goes for the requested changes after <code>/changes</code> (PBI 500).
+
       Red and every later stage wait for a new <code>/approve</code>.
 
       Only the Product Owner signs off scenarios,
@@ -7503,6 +7836,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    When the cell API turns down an attempt's <code>started</code> stage report,
+    or the one that ends it,
+    with 400,
+    the report changed nothing,
+    and sending it again would get the same answer (PBI 784).
+    The cell reports the attempt failed instead,
+    without what was turned down,
+    and blocks the item with a question that quotes the cell API's reason.
+    The item leaves InProgress at once,
+    so its WIP slot goes to the next item at the next tick rather than at lease expiry,
+    and a person looks at the fault before a later claim sends the report again.
 
     When GitHub answers the cell API 5xx or can't be reached,
 
@@ -7852,6 +8196,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The dashboard asks for any parameter with no value and can save it to user secrets.
 
+    <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
+    Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+
     The one exception is the GitHub App key,
 
     which arrives as the path to its <code>.pem</code>,
@@ -8073,6 +8420,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     when its lease runs out.
 
     A cell at its process cap can't start another process.
+
+    The cell image's first process is tini (PBI 486),
+
+    which runs the cell's own program and collects every process handed to it once it exits,
+
+    such as a test's Postgres server whose starter exited first,
+
+    so no <code>&lt;defunct&gt;</code> entry piles up over a cell's life.
 
     The worker watches the cells,
 
@@ -9193,7 +9548,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       payload.
 
-      Append only.</td></tr>
+      Append only.
+
+      A human actor's name is read through user_moved,
+
+      so an event by a user that migrate folded into another or deleted names the user it moved onto (PBI 489).</td></tr>
 
       <tr><td>increment</td>
 

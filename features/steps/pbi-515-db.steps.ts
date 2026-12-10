@@ -1,6 +1,9 @@
 // Step definitions for the @db scenarios of features/pbi-515-claim-after-ci-finishes.feature. The rest of the feature
 // runs the cell engine, in pbi-515.steps.ts.
 //
+// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, and PBI 784's, run on these hooks and
+// helpers too.
+//
 // The scheduler scenarios run PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host,
 // as PBI 265's and PBI 320's do, and reuse their items, priorities, board order and final-stage items, PBI 89's "the
 // scheduler ticks once" and PBI 17's `item "A" is "Queued"`. Here the tick runs the real scheduler on the scenario's
@@ -52,7 +55,8 @@ const LIST_NAME = `"(Production Line)"`;
 const WAITING_ON_CI = /waiting on CI/i;
 
 /** The stages each stage's run has passed before it, as the run reaches it. */
-const BEFORE: Record<string, string[]> = {
+export const BEFORE: Record<string, string[]> = {
+  green: ["understand", "specify", "sign-off", "red"],
   "open-pr": ["understand", "specify", "sign-off", "red", "green", "self-review"],
   "pr-review": ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr"],
   address: ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr", "pr-review"],
@@ -67,7 +71,7 @@ type Ctx = {
   runs: Map<string, string>;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi515db?: Ctx };
   w.pbi515db ??= { clock: null, started: [], runs: new Map() };
   return w.pbi515db;
@@ -75,7 +79,7 @@ function ctx(world: object): Ctx {
 
 const floor = (world: object) => ((world as { pbi515floor?: boolean }).pbi515floor === true);
 
-Before({ tags: "@pbi-515 and @db", ...long }, async function ({ pickle }) {
+Before({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -94,7 +98,7 @@ Before({ tags: "@pbi-515 and @db", ...long }, async function ({ pickle }) {
   p17(this).ticked = true;
 });
 
-After({ tags: "@pbi-515 and @db", ...long }, async function () {
+After({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -133,7 +137,7 @@ async function schedulerTick(world: object): Promise<void> {
 // ---- the control plane, the Floor's API and the repo ----
 
 /** The Floor's API, built once the Background said how the factory runs, with the scenario's fake repo host. */
-async function floorApi(world: object): Promise<void> {
+export async function floorApi(world: object): Promise<void> {
   const f = p175(world);
   const c = p89(world);
   c.host ??= fakeRepoHost();
@@ -154,7 +158,7 @@ async function floorApi(world: object): Promise<void> {
 }
 
 /** The repo the items are in, configured with a default branch head, so a first claim can pin it. */
-async function repo(world: object): Promise<void> {
+export async function repo(world: object): Promise<void> {
   if (floor(world)) await floorApi(world);
   const c = p89(world);
   assert.ok(c.host && c.fake, "the control plane isn't running");
@@ -162,15 +166,18 @@ async function repo(world: object): Promise<void> {
   if (!c.host.heads.has(REPO)) c.host.heads.set(REPO, "0123456789abcdef0123456789abcdef01234567");
 }
 
-const host = (world: object) => {
+export const host = (world: object) => {
   const h = p89(world).host;
   assert.ok(h, "no repo host was set up");
   return h;
 };
 
-function ciRunning(world: object, sha: string, check = "ci"): void {
+/** The repo CI steps read, octo/repo unless a feature that reuses them (PBI 728) names its own as `ciRepo`. */
+const ciRepo = (world: object) => (world as { ciRepo?: string }).ciRepo ?? REPO;
+
+export function ciRunning(world: object, sha: string, check = "ci"): void {
   const h = host(world);
-  const key = `${REPO}@${sha}`;
+  const key = `${ciRepo(world)}@${sha}`;
   h.checks.set(key, "pending");
   h.pendingChecks.set(key, [...new Set([...(h.pendingChecks.get(key) ?? []), check])]);
   const others = (h.ciChecks.get(key) ?? []).filter((x) => x.name !== check);
@@ -179,7 +186,7 @@ function ciRunning(world: object, sha: string, check = "ci"): void {
 
 function ciPassed(world: object, sha: string, check = "ci"): void {
   const h = host(world);
-  const key = `${REPO}@${sha}`;
+  const key = `${ciRepo(world)}@${sha}`;
   const pending = (h.pendingChecks.get(key) ?? []).filter((x) => x !== check);
   h.pendingChecks.set(key, pending);
   const checks: CiCheck[] = [...(h.ciChecks.get(key) ?? []).filter((x) => x.name !== check),
@@ -189,22 +196,22 @@ function ciPassed(world: object, sha: string, check = "ci"): void {
 }
 
 /** A time the feature names, "2026-12-06 09:00", in UTC. */
-function utc(when: string): Date {
+export function utc(when: string): Date {
   const t = Date.parse(`${when.replace(" ", "T")}:00Z`);
   assert.ok(!Number.isNaN(t), `"${when}" isn't a time`);
   return new Date(t);
 }
 
-const now = (world: object) => ctx(world).clock ?? new Date();
+export const now = (world: object) => ctx(world).clock ?? new Date();
 
 // ---- items ----
 
 /**
  * An item whose stage ended its claim while CI on its PR's head `sha` was still running, begun at `since`: Queued, its
  * run resuming at `stage`, its last attempt there stopped, its PR open with `sha` as its head, and its last transition
- * the `ci_pending` one.
+ * the `ci_pending` one. With `withPr` false, as at Green before any PR, the item has no PR.
  */
-async function waitingOnCi(world: object, name: string, sha: string, stage: string, since: Date): Promise<string> {
+export async function waitingOnCi(world: object, name: string, sha: string, stage: string, since: Date, withPr = true): Promise<string> {
   await repo(world);
   const id = await newItem(world, name, "Queued");
   const runId = await run(id, stage);
@@ -214,8 +221,10 @@ async function waitingOnCi(world: object, name: string, sha: string, stage: stri
     "insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at, message) values ($1, $2, 1, 'stopped', $3, $3, $4)",
     [runId, stage, since, `CI on ${sha} was still running, so the claim ended.`],
   );
-  const pr = await openPr(world, name, runId);
-  pr.headSha = sha;
+  if (withPr) {
+    const pr = await openPr(world, name, runId);
+    pr.headSha = sha;
+  }
   await withTx(pool(), (c) => appendEvent(c, {
     actor: "agent", actorId: runId, itemId: id, kind: "transition", at: since,
     payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: stage, attempt: 1, sha, since: since.toISOString() },
@@ -354,7 +363,7 @@ When(re(`item "([^"]+)" finishes and frees its WIP slot`), long, async function 
 
 // ---- Thens ----
 
-async function stateAt(world: object, name: string): Promise<{ state: string; next_stage: string | null }> {
+export async function stateAt(world: object, name: string): Promise<{ state: string; next_stage: string | null }> {
   return (await pool().query<{ state: string; next_stage: string | null }>(
     `select i.state, (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) as next_stage
      from item i where i.id = $1`, [itemOf(world, name).id],
