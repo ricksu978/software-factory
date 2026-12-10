@@ -1,4 +1,4 @@
-// PBI 741: the rules a repo's CLAUDE.md sets for commit messages, so the brief of every stage that commits names them
+// PBI 741: the rules a repo's CLAUDE.md or AGENTS.md sets for commit messages, so the brief of every stage that commits names them
 // and the stage's new commits meet them from the start. A rule is a paragraph or a list item, joined onto one line,
 // that mentions commit messages. Headings and fenced code are never rules.
 
@@ -36,9 +36,12 @@ export function commitRulesOf(markdown: string): string[] {
   return blocks.filter((b) => MENTIONS.test(b));
 }
 
-/** The brief's section naming the repo's rules for commit messages, empty when its CLAUDE.md sets none. */
-export function commitRulesNote(markdown: string): string {
-  const rules = commitRulesOf(markdown);
+/**
+ * The brief's section naming the rules for commit messages that the repo's CLAUDE.md and AGENTS.md set, empty when
+ * neither sets any. A rule both files hold, as when CLAUDE.md imports AGENTS.md, is named once.
+ */
+export function commitRulesNote(...markdowns: string[]): string {
+  const rules = [...new Set(markdowns.flatMap(commitRulesOf))];
   if (!rules.length) return "";
-  return `## Commit messages\n\nThe repo's CLAUDE.md sets ${rules.length === 1 ? "this rule" : "these rules"} for commit messages. Every commit you make meets ${rules.length === 1 ? "it" : "them"}:\n\n${rules.map((r) => `- ${r}`).join("\n")}`;
+  return `## Commit messages\n\nThe repo's CLAUDE.md or AGENTS.md sets ${rules.length === 1 ? "this rule" : "these rules"} for commit messages. Every commit you make meets ${rules.length === 1 ? "it" : "them"}:\n\n${rules.map((r) => `- ${r}`).join("\n")}`;
 }

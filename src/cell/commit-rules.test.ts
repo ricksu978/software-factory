@@ -29,4 +29,14 @@ describe("commitRulesOf", () => {
     const note = commitRulesNote("Write `#N` in commit messages, never `PBI N`.\n");
     assert.ok(note.split("\n").includes("- Write `#N` in commit messages, never `PBI N`."), note);
   });
+
+  test("the note names rules AGENTS.md sets, and a rule both files hold once (PBI 741)", () => {
+    const rule = "Write `#N` in commit messages, never `PBI N`.";
+    const note = commitRulesNote("Run `npm test`.\n", `${rule}\n`);
+    assert.ok(note.includes("The repo's CLAUDE.md or AGENTS.md sets this rule"), note);
+    assert.ok(note.split("\n").includes(`- ${rule}`), note);
+    const both = commitRulesNote(`${rule}\n`, `${rule}\n`);
+    assert.equal(both.split("\n").filter((l) => l === `- ${rule}`).length, 1, both);
+    assert.equal(commitRulesNote("", ""), "");
+  });
 });

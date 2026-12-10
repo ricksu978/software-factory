@@ -1975,7 +1975,19 @@ stateDiagram-v2
 
       The builder fixes or rebuts each finding and sends it back,
 
-      the same loop your CLAUDE.md sets for every PR.</td>
+      the same loop your CLAUDE.md sets for every PR.
+
+      Commits already on the item's branch are its history:
+
+      their messages aren't findings,
+
+      and the builder never rewrites them,
+
+      so a finding only a rewrite would fix is rebutted.
+
+      A stage whose HEAD no longer holds the branch's head doesn't push,
+
+      and its attempt fails naming both commits.</td>
       
       <td>A finding still held after 2 rebuttals,
 

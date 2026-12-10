@@ -1273,9 +1273,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     : "";
   // PBI 614: every brief of a stage that commits says commits already on the branch on GitHub stay as they are.
   const pushedNote = `## Commits already on GitHub\n\nNever rewrite a commit that GitHub's copy of \`${ctx.branch}\` holds: don't reword, amend, squash, rebase or reset one. The factory pushes your work without force, so add new commits on top of the branch's tip instead.`;
-  // PBI 741: every brief of a stage that commits names the rules the repo's CLAUDE.md sets for commit messages, read
-  // as the brief is written, so its new commits meet them from the start.
-  const commitNote = async () => brief(pushedNote, commitRulesNote(await readFile(join(dir, "CLAUDE.md"), "utf8").catch(() => "")));
+  // PBI 741: every brief of a stage that commits names the rules the repo's CLAUDE.md or AGENTS.md sets for commit
+  // messages, read as the brief is written, so its new commits meet them from the start. The agent's settings load
+  // CLAUDE.md but not AGENTS.md, so a rule kept only in AGENTS.md reaches it only here.
+  const repoFile = (name: string) => readFile(join(dir, name), "utf8").catch(() => "");
+  const commitNote = async () => brief(pushedNote, commitRulesNote(await repoFile("CLAUDE.md"), await repoFile("AGENTS.md")));
   // PBI 614: when an agent's session ends with HEAD's history missing the branch's tip on origin, as after it reworded,
   // amended or squashed a commit already pushed, its work goes back on top of that tip with its files unchanged, so the
   // stage's push is a fast-forward. The attempt's message names the commits it rewrote. An agent that only added
