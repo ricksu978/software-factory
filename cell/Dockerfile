@@ -20,6 +20,28 @@ RUN install -d /usr/share/postgresql-common/pgdg \
   && rm -rf /var/lib/apt/lists/*
 ENV FACTORY_PG_BIN=/usr/lib/postgresql/17/bin
 
+# PowerShell 7, so the repo's own PowerShell scripts run in a cell as they do on CI's ubuntu-latest runner, and the
+# scenarios that drive them, such as #483's set-local-secrets.ps1 ones, pass in a cell too (#764). Installed from the
+# release archive, as https://learn.microsoft.com/en-us/powershell/scripting/install/install-other-linux describes,
+# since that is published for both linux-x64 and linux-arm64; dpkg names the machine's own architecture. The release
+# isn't immutable, so each archive must match the SHA-256 GitHub gives for it (`gh release view v7.6.6 -R
+# PowerShell/PowerShell --json assets`), and a new version changes the version and both digests together.
+ARG PWSH_VERSION=7.6.6
+RUN arch="$(dpkg --print-architecture)" \
+  && case "$arch" in \
+       amd64) pwsh_arch=x64; pwsh_sha=ddbc4a2d113bbd46d283cfedcbcd117a70caefd7673f41f2b4e0000badf103bc ;; \
+       arm64) pwsh_arch=arm64; pwsh_sha=924829e54c983648f6f1419a2dc7f9433c861b2fb5bd57736ff096c24f133729 ;; \
+       *) echo "no PowerShell archive for $arch" >&2; exit 1 ;; \
+     esac \
+  && curl -fsSL -o /tmp/powershell.tar.gz "https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-${pwsh_arch}.tar.gz" \
+  && echo "$pwsh_sha  /tmp/powershell.tar.gz" | sha256sum -c - \
+  && mkdir -p /opt/microsoft/powershell/7 \
+  && tar zxf /tmp/powershell.tar.gz -C /opt/microsoft/powershell/7 \
+  && chmod +x /opt/microsoft/powershell/7/pwsh \
+  && ln -s /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh \
+  && rm /tmp/powershell.tar.gz \
+  && pwsh -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
 RUN useradd --create-home --shell /bin/bash factory
 WORKDIR /app
 COPY package.json package-lock.json ./

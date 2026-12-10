@@ -56,11 +56,12 @@ const BACK_TO_GREEN_FROM = new Set(["open-pr", "pr-review", "address"]);
 const USAGE_PAUSE_MS = 5 * 3_600_000;
 /** Floor shows a stage's last agent message cut to 500 characters, counted by code point so no emoji is split. */
 const cut = (s: string | null) => (s === null ? null : Array.from(s).slice(0, 500).join(""));
-/** Reads a failed `/stage` report's `retryCarry` (PBI 393): the tries its stage spent, and the attempt's
- * findings, at most 50 of 4,000 characters each, for the next claim's brief. */
+/** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550): the tries its
+ * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
+ * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
 export function retryCarryOf(v: unknown): { tried: number; findings: string[] } {
   const r = v as { tried?: unknown; findings?: unknown } | null;
-  if (!r || !Number.isInteger(r.tried) || (r.tried as number) < 1 || !Array.isArray(r.findings) || !r.findings.every((f) => typeof f === "string")) {
+  if (!r || !Number.isInteger(r.tried) || (r.tried as number) < 0 || !Array.isArray(r.findings) || !r.findings.every((f) => typeof f === "string")) {
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
   return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
