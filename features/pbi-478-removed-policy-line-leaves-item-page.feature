@@ -154,6 +154,6 @@ Feature: The item page stops showing a result for a policy line the policy file 
       And item 51's readiness check at "2026-11-28 09:00" UTC failed "The item fits one Sprint" because "it covers three features" and raised no flag
       And item 51's readiness check at "2026-11-28 10:00" UTC judged no dor.md line because the factory doesn't know the item's repo
       When the operator opens item 51's item page
-      Then "Policy results" on item 51's item page shows an "engine rule" row as "failed" because "The factory doesn't know this item's repo"
+      Then "Policy results" on item 51's item page shows "The factory doesn't know this item's repo" as "failed"
       And "Policy results" on item 51's item page shows "Every acceptance criterion can be tested" as "passed"
       And "Policy results" on item 51's item page shows "The item fits one Sprint" as "failed" because "it covers three features"
