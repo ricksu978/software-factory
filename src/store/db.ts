@@ -106,6 +106,17 @@ export function runAfterCommit(c: pg.PoolClient, fn: () => Promise<void>): void 
  */
 export async function withTx<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
   const c = await pool.connect();
+  return withTxOn(c, fn, () => c.release());
+}
+
+/**
+ * Runs fn in one transaction on a client the caller already holds, as withTx does on one from the pool. `done` runs once
+ * the transaction has ended, committed or not, before any after-commit work. The worker runs its claims this way on its
+ * lock connection (PBI 582), so a claim can't outlive the lock session it was made under.
+ */
+export async function withTxOn<T>(client: pg.ClientBase, fn: (c: pg.PoolClient) => Promise<T>, done?: () => void): Promise<T> {
+  // fn's helpers take a PoolClient for the transaction marker, and none of them releases it.
+  const c = client as pg.PoolClient;
   const queue: (() => Promise<void>)[] = [];
   afterCommit.set(c, queue);
   let result: T;
@@ -118,7 +129,7 @@ export async function withTx<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => Promise
     throw e;
   } finally {
     afterCommit.delete(c);
-    c.release();
+    done?.();
   }
   for (const job of queue) {
     try {
