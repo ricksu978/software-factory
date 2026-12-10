@@ -1459,6 +1459,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   4 when it's unset
   (the cell image sets it to 2 with `ENV BDD_WORKERS=2` in `cell/Dockerfile`, PBI 519 and PBI 559, so a run fits in the cell's 6 GiB memory cap; `commandEnv` passes it to the gates' commands),
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
+  It makes a registry for the run's local Postgres servers and names it in `FACTORY_TEST_PG_REGISTRY` for cucumber-js (PBI 486).
+  Once cucumber-js exits it stops every server still recorded there.
+  It also starts `src/bdd/pg-guard.ts` in a session of its own, reading a pipe it holds,
+  and the guard stops what is still recorded once that pipe closes,
+  so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
   a scenario tagged `@serial`,
@@ -1691,6 +1696,10 @@ Azure comes in Task 19.
     On `aspire run` the Aspire dashboard asks for each parameter with no value,
     and its **Save to user secrets** box writes it into that checkout's file (issue #207).
     `pwsh scripts/set-local-secrets.ps1` changes a value later.
+    Aspire CLI 17 answers `aspire secret path` with `<profile>\.aspire\secrets\aspire-<hash>\Development.json`,
+    so the script saves to `<appdata>\Microsoft\UserSecrets\aspire-<hash>\secrets.json`,
+    the file the AppHost reads, and keeps the file's other keys (issue #483).
+    It refuses a path inside the checkout and writes nothing then.
   - A `migrate` Node resource,
     `addNodeApp("migrate", "..", "spike/db-probe.ts")`,
     that waits for the database with `waitFor`.
@@ -1741,8 +1750,13 @@ Azure comes in Task 19.
     It has four parts:
     - The `dashboard` client,
       a public client with PKCE,
-      whose redirects cover `http://localhost:7403/*` and `http://localhost:7400/*`,
-      so the BFF's move at the cut-over doesn't break sign-in.
+      whose redirect URIs,
+      web origins and post-logout redirect URIs name only `http://localhost:7400`.
+      Until #482 they covered 7403 too,
+      so the BFF's move at the cut-over didn't break sign-in,
+      but nothing has listened on 7403 since step 9a (#281),
+      and anything that later did would be handed people's sign-ins.
+      The untagged scenarios in `features/pbi-482-dashboard-client-only-7400.feature` read the realm import.
     - The `factory-e2e` client,
       a public client with direct access grants on,
       so tests get a real token with no browser.
@@ -1996,7 +2010,10 @@ Azure comes in Task 19.
   Cell container probes.**
   Write `cell/Dockerfile` on `node:26.13.0-bookworm` with `git`,
   `curl`,
-  `bubblewrap` and `socat`.
+  `bubblewrap`,
+  `socat` and `tini`.
+  `ENTRYPOINT ["/usr/bin/tini", "--"]` makes tini the cell's first process (PBI 486),
+  so it collects every process handed to it once it exits and runs the image's `CMD`, the cell's own program.
   Build it for this machine's own architecture:
   `docker build -f cell/Dockerfile -t factory-cell:local .`.
   That image stays local and is never pushed.
@@ -2244,6 +2261,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   so each run makes progress even while another user still stops 025.
   After the migrations, migrate seeds the Keycloak owner with `FACTORY_DEV_LOGIN` as its GitHub login and as a product owner,
   and no longer upserts a dev owner.
+  PBI 485 makes the Keycloak owner a product owner on every local run,
+  with or without `FACTORY_DEV_LOGIN`,
+  so whoever signs in to a local factory can sign off scenarios.
+  A test owner an earlier run left without product owner becomes one on the next run.
+  Without a dev login it still has no GitHub login.
+  `localOwnerSeed()` in `src/store/migrate-cli.ts` builds the seed's words.
+  A published migrate has no `FACTORY_ENV=local`,
+  so it seeds no test owner and makes no one a product owner unless `seed-owner` is told `product-owner`.
 
 **Interfaces:**
 - Consumes:
@@ -2388,6 +2413,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     which `pg` reads as a socket directory.
     It runs `migrate`,
     and `stop` stops the server and deletes the directory.
+    Inside `npm run bdd`,
+    it records the server in the run's registry before it starts it,
+    the directory `FACTORY_TEST_PG_REGISTRY` names (`src/store/test-db-registry.ts`, PBI 486),
+    and `stop` takes the record out.
     Each call gets its own server either way,
     and `stop` drains the pool the same way before stopping either kind.
     It imports `@testcontainers/postgresql` only on the container path,

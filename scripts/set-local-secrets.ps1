@@ -4,6 +4,7 @@
 # Usage: pwsh scripts/set-local-secrets.ps1 [-AppHost <checkout path>]
 # Secret values are typed hidden. Enter alone keeps the current value.
 # Values go straight into secrets.json, never onto a command line, where other processes could read them.
+# A secrets path inside the checkout is refused before anything is asked or written.
 param([string]$AppHost = (Split-Path $PSScriptRoot -Parent))
 $ErrorActionPreference = 'Stop'
 
@@ -15,9 +16,30 @@ if (-not ($secret + $plain)) { throw "no parameters found in $AppHost/aspire-app
 
 $out = aspire secret path --apphost $AppHost --non-interactive --nologo
 if ($LASTEXITCODE) { throw "aspire secret path failed for $AppHost" }
-$file = "$($out | Select-Object -Last 1)".Trim()
-# Refuse anything but an absolute secrets.json, so a changed CLI output can't send the tokens into the working tree.
-if (-not ([IO.Path]::IsPathRooted($file) -and (Split-Path $file -Leaf) -eq 'secrets.json')) { throw "aspire secret path gave '$file', not a secrets.json path" }
+$answer = "$($out | Select-Object -Last 1)".Trim()
+if (-not [IO.Path]::IsPathRooted($answer)) { throw "aspire secret path gave '$answer', not an absolute path" }
+
+# Refuse any path inside the checkout, so a changed CLI output can't send the tokens into the working tree.
+$root = (Resolve-Path -LiteralPath $AppHost).ProviderPath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+function Test-InCheckout([string]$path) {
+  ([IO.Path]::GetFullPath($path) + [IO.Path]::DirectorySeparatorChar).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}
+if (Test-InCheckout $answer) { throw "aspire secret path gave '$answer', which is inside the checkout $AppHost" }
+
+# Earlier Aspire CLIs answer with the user secrets file itself. CLI 17 answers
+# <profile>/.aspire/secrets/aspire-<hash>/Development.json, but the AppHost still reads its parameters from the .NET
+# user secrets file of that same aspire-<hash> id, so that file is the one changed, and nothing goes to the CLI's path.
+if ((Split-Path $answer -Leaf) -eq 'secrets.json') {
+  $file = $answer
+} elseif ($answer -match '[\\/]\.aspire[\\/]secrets[\\/](aspire-[0-9A-Za-z]+)[\\/][^\\/]+\.json$') {
+  # Where .NET keeps user secrets: %APPDATA%\Microsoft\UserSecrets on Windows, ~/.microsoft/usersecrets elsewhere.
+  if ($env:APPDATA) { $base = [IO.Path]::Combine($env:APPDATA, 'Microsoft', 'UserSecrets') }
+  else { $base = [IO.Path]::Combine($HOME, '.microsoft', 'usersecrets') }
+  $file = [IO.Path]::Combine($base, $Matches[1], 'secrets.json')
+} else {
+  throw "aspire secret path gave '$answer', neither a secrets.json path nor CLI 17's .aspire/secrets/aspire-<hash>/<name>.json"
+}
+if (Test-InCheckout $file) { throw "the secrets file '$file' is inside the checkout $AppHost" }
 $store = if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
 if (-not $store) { $store = @{} }
 
