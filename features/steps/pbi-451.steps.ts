@@ -30,7 +30,8 @@
 //   started does. A call nothing is scripted for ends in an API error.
 // - The sweep runs every Retro due in the database, so each scenario starts with none waiting.
 // - Retros recorded are retrosOf's, calls recorded are retroCalls's, and a Retro waiting to finish or to be tried
-//   again is retroWaiting's: waiting to be tried again means at least one call was made for it.
+//   again is retroWaiting's: waiting to be tried again means at least one call was made for it. A recorded Retro whose
+//   filing (PBI 452) is neither finished nor given up is waiting to be tried again as well (PBI 752).
 import { After, Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
@@ -226,7 +227,7 @@ export async function newSource(world: object): Promise<void> {
 }
 
 // PBI 452 and PBI 453 run on the same close path and Retro sweep, so their scenarios get this set-up too.
-Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547", ...long }, async function () {
+Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-752", ...long }, async function () {
   const db = await testDb();
   assert.ok(db, "src/store/test-db.ts doesn't exist");
   // A worker's scenarios share its database one at a time, and the sweep runs every Retro due in it. Retros an earlier
@@ -237,7 +238,7 @@ Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547", ...long }, async 
   onTimeSet.push(told);
 });
 
-After({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547", ...long }, async function () {
+After({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-752", ...long }, async function () {
   const c = ctx(this);
   c.release();
   await Promise.all(c.sweeps);
@@ -483,6 +484,14 @@ Then("a Retro on {string} is waiting to finish", long, async function (title: st
   assert.equal((await retrosOf(pool(), id)).length, 0, `"${title}" already has a Retro recorded`);
 });
 
+/** PBI 752: a recorded Retro whose filing (PBI 452) is neither finished nor given up, so a later sweep tries it again. */
+async function filingWaiting(itemId: string): Promise<boolean> {
+  const r = await pool().query(
+    "select 1 from retro where item_id = $1 and recorded_at is not null and filed_at is null and filing_given_up_at is null", [itemId],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
 async function waitingAgain(world: object, title: string) {
   const w = await retroWaiting(pool(), item(world, title).id);
   assert.ok(w, `no Retro on "${title}" is waiting`);
@@ -490,7 +499,9 @@ async function waitingAgain(world: object, title: string) {
   return w;
 }
 
+// A recorded Retro whose filing failed and is tried again later (PBI 452, PBI 752) is waiting to be tried again too.
 Then("a Retro on {string} is waiting to be tried again", long, async function (title: string) {
+  if (await filingWaiting(item(this, title).id)) return;
   await waitingAgain(this, title);
 });
 
