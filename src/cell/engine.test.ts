@@ -3327,7 +3327,27 @@ describe("the PR review at a commit the repo host has (PBI 727)", () => {
     assert.ok(held(h, git(h.origin, "rev-parse", "main")), "the base merge is on the PR's branch");
     assert.deepEqual(reads, [{ sha: head, held: true }]);
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body.commitSha), [head]);
+    assert.ok(h.calls.some((c) => c.route === "/checks" && c.body.sha === head), "CI is read on the pushed merge");
     assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed"));
+  });
+
+  test("CI failing on the pushed base merge goes back to Green before any review, and hands nothing over", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let merged: string | null = null;
+    h.deps.api.checks = async (sha) => {
+      h.calls.push({ route: "/checks", body: { sha } });
+      if (merged === null && sha !== before) merged = sha;
+      return { status: sha === merged ? "failure" : "success", failedChecks: [] };
+    };
+    await h.run().catch(() => {});
+    assert.ok(merged, "CI is read on the pushed merge");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(failed.body.message, new RegExp(`CI failed on ${merged}, the claim's merge of \`origin/main\``));
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview" && c.body.commitSha === merged), "the failed head is never reviewed");
+    assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
   });
 
   test("a repo host that doesn't have the commit fails the attempt with its message", async () => {

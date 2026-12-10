@@ -2256,6 +2256,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const back = await afterFixCi(sha, ci, attempt);
       if (back) return back;
     }
+    // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
+    // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
+    // judged as any head the PR gets: CI is read on it, a failure goes back to Green, CI still running ends the claim
+    // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
+    const merged = await git.head();
+    if (merged !== pushedTip) {
+      await push();
+      const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
+      if (back) return back;
+    }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
     const answer = async (t: ReviewThread, body: string) => {
@@ -2267,9 +2277,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       prRounds++;
       if (round > 1 || !tookUp) await readPersonReplies(pr.number);
       const head = await git.head();
-      // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
-      // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727).
-      if (head !== pushedTip) await push();
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
@@ -2376,10 +2383,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // A fix the PR's CI fails on goes back to green, counted against green's retries, and is never reviewed. One it
   // passes on goes on to the next round once the Definition of Done holds at it. Returns the findings that go back.
-  const afterFixCi = async (fixed: string, ci: CheckAnswer, attempt: number): Promise<string[] | null> => {
+  // `what` names the commit in a failure's findings: the PR addresser's fix, or the claim's base merge (PBI 727).
+  const afterFixCi = async (fixed: string, ci: CheckAnswer, attempt: number,
+    what = "the PR addresser's fix for the PR review's findings"): Promise<string[] | null> => {
     if (ci.status === "none") throw new Blocked("no CI ran on the PR");
     if (ci.status === "failure") {
-      const findings = backToGreen(await ciFailed(fixed), "the PR addresser's fix for the PR review's findings");
+      const findings = backToGreen(await ciFailed(fixed), what);
       await end("failed");
       return findings;
     }
