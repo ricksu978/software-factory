@@ -6,9 +6,15 @@
 //
 // cucumber-js runs from the directory `npm run bdd` starts in, with the suite's support code and step definitions,
 // writing the Cucumber Messages report Red and Green read to reports/bdd.ndjson, and any arguments after `--` on top.
+//
+// The run lists the processes its scenarios start in a directory of its own, named to cucumber-js in RUN_PROCESSES, and
+// once cucumber-js has ended, however it ended, it kills any still running (PBI 468, src/bdd/scenario-processes.ts).
 import { spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
 const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
@@ -47,7 +53,12 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     return 2;
   }
   const bin = join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], { cwd, env, stdio: "inherit" });
+  const listed = mkdtempSync(join(tmpdir(), "bdd-run-processes-"));
+  const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], {
+    cwd,
+    env: { ...env, [RUN_PROCESSES]: listed },
+    stdio: "inherit",
+  });
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
   const handlers = (["SIGINT", "SIGTERM"] as const).map((s) => [s, forward(s)] as const);
   for (const [s, h] of handlers) process.on(s, h);
@@ -58,5 +69,7 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     });
   } finally {
     for (const [s, h] of handlers) process.off(s, h);
+    const left = await endRunProcesses(listed);
+    if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
   }
 }

@@ -3427,6 +3427,38 @@ Feature: Export invoices to CSV
 
     and even when it never stops on its own.
 
+    A BFF a scenario starts holds a port while it runs,
+
+    so it must not outlive its scenario either (PBI 468).
+
+    The shared BFF start step hands each BFF it starts to the suite's support code,
+
+    whoever's scenario starts it.
+
+    After the scenario's own hooks have run,
+
+    that code asks each BFF still running to stop,
+
+    gives it 2 seconds,
+
+    then kills it and waits until it has exited,
+
+    so it has exited before the next scenario in the cucumber worker begins,
+
+    whether the scenario passed, failed, or timed out on a step.
+
+    <code>npm run bdd</code> lists each such BFF in a directory of the run's own,
+
+    and once cucumber-js has ended,
+
+    however it ended, a signal or a killed process included,
+
+    it kills every BFF still listed,
+
+    so no BFF the run started is left holding a port.
+
+    A BFF the run didn't start is never listed, so it's left running.
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.
