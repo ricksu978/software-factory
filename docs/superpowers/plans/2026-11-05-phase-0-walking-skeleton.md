@@ -2025,7 +2025,9 @@ Azure comes in Task 19.
   Write `cell/Dockerfile` on `node:26.13.0-bookworm` with `git`,
   `curl`,
   `bubblewrap`,
-  `socat` and `tini`.
+  `socat` and `tini`,
+  and PowerShell 7 as `pwsh` from its release archive for the machine's architecture (#764),
+  so the repo's PowerShell scripts and the scenarios that run them work in a cell as on CI's runner.
   `ENTRYPOINT ["/usr/bin/tini", "--"]` makes tini the cell's first process (PBI 486),
   so it collects every process handed to it once it exits and runs the image's `CMD`, the cell's own program.
   Build it for this machine's own architecture:

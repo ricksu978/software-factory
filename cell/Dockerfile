@@ -20,6 +20,21 @@ RUN install -d /usr/share/postgresql-common/pgdg \
   && rm -rf /var/lib/apt/lists/*
 ENV FACTORY_PG_BIN=/usr/lib/postgresql/17/bin
 
+# PowerShell 7, so the repo's own PowerShell scripts run in a cell as they do on CI's ubuntu-latest runner, and the
+# scenarios that drive them, such as #483's set-local-secrets.ps1 ones, pass in a cell too (#764). Installed from the
+# release archive, as https://learn.microsoft.com/en-us/powershell/scripting/install/install-other-linux describes,
+# since that is published for both linux-x64 and linux-arm64; dpkg names the machine's own architecture.
+ARG PWSH_VERSION=7.6.6
+RUN arch="$(dpkg --print-architecture)" \
+  && case "$arch" in amd64) pwsh_arch=x64 ;; arm64) pwsh_arch=arm64 ;; *) echo "no PowerShell archive for $arch" >&2; exit 1 ;; esac \
+  && curl -fsSL -o /tmp/powershell.tar.gz "https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-${pwsh_arch}.tar.gz" \
+  && mkdir -p /opt/microsoft/powershell/7 \
+  && tar zxf /tmp/powershell.tar.gz -C /opt/microsoft/powershell/7 \
+  && chmod +x /opt/microsoft/powershell/7/pwsh \
+  && ln -s /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh \
+  && rm /tmp/powershell.tar.gz \
+  && pwsh -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
 RUN useradd --create-home --shell /bin/bash factory
 WORKDIR /app
 COPY package.json package-lock.json ./
