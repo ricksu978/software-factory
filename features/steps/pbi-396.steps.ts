@@ -7,8 +7,8 @@
 // This file starts each of its workers itself, on a pool of its own that reaches Postgres through PBI 157's proxy, and
 // every connection's bytes pass a tap here. The tap reads the Postgres protocol's messages: the queries each connection
 // sends, and the replies it is still waiting for. The worker's lock connection is the one that tried for the worker
-// lock with pg_try_advisory_lock. Each such query is a try for the lock, and any other query on that connection is a
-// lock check. The scheduler tick, the outbox loop and the board poll are counted from the worker's runs map.
+// lock with pg_try_advisory_lock. Each such query is a try for the lock, and each `select 1` on that connection is a
+// lock check. The scheduler's claims run on that connection too (PBI 582), so its other queries aren't counted. The scheduler tick, the outbox loop and the board poll are counted from the worker's runs map.
 //
 // The second worker sits in PBI 157's list of workers, and the single worker is PBI 157's single worker and PBI 156's
 // worker, so their steps for launched cells, stopping the first worker and ending a lock connection hold here too.
@@ -177,10 +177,8 @@ function tap(conns: Conn[]): Tap {
 /** The worker's lock connection: the one that tried for the worker lock. */
 const lockConn = (w: W) => w.conns.find((c) => c.queries.some((q) => TRY.test(q)));
 const tries = (w: W) => lockConn(w)?.queries.filter((q) => TRY.test(q)).length ?? 0;
-const checks = (w: W) => {
-  const c = lockConn(w);
-  return c ? c.queries.length - tries(w) : 0;
-};
+const CHECK = /^\s*select 1\s*;?\s*$/i;
+const checks = (w: W) => lockConn(w)?.queries.filter((q) => CHECK.test(q)).length ?? 0;
 const waiting = (w: W) => w.conns.filter((c) => !c.closed).reduce((n, c) => n + Math.max(c.requests - c.ready, 0), 0);
 const queries = (w: W) => w.conns.reduce((n, c) => n + c.queries.length, 0);
 
