@@ -1022,6 +1022,26 @@ A task that touches one of them follows this section and does not restate it.
       `bdd.run`, `commands.test` and `commands.lint`, each `passed` with its command and a reason that says where it ran,
       in the cell at the commit, or in CI with the check's name and URL.
       The attempt's message says Green's gate ran in CI, with the same checks, for Floor.
+    - **Where the full suite passed, after a hand-back (PBI 680).**
+      Green's passed `/stage` report carries its `GateRun` as `gateRun`.
+      The cell API checks its shape (`gateRunOf`), keeps it only on a passed report,
+      and stores it in `stage_run.gate_run` (migration 030).
+      `/context` hands back every stored one as `gateRuns`, oldest first.
+      A self-review stage with no gate run in its own claim builds its note once, as the stage starts.
+      `suitePassedAt` takes the last of `ctx.gateRuns` at `HEAD`.
+      With none, it takes the first `dod.md` `ci:` line whose check passed on `HEAD`,
+      read through `/ci-checks` and judged as `ciVerdict` judges it,
+      so a failed, pending or cancelled run stands in for nothing.
+      CI isn't read when an earlier gate run covers `HEAD`, or when `dod.md` names no check,
+      and a failed read counts as no check.
+      `handBackNote` writes a `## The full suite` section that names the gate run, with its command and counts,
+      or the check, with its `dod.md` line and URL.
+      A gate run CI ran (PBI 550) keeps its `ci` checks, so the section names each with its URL instead of the counts.
+      With neither, it says the Definition of Done check will run the full suite.
+      Every version says not to run the full suite, and allows single scenarios and single test files.
+      A claim whose own gate passed keeps `gateNote` unchanged.
+      The earlier gate run isn't the `gate` of `checkDefinitionOfDone`,
+      so that claim's checks still run every line.
     - **Base failures (PBI 215).**
       A `run:` line that fails is run again,
       before the failure counts against the item,
@@ -5488,6 +5508,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and its `Before` hook does the same for any worker still kept.
   `endWorker` in `src/bdd/started-workers.ts` holds that rule,
   and `src/bdd/started-workers.test.ts` covers it.
+  PBI 468 does the same for the BFF a scenario starts, so no BFF holds a port past its scenario or its run.
+  `spawnBff` in `features/steps/pbi-288.steps.ts` hands each BFF it starts to `keepProcess` in `src/bdd/scenario-processes.ts`,
+  whichever item's scenario starts it.
+  The `After` hook in `features/support/scenario-processes.ts` runs after every step file's,
+  sends each kept process SIGTERM,
+  sends SIGKILL to any that hasn't exited within 2 seconds,
+  and waits until it has exited,
+  and its `Before` hook does the same for any process still kept.
+  `npm run bdd` (`src/bdd/run.ts`) makes a temp directory and names it to cucumber-js in `BDD_RUN_PROCESSES`.
+  `keepProcess` lists each process there by its process id, with its start time from `/proc` so a reused id isn't taken for it,
+  and takes it off when the process exits.
+  Once cucumber-js has ended, after SIGINT, SIGTERM or a killed process too,
+  `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
+  A process the run didn't start isn't listed, so it's left running.
+  `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,
