@@ -233,7 +233,7 @@ Then(re(`"([^"]+)" on item ([0-9]+)'s item page doesn't show "([^"]+)"`), functi
   assert.ok(!t.includes(what), `"${name}" on item ${n}'s item page shows "${what}": ${JSON.stringify(t.slice(0, 600))}`);
 });
 
-Then(re(`"([^"]+)" on item ([0-9]+)'s item page shows a "([^"]+)" row as "([^"]+)" because "([^"]+)"`),
+Then(re(`"([^"]+)" on item ([0-9]+)'s item page shows an? "([^"]+)" row as "([^"]+)" because "([^"]+)"`),
   function (name: string, n: string, criterion: string, result: string, reason: string) {
     const rs = rows(this, name, n);
     assert.ok(rs.some((r) => r.criterion === criterion && r.result === result && r.reason === reason),

@@ -12,9 +12,8 @@
 //   line beside a flag, so the step records that check's row as the poller's transaction would, as
 //   src/store/policy-results.test.ts does.
 // - "judged no dor.md line because the factory doesn't know the item's repo" is a check whose one result is that engine
-//   verdict, recorded as "The factory doesn't know this item's repo" failed, as the test "each dor.md line keeps the
-//   newest result it has" in src/store/policy-results.test.ts records it. AC-2 restates that test, and the scenario
-//   reads the row by that Criterion. (The real gate records it as an "engine rule" row with the message as its reason.)
+//   verdict, recorded as the gate records it: a failed "engine rule" row whose reason is "The factory doesn't know this
+//   item's repo".
 // - "lists N rows" counts every row of the "Policy results" table.
 import { Given, Then } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
@@ -63,7 +62,7 @@ Given(re(`${ITEM} raised the flag "([^"]+)" and judged no dor.md line`), long, a
 Given(re(`${ITEM} judged no dor.md line because the factory doesn't know the item's repo`), long, async function (n: string, when: string) {
   await pool().query(
     `insert into policy_result (item_id, run_id, file, source, checked_sha, criterion_index, criterion, status, reason, at)
-     values ($1, null, 'dor', 'repo', null, 0, $2, 'failed', $2, $3)`,
+     values ($1, null, 'dor', 'repo', null, 0, 'engine rule', 'failed', $2, $3)`,
     [itemId(this, n), UNKNOWN_REPO, utc(when)],
   );
 });
