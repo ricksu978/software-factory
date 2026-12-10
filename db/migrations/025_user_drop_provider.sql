@@ -3,8 +3,8 @@
 -- Locally, migrate sets factory.owner_issuer and factory.owner_subject for this transaction to the Keycloak realm's
 -- test owner. Any dev owner (provider 'dev', from FACTORY_DEV_LOGIN) is folded into that owner here: every reference
 -- to the dev owner names the Keycloak owner instead, the Keycloak owner takes the dev owner's GitHub login and is an
--- owner and a product owner, and the dev owner is deleted. All of it, and the drop of provider, is one transaction, so
--- a failure leaves the dev owner as it was.
+-- owner and a product owner, the move is recorded in user_moved (PBI 489), and the dev owner is deleted. All of it,
+-- and the drop of provider, is one transaction, so a failure leaves the dev owner as it was.
 do $$
 declare
   owner_issuer text := nullif(current_setting('factory.owner_issuer', true), '');
@@ -33,6 +33,8 @@ begin
         execute format('update %s set %I = $1 where %I = $2', fk.tbl, fk.col, fk.col) using target, dev.id;
       end loop;
       login := coalesce(login, dev.github_login);
+      -- PBI 489: the events the dev owner made still name its id, so the Keycloak owner's name is shown for them.
+      insert into user_moved (old_id, user_id) values (dev.id, target);
       delete from "user" where id = dev.id;
     end loop;
     if login is not null then
