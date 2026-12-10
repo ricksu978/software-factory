@@ -141,6 +141,23 @@ describe("migration 025 drops provider", dbTest, () => {
     assert.deepEqual(await named(item), ["kim", "kim", "kim"]);
   });
 
+  test("a database that applied 025 before user_moved existed gets user_moved, and no factory_rekey_user, when migrate runs it after 025", async () => {
+    // Back to the schema before this PBI: 024_user_rekey.sql's function, and no user_moved.
+    await pool.query("drop table user_moved");
+    await pool.query("delete from schema_migrations where name = '024_user_rekey_moved.sql'");
+    await pool.query("drop function factory_rekey_user(text, text, text)");
+    await pool.query(readFileSync(join(MIGRATIONS, "024_user_rekey.sql"), "utf8"));
+    // 025 onwards as they ran there, before this migration.
+    for (const f of readdirSync(MIGRATIONS).filter((n) => n.endsWith(".sql") && n >= "025").sort()) {
+      await pool.query(readFileSync(join(MIGRATIONS, f), "utf8"));
+      await pool.query("insert into schema_migrations (name) values ($1)", [f]);
+    }
+    await migrate(pool, LOCAL);
+    assert.equal((await pool.query("select 1 from schema_migrations where name = '024_user_rekey_moved.sql'")).rowCount, 1);
+    assert.equal((await pool.query(`select to_regprocedure('factory_rekey_user(text, text, text)') as fn`)).rows[0].fn, null);
+    assert.equal((await pool.query("select count(*)::int as n from user_moved")).rows[0].n, 0);
+  });
+
   test("refuses a dev owner when migrate wasn't told the Keycloak owner, and changes nothing", async () => {
     const dev = await oldUser("dev", "octo", "octo");
     await assert.rejects(migrate(pool), /dev owner/);

@@ -14,6 +14,17 @@ create table user_moved (
 grant select on user_moved to factory_app;
 
 -- 024_user_rekey.sql's function, which now records the fold before it deletes the old user.
+--
+-- A database that already applied 025 runs this file after it, since migrate applies whatever it hasn't recorded.
+-- There 025 dropped both this function and "user".provider, which the function reads, so the function is made only
+-- while provider still exists. Such a database gets user_moved alone, as a fresh one has after 025.
+do $do$
+begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = current_schema() and table_name = 'user' and column_name = 'provider') then
+    return;
+  end if;
+  execute $fn$
 create or replace function factory_rekey_user(old text, new_issuer text, new_subject text) returns void language plpgsql as $$
 declare
   src record;
@@ -49,3 +60,5 @@ begin
       array_position(array['viewer', 'operator', 'owner'], src.role))]
     where id = target;
 end $$;
+$fn$;
+end $do$;
