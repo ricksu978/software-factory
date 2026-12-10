@@ -19,6 +19,12 @@ test("the cell image installs PowerShell 7 as pwsh", () => {
   assert.match(dockerfile, /ln -s \/opt\/microsoft\/powershell\/7\/pwsh \/usr\/bin\/pwsh/);
 });
 
+test("the PowerShell archive must match its pinned SHA-256 before it is unpacked", () => {
+  const check = dockerfile.indexOf("sha256sum -c -");
+  assert.ok(check > 0, "the Dockerfile checks the archive's SHA-256");
+  assert.ok(check < dockerfile.indexOf("tar zxf /tmp/powershell.tar.gz"), "the check comes before the unpack");
+});
+
 test("tini runs the cell's own program", () => {
   assert.deepEqual(instruction("CMD"), ["node", "src/cell/main.ts"]);
 });
