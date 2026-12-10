@@ -2,7 +2,7 @@
 # factory-cell:local and never pushed. It runs as the non-root factory user, with the factory's own agents.
 FROM node:26.13.0-bookworm
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends git curl bubblewrap socat ca-certificates \
+  && apt-get install -y --no-install-recommends git curl bubblewrap socat ca-certificates tini \
   && rm -rf /var/lib/apt/lists/*
 
 # Postgres 17 server binaries, so every test can start its own server in the cell (PBI 22, plan Global Constraints).
@@ -39,4 +39,8 @@ ENV FACTORY_POLICY_DIR=/app/policy
 # set nothing and keep the default.
 ENV BDD_WORKERS=2
 USER factory
+# PBI 486: tini is the cell's first process. A process whose parent exits first, such as a test's Postgres server, is
+# handed to it, and it collects the process once it exits, so no `<defunct>` entry piles up over the cell's life. It
+# runs the cell's own program and passes signals on to it.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "src/cell/main.ts"]
