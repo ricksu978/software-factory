@@ -8869,7 +8869,7 @@ from spec §6 rows 1 to 7:
   A move to Done stores `item.final_stage` Done, as the scheduler's `dod_verified` or an operator's override does.
   A move to Abandoned from Queued or later stores Not Done: the Product Owner's withdrawal (issue closed, label off, PR closed) or a timed-out wait.
   A move to Abandoned from Eligible or NotReady stores nothing, since that item was never worked on and may return.
-  A close queues a `retro` row due at once, unless the item is a Split parent.
+  A close queues a `retro` row due at once, unless the item is a Split parent or ran no stage (PBI 710).
   A close handled twice queues no second Retro.
   A move from Done or Abandoned to an open state clears `final_stage`, so the next close queues a new Retro.
   A move between Done and Abandoned only changes it.
@@ -8939,6 +8939,18 @@ from spec §6 rows 1 to 7:
   It shows "The Retro is pending" until the Retro has run, then "What went well" and "What can be improved" as lists, each improvement with its kind, stage and record, then "Filed as" or "Commented on" and the link, or, with no link, "Not filed yet" while `filing` is `due` and "Not filed" once it is `done` or `given up`.
   A Retro with no improvements says "Nothing to improve".
 - Tests: `src/control/retro-filing.test.ts`, `web/src/page.test.ts` and `features/pbi-453-item-page-retro-section.feature`.
+
+**No Retro before any stage ran (PBI 710).**
+A PBI with no stage attempt, no `stage_run` row in any of its runs, gets no Retro, since it has only readiness checks to look back on.
+- `ranAStage` and `ranAStageSql` in `src/control/retro.ts` read whether the item ran a stage.
+  `recordClose` still stores the final stage, but queues a `retro` row only when the item ran one.
+- `runDueRetros` reads `ran` with each due Retro.
+  A due Retro whose item ran no stage, one queued before this rule, gets no claim and no call: the sweep sets its `recorded_at` and `filed_at` to now and leaves `body` null.
+  That covers one waiting to be tried again after a failed call, once it is due.
+- `retrosOf` and the filing sweep's `DUE_SELECT` skip a recorded Retro with a null `body`, so nothing is filed or commented on for it.
+- `retroView` answers `none` for a recorded Retro with no `body`, and for a waiting one whose item ran no stage.
+  A given-up Retro stays `given up`.
+- Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts` and `features/pbi-710-no-retro-before-any-stage-ran.feature`.
 
 ---
 

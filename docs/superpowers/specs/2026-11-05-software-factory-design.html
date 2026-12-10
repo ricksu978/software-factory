@@ -1525,6 +1525,26 @@ stateDiagram-v2
 
     since each of its children gets one.
 
+    A PBI that ran no stage gets no Retro either (PBI 710).
+
+    One whose run holds readiness checks and no stage attempt,
+
+    as when the Product Owner withdraws it from the queue before any stage ran,
+
+    still closes at its final stage,
+
+    but has nothing to look back on,
+
+    so no Retro is queued for it and nothing is filed for it.
+
+    A Retro queued for such a PBI before this rule is settled by the worker's next sweep:
+
+    no agent call,
+
+    recorded as done,
+
+    and nothing filed or commented on.
+
     It closes once every child it filed has closed:
 
     Done when they all closed as Done,
@@ -1705,7 +1725,7 @@ stateDiagram-v2
 
     A Retro given up after its calls kept failing says so,
 
-    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
+    and an item that gets no Retro, such as a split parent, an item abandoned before it was ever queued or an item closed before any of its stages ran, says it has none.
 
     <span class="tag call">My call</span></li>
 

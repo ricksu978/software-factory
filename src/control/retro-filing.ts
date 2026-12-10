@@ -26,7 +26,7 @@ import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.ts";
 import { currentEffort } from "../store/effort.ts";
-import { MAX_TRIES, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
+import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
 
 /** The label every retro PBI carries, and that makes a closed issue count when the factory looks for one covering a problem. */
 export const RETRO_LABEL = "retro";
@@ -256,7 +256,7 @@ function jsonObject(text: string): Record<string, unknown> | null {
 type Due = { id: string; item_id: string; body: Retro; filing_tries: number; title: string; repo: string | null; external_id: string };
 
 const DUE_SELECT = `select r.id, r.item_id, r.body, r.filing_tries, i.title, i.repo, i.external_id
-  from retro r join item i on i.id = r.item_id where r.recorded_at is not null and r.filed_at is null
+  from retro r join item i on i.id = r.item_id where r.recorded_at is not null and r.body is not null and r.filed_at is null
     and r.filing_given_up_at is null`;
 
 /** Files or comments for every recorded Retro whose filing isn't finished and is due at `now()`. */
@@ -402,9 +402,10 @@ export type RetroPbi = { repo: string; number: number; action: "filed" | "commen
 /**
  * PBI 453: the Retro as the item page shows it. `pending` while the item is open, or while its Retro is queued and
  * hasn't run; `given up` once its calls kept failing (PBI 451); `none` for a closed item with no Retro, such as a split
- * parent, an item abandoned before it was queued, or an item closed before Retros ran. A recorded Retro shows both
- * sections, each improvement with the PBI it was filed as or commented on, or null when it has none; `filing` says
- * whether a later try may still file the ones with none (`due`) or not (`done` or `given up`).
+ * parent, an item abandoned before it was queued, an item closed before Retros ran, or one that ran no stage (PBI
+ * 710). A recorded Retro shows both sections, each improvement with the PBI it was filed as or commented on, or null
+ * when it has none; `filing` says whether a later try may still file the ones with none (`due`) or not (`done` or
+ * `given up`).
  */
 export type RetroView =
   | { state: "pending" | "none" }
@@ -430,6 +431,9 @@ export async function retroView(pool: pg.Pool, itemId: string): Promise<RetroVie
     [itemId],
   )).rows[0];
   if (!r) return { state: "none" };
+  // PBI 710: an item that ran no stage gets no Retro. One queued for it before that rule is settled with no body.
+  if (r.recorded_at && !r.body) return { state: "none" };
+  if (!r.recorded_at && !r.given_up_at && !(await ranAStage(pool, itemId))) return { state: "none" };
   if (r.recorded_at && r.body) {
     const links = new Map((await pool.query<{ improvement: number; repo: string; action: RetroPbi["action"]; issue_number: number }>(
       "select improvement, repo, action, issue_number from retro_filing where retro_id = $1", [r.id],

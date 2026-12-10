@@ -169,6 +169,11 @@ describe("filing a Retro", dbTest, () => {
       "insert into item (source_id, external_id, title, state) values ($1, '121', 'Open', 'InProgress') returning id", [sourceId],
     )).rows[0].id;
     assert.deepEqual(await retroView(db.pool, open), { state: "pending" });
+    // It ran a stage, so its Retro waits as pending (PBI 710).
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, run_number, config_sha, sop_version, scenarios_sha) values ($1, 1, 'c', 'default@1', 's') returning id", [open],
+    )).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'passed')", [run]);
     await db.pool.query("update item set state = 'Done', final_stage = 'Done' where id = $1", [open]);
     assert.deepEqual(await retroView(db.pool, open), { state: "none" });
     await db.pool.query("insert into retro (item_id, queued_at, due_at) values ($1, $2, $2)", [open, at]);
@@ -213,6 +218,18 @@ describe("filing a Retro", dbTest, () => {
       )).rows[0].id;
       assert.deepEqual(await retroView(db.pool, id), { state: "none" }, state);
     }
+  });
+
+  test("the item page's Retro: an item closed before any stage ran has none, queued or settled (PBI 710)", async () => {
+    const id = (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state, final_stage) values ($1, '130', 'Dark mode', 'Abandoned', 'Not Done') returning id", [sourceId],
+    )).rows[0].id;
+    await db.pool.query("insert into run (item_id, run_number, config_sha, sop_version, scenarios_sha) values ($1, 1, 'c', 'default@1', 's')", [id]);
+    assert.deepEqual(await retroView(db.pool, id), { state: "none" });
+    await db.pool.query("insert into retro (item_id, queued_at, due_at) values ($1, $2, $2)", [id, at]);
+    assert.deepEqual(await retroView(db.pool, id), { state: "none" });
+    await db.pool.query("update retro set recorded_at = $2, filed_at = $2 where item_id = $1", [id, at]);
+    assert.deepEqual(await retroView(db.pool, id), { state: "none" });
   });
 
   /** A board that maps a repo, recording each issue put on it, and refusing the first `refuse` adds. */
