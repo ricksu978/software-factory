@@ -14,11 +14,11 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "redirectUris": ["http://localhost:7403/*", "http://localhost:7400/*"],
-      "webOrigins": ["http://localhost:7403", "http://localhost:7400"],
+      "redirectUris": ["http://localhost:7400/*"],
+      "webOrigins": ["http://localhost:7400"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:7403/*##http://localhost:7400/*"
+        "post.logout.redirect.uris": "http://localhost:7400/*"
       },
       "protocolMappers": [
         {

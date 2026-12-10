@@ -46,6 +46,13 @@ export type Git = {
    * HEAD's history and nothing changed.
    */
   onTopOf(tip: string): Promise<{ sha: string; subject: string }[]>;
+  /**
+   * PBI 741: how HEAD's history stands to `tip`, the run's branch on origin. "adds" when HEAD's history holds `tip`, so
+   * a push only adds commits. "amends" when it lost `tip`, yet each pushed commit it lost has a commit with the same
+   * message in its place, in the same order, as when an agent folded its work into a pushed commit with an amend.
+   * "rewrites" when a pushed commit was reworded, squashed or dropped.
+   */
+  historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites">;
 };
 
 /** Runs one git command in `cwd`. It rejects as execFile does, with the exit code, signal and stderr on the error. */
@@ -142,6 +149,18 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       // loses its other parent here, and the next claim's merge of the base records it again.
       await git("reset", "-q", "--soft", tip);
       return lost;
+    },
+    async historyFrom(tip) {
+      if (await git("merge-base", "--is-ancestor", tip, "HEAD").then(() => true, () => false)) return "adds";
+      const base = await git("merge-base", tip, "HEAD").catch(() => "");
+      if (!base) return "rewrites";
+      // Each commit's whole message, oldest first, along the first parent, so a merge's other side isn't counted.
+      // Each message ends in a NUL, so the piece after the last one is empty and dropped.
+      const messages = async (range: string) => (await git("log", "--first-parent", "--reverse", "--format=%B%x00", range))
+        .split("\0").slice(0, -1).map((m) => m.trim());
+      const lost = await messages(`${base}..${tip}`);
+      const ours = await messages(`${base}..HEAD`);
+      return lost.length <= ours.length && lost.every((m, i) => ours[i] === m) ? "amends" : "rewrites";
     },
   };
 }

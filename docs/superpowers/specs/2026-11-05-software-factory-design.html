@@ -1595,9 +1595,9 @@ stateDiagram-v2
 
     and a code problem goes to the PBI's repo.
 
-    There the factory reads every issue carrying the <code>retro</code> label,
+    There the factory reads every open issue in the repo
 
-    open and closed,
+    and every closed issue carrying the <code>retro</code> label,
 
     and one agent call on the coding model says which of them cover the problem.
 
@@ -1641,7 +1641,9 @@ stateDiagram-v2
 
     and a repo that only gets a comment gets none.
 
-    An issue in that repo without the <code>retro</code> label never counts as covering a problem.
+    A closed issue in that repo without the <code>retro</code> label never counts as covering a problem.
+
+    Nor does the issue of the PBI the Retro was on.
 
     Each improvement handled is recorded,
 
@@ -1689,7 +1691,7 @@ stateDiagram-v2
 
     Beside each improvement is a link to the PBI the Retro filed for it, marked as filed,
 
-    or to the open retro PBI it commented on, marked as commented on.
+    or to the open issue it commented on, marked as commented on.
 
     An improvement whose filing hasn't been done yet says so and has no link until a later try files it.
 
@@ -1973,7 +1975,19 @@ stateDiagram-v2
 
       The builder fixes or rebuts each finding and sends it back,
 
-      the same loop your CLAUDE.md sets for every PR.</td>
+      the same loop your CLAUDE.md sets for every PR.
+
+      Commits already on the item's branch are its history:
+
+      their messages aren't findings,
+
+      and the builder never rewrites them,
+
+      so a finding only a rewrite would fix is rebutted.
+
+      A stage whose HEAD no longer holds the branch's head doesn't push,
+
+      and its attempt fails naming both commits.</td>
       
       <td>A finding still held after 2 rebuttals,
 
@@ -2361,6 +2375,12 @@ stateDiagram-v2
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.
+
+      It reads CI for every item waiting on it at once, once per commit however many items wait on it,
+
+      so the Floor and the scheduler wait about one answer from the repo host, not one per item,
+
+      and a read that fails leaves only the items on its commit claimable (PBI 728).
 
       Its next claim goes on from that CI read,
 
@@ -2890,7 +2910,7 @@ stateDiagram-v2
 
       with the factory's opt-in label and a <code>retro</code> label.
 
-      A problem an open <code>retro</code> PBI already covers gets a comment there instead of a new PBI.</td>
+      A problem an open issue already covers, a <code>retro</code> PBI or an ordinary one, gets a comment there instead of a new PBI.</td>
       
       <td>Retry.
 
@@ -3023,6 +3043,36 @@ Feature: Export invoices to CSV
     The push of a stopped run's work in progress takes the same step first,
 
     so it is a fast-forward too.
+
+    Self-review's fix pass is the exception (PBI 741).
+
+    When it only folds new work into a pushed commit and keeps its message, as an amend does, the work is put back as above.
+
+    When it rewords,
+
+    squashes or drops a pushed commit,
+
+    the factory pushes nothing,
+
+    and the attempt fails with a message that names the local HEAD,
+
+    the branch head on the remote and that the branch's history was rewritten.
+
+    Before any push,
+
+    the cell checks that the local branch only adds commits to the remote tip it cloned or last pushed,
+
+    and fails the attempt the same way when it doesn't.
+
+    The self-reviewer is also told that the messages of commits already pushed aren't findings,
+
+    and which commit is the last one pushed,
+
+    so a finding on an old commit message can't loop the stage.
+
+    Each brief of a stage that commits names the rules the repo's CLAUDE.md sets for commit messages,
+
+    so new commits meet them from the start.
 
     When a stage's work changes a locked feature file anyway,
 
@@ -3528,6 +3578,24 @@ Feature: Export invoices to CSV
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.
+
+    Every Postgres server a run starts from the cell's binaries has stopped by the time the run ends,
+
+    however it ends (PBI 486).
+
+    The run keeps a registry of its own,
+
+    named in an environment variable every process in the run inherits,
+
+    and the test database records each server there before it starts it and takes the record out when it is stopped.
+
+    Once cucumber-js exits, the run stops each server still recorded.
+
+    A guard in a session of its own does the same once the pipe from the run's main process closes,
+
+    so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
+
+    A server another run, or no run, started is in no registry of this run's, so it keeps running.
 
     <span class="tag call">My call</span></li>
 
@@ -6810,6 +6878,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       or the attempt fails with "an operator unlocked the scenarios, and no feature file changed".
 
+      If Specify asks a question and the Product Owner answers it,
+
+      the next Specify brief carries both the reason and the answer,
+
+      and the same rule holds.
+
+      The same goes for the requested changes after <code>/changes</code> (PBI 500).
+
       Red and every later stage wait for a new <code>/approve</code>.
 
       Only the Product Owner signs off scenarios,
@@ -8050,6 +8126,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The dashboard asks for any parameter with no value and can save it to user secrets.
 
+    <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
+    Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+
     The one exception is the GitHub App key,
 
     which arrives as the path to its <code>.pem</code>,
@@ -8271,6 +8350,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     when its lease runs out.
 
     A cell at its process cap can't start another process.
+
+    The cell image's first process is tini (PBI 486),
+
+    which runs the cell's own program and collects every process handed to it once it exits,
+
+    such as a test's Postgres server whose starter exited first,
+
+    so no <code>&lt;defunct&gt;</code> entry piles up over a cell's life.
 
     The worker watches the cells,
 
@@ -9391,7 +9478,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       payload.
 
-      Append only.</td></tr>
+      Append only.
+
+      A human actor's name is read through user_moved,
+
+      so an event by a user that migrate folded into another or deleted names the user it moved onto (PBI 489).</td></tr>
 
       <tr><td>increment</td>
 
