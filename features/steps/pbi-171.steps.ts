@@ -92,7 +92,7 @@ export async function fakeKeycloak(c: Ctx): Promise<void> {
   c.namedIssuer = `${c.keycloak}/realms/${name}`;
 }
 
-async function runMigrate(world: object, devLogin: string | null, ports: "pinned" | "floating"): Promise<void> {
+export async function runMigrate(world: object, devLogin: string | null, ports: "pinned" | "floating"): Promise<void> {
   const c = ctx(world);
   const db = ownDb(world) ?? ((await testDb()) as unknown as { url: string });
   c.keycloak ??= await deadUrl();
