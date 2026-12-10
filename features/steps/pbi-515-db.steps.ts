@@ -1,7 +1,8 @@
 // Step definitions for the @db scenarios of features/pbi-515-claim-after-ci-finishes.feature. The rest of the feature
 // runs the cell engine, in pbi-515.steps.ts.
 //
-// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, run on these hooks and helpers too.
+// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, and PBI 784's, run on these hooks and
+// helpers too.
 //
 // The scheduler scenarios run PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host,
 // as PBI 265's and PBI 320's do, and reuse their items, priorities, board order and final-stage items, PBI 89's "the
@@ -78,7 +79,7 @@ export function ctx(world: object): Ctx {
 
 const floor = (world: object) => ((world as { pbi515floor?: boolean }).pbi515floor === true);
 
-Before({ tags: "(@pbi-515 or @pbi-550) and @db", ...long }, async function ({ pickle }) {
+Before({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -97,7 +98,7 @@ Before({ tags: "(@pbi-515 or @pbi-550) and @db", ...long }, async function ({ pi
   p17(this).ticked = true;
 });
 
-After({ tags: "(@pbi-515 or @pbi-550) and @db", ...long }, async function () {
+After({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
