@@ -335,6 +335,7 @@ Given(re(`the clock reads "([^"]+)" UTC`), function (when: string) {
 
 // ---- the cells ----
 
+// PBI 711's item at pr-review ends its claim this way too, so the attempt reported is the stage the run is in.
 When(re(`item "([^"]+)"'s cell ends its claim because CI on its PR's head "([^"]+)" is still running`), long, async function (name: string, sha: string) {
   ciRunning(this, sha);
   const it = itemOf(this, name);
@@ -345,8 +346,10 @@ When(re(`item "([^"]+)"'s cell ends its claim because CI on its PR's head "([^"]
   pr.headSha = sha;
   const generation = (await pool().query<{ g: number }>("select lease_generation as g from item where id = $1", [it.id])).rows[0].g;
   const since = new Date(Date.now() - 2 * MIN).toISOString();
+  // The stage the cell is in: open-pr here, and pr-review for PBI 711's item.
+  const stageId = (await pool().query<{ s: string }>("select next_stage as s from run where id = $1", [runId])).rows[0].s;
   const r = await call(this, { runId, generation }, "POST", "stage", {
-    stageId: "open-pr", attempt: 1, status: "stopped", model: "claude-opus-5-5", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0,
+    stageId, attempt: 1, status: "stopped", model: "claude-opus-5-5", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0,
     message: `CI on ${sha} is still running, so the claim ends until it finishes.`, ciPending: { sha, since },
   });
   assert.equal(r.status, 200, `the cell API answered ${r.status}: ${JSON.stringify(r.body)}`);

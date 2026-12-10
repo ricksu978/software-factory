@@ -244,9 +244,12 @@ Given("cell {string} ran self-review to the end and self-review passed", long, a
   ranStage(this, "self-review");
 });
 
+// PBI 711's scenario reads whether the claim ended from the item's state and its run's next stage in its Thens, since a
+// renewal telling the cell to hand back is what that item adds, so the release isn't checked here for it.
 When("green passes and cell {string} ends its claim at the stage boundary", long, async function (cell: string) {
   await runAsCell(this, cell);
   const p = ranStage(this, "green");
+  if ((this as { boundaryInThens?: boolean }).boundaryInThens) return;
   const passed = p.calls.findIndex((x) => x.route === "/stage" && x.body.stageId === "green" && x.body.status === "passed");
   assert.ok(p.calls.slice(passed + 1).some((x) => x.route === "/release"), `${cell} didn't end its claim after green`);
 });
