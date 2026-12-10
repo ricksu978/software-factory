@@ -6457,7 +6457,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
-  mergeAt(base: string, commit: string): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict
+  mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
   commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string> };
 function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent; git: Git; dir: string;
   repoHost: ReturnType<typeof cellRepoHost>; sop: Sop; config: RepoConfig;
@@ -6558,10 +6558,17 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   red,
   green,
   the self-review fix pass,
-  open-pr and address says a commit already on the branch on GitHub is never rewritten (PBI 614).
+  open-pr,
+  address and the merge stage's conflict pass says a commit already on the branch on GitHub is never rewritten (PBI 614).
+  The engine keeps its own record of the branch's tip on origin, `pushedTip`.
+  It reads it once with `git.pushedTip` before any agent runs, from the clone, without asking origin,
+  and sets it to the pushed HEAD after each push of its own, a stage's push or `pushWorkInProgress`'s push when it goes through.
+  An agent's `git fetch` moves the checkout's remote-tracking ref, so that ref would count a person's commit as the engine's own,
+  while this record never does,
+  and a person's commit stays out of it, so its push is rejected as before rather than undoing the person's change.
   When such a stage's agent session ends,
   before `git.commitAll`,
-  the engine reads the branch's tip on origin as the checkout last saw it, by its clone or its last push, with `git.pushedTip`, without asking origin, and calls `git.onTopOf(tip)`.
+  the engine calls `git.onTopOf(tip)` with that record.
   When the tip is in HEAD's history it changes nothing.
   Otherwise it moves HEAD to the tip with `git reset --soft`,
   so the working tree and the index stay as the agent left them,
@@ -6570,15 +6577,24 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   so the push is a fast-forward.
   A replay of each commit would carry each one's whole tree,
   so a reworded commit that wasn't the branch's last would land as a commit deleting the pushed work after it.
-  A merge the agent made loses its other parent,
-  and the next claim's merge of the base records it again.
-  It returns the commits on origin that HEAD's history lost,
+  A merge the agent made loses its other parent.
+  In the merge stage's conflict pass,
+  which runs this after the agent resolves the conflict and before its `git.commitAll`,
+  a rewrite drops the base as a parent,
+  so the pass's `git.mergeAt(base, baseAt, keepOurs)` merges the base again right away with `keepOurs` set,
+  which passes `-X ours` so a hunk that conflicts takes the branch's side, since the branch already holds the agent's resolution.
+  A plain merge there would conflict on the same paths and block the item.
+  Without a rewrite `keepOurs` is false and the merge is plain, as before.
+  `pushWorkInProgress`, the push of a stopped or failed run's work, runs the same step before its `git.commitAll`,
+  so that push is a fast-forward too.
+  A failure of that step is logged and the push goes ahead.
+  `git.onTopOf` returns the commits on origin that HEAD's history lost,
   and the engine adds a note naming them to the attempt's message,
   which says the work was put back on top of the branch's tip on GitHub.
   Self-review carries that note into the next round's reviewer and fix-pass briefs, beside the restore notes,
   and the self-reviewer's brief says commits already on GitHub are never rewritten,
   so it holds no finding open that only such a rewrite could fix.
-  Understand and specify skip it,
+  Understand and specify skip the lock restore,
   since no lock exists until sign-off and `restoreLock` throws on an empty file list.
   Every brief from red on,
   the self-reviewer's and the fix pass's included,

@@ -2998,7 +2998,25 @@ Feature: Export invoices to CSV
 
     names the rewritten commits in the attempt's findings and carries on (PBI 614).
 
-    When a stage's work changes one anyway,
+    The remote tip it keeps is the one the cell itself cloned or last pushed,
+
+    so a person's commit that an agent fetched is never undone.
+
+    The merge stage's conflict pass gets the same note and the same step.
+
+    When that pass's agent rebased onto the base,
+
+    the step drops the base as a parent,
+
+    so the factory merges the base again at once with conflicting hunks taking the branch's side,
+
+    which already holds the agent's resolution.
+
+    The push of a stopped run's work in progress takes the same step first,
+
+    so it is a fast-forward too.
+
+    When a stage's work changes a locked feature file anyway,
 
     the factory restores the locked files to the lock commit,
 
