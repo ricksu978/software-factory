@@ -3375,6 +3375,68 @@ test("ciLogs keeps the whole finding under CI_LOGS_CHARS however many checks fai
   assert.ok(finding.includes(`CI failed ${100 - LOGGED_CHECKS - NAMED_CHECKS} more checks`));
 });
 
+describe("the PR review at a commit the repo host has (PBI 727)", () => {
+  // Pushes a commit to origin's main, so the claim's base merge makes a merge commit only the cell's clone holds.
+  const moveMain = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "other");
+    git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "base.txt"), "moved on\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "main moves on");
+    git(other, "push", "-q", "origin", "main");
+  };
+  const held = (h: ReturnType<typeof harness>, sha: string) => {
+    try { git(h.origin, "merge-base", "--is-ancestor", sha, BRANCH); return true; } catch { return false; }
+  };
+
+  test("a claim resuming at pr-review after its base merge made a commit pushes it, then reads the diff and posts the review there", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    const reads: { sha: string; held: boolean }[] = [];
+    h.deps.repoHost.diffLines = async (_r, _n, sha) => (reads.push({ sha, held: held(h, sha) }), [{ path: "app.txt", from: 1, to: 10 }]);
+    assert.equal(await h.run(), "done");
+    const head = git(h.origin, "rev-parse", BRANCH);
+    assert.notEqual(git(h.origin, "rev-parse", "main"), head);
+    assert.ok(held(h, git(h.origin, "rev-parse", "main")), "the base merge is on the PR's branch");
+    assert.deepEqual(reads, [{ sha: head, held: true }]);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body.commitSha), [head]);
+    assert.ok(h.calls.some((c) => c.route === "/checks" && c.body.sha === head), "CI is read on the pushed merge");
+    assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed"));
+  });
+
+  test("CI failing on the pushed base merge goes back to Green before any review, and hands nothing over", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let merged: string | null = null;
+    h.deps.api.checks = async (sha) => {
+      h.calls.push({ route: "/checks", body: { sha } });
+      if (merged === null && sha !== before) merged = sha;
+      return { status: sha === merged ? "failure" : "success", failedChecks: [] };
+    };
+    await h.run().catch(() => {});
+    assert.ok(merged, "CI is read on the pushed merge");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(failed.body.message, new RegExp(`CI failed on ${merged}, the claim's merge of \`origin/main\``));
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview" && c.body.commitSha === merged), "the failed head is never reviewed");
+    assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
+  });
+
+  test("a repo host that doesn't have the commit fails the attempt with its message", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    h.deps.repoHost.diffLines = async (_r, _n, sha) => { throw new Error(`The repo host doesn't have commit ${sha}.`); };
+    await h.run().catch(() => {});
+    const head = git(h.origin, "rev-parse", BRANCH);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(failed.body.message, new RegExp(`doesn't have commit ${head}`));
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview"));
+  });
+});
+
 describe("a test run a stage's agent starts in the background (PBI 437)", () => {
   test("a run that sent its output to a file and appended its own exit line is pointed at that file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "r437-"));
