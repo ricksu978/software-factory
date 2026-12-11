@@ -334,6 +334,16 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [pr]);
   });
 
+  test("an InReview PR item doesn't keep the only slot from a Queued PR item at address (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const waiting = await item("1", "InReview", "issue_created_at = '2026-09-02'");
+    await openRun(waiting, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const toAddress = await item("2", "Queued", "issue_created_at = '2026-09-01'");
+    await openRun(toAddress, `next_stage = 'address', pr_number = 8, repo_id = '${repoId}', config_sha = 'x'`);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [toAddress]);
+  });
+
   test("a merge commit with no checks an hour after the merge fails the item, and a green one makes it Done", async () => {
     const silent = await item("1", "Accepted");
     await openRun(silent, `merge_sha = 'aaa1111', repo_id = '${repoId}'`);
