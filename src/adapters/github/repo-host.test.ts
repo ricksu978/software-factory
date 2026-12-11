@@ -302,6 +302,19 @@ describe("githubRepoHost", () => {
     assert.deepEqual(calls[1].params, { owner: "o", repo: "r", basehead: "main...def", per_page: 1 });
   });
 
+  test("diffLines fails naming the commit when GitHub answers its compare with a 404, as for a commit it doesn't have (PBI 727)", async () => {
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr,
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => { throw Object.assign(new Error("Not Found"), { name: "HttpError", status: 404 }); },
+    });
+    await assert.rejects(host.diffLines("o/r", 3, "c0ffee1"), (e: Error & { status?: number }) => {
+      assert.match(e.message, /GitHub doesn't have commit c0ffee1/);
+      assert.match(e.message, /main\.\.\.c0ffee1/);
+      assert.equal(e.status, 404);
+      return true;
+    });
+  });
+
   test("diffLines is null when GitHub can't give the whole diff", async () => {
     const at = (files: unknown[]) => stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr, "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ files }) }).host;
     assert.equal(await at(Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}`, changes: 1, patch: "@@ -1 +1 @@\n+x" }))).diffLines("o/r", 3, "def"), null);
