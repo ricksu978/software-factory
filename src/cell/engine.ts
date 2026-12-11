@@ -313,7 +313,10 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
     const stop = () => {
       if (grace) return;
       kill("SIGTERM");
+      // Left armed once the command ends, which its shell's exit may do before a process that ignores SIGTERM has
+      // gone; unref'd so it doesn't hold the cell open. kill ignores a group that has already gone.
       grace = setTimeout(() => kill("SIGKILL"), STOP_GRACE_MS);
+      grace.unref();
     };
     const timer = setTimeout(() => { stopped = true; stop(); }, Math.min(limitMs, MAX_TIMER_MS));
     // PBI 437: a run whose caller is gone is stopped as one at its limit is, its whole group.
@@ -321,7 +324,6 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
     else signal?.addEventListener("abort", stop, { once: true });
     const done = (code: number, extra = "") => {
       clearTimeout(timer);
-      clearTimeout(grace);
       signal?.removeEventListener("abort", stop);
       const all = `${Buffer.concat(stdout).toString()}${Buffer.concat(stderr).toString()}${extra}`;
       resolve({ code, out: all.slice(-2000), all, stopped });

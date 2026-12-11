@@ -235,6 +235,25 @@ describe("sh's time limit (PBI 399)", () => {
     stopLeftovers();
   });
 
+  test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-grace-"));
+    const pidFile = join(dir, "pid");
+    const r = await sh(`(trap '' TERM; exec sleep 31) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
+    assert.equal(r.stopped, true);
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    rmSync(dir, { recursive: true, force: true });
+    const alive = () => {
+      try {
+        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+      } catch {
+        return false;
+      }
+    };
+    assert.equal(alive(), true, "the process that ignores SIGTERM should outlive the SIGTERM");
+    await new Promise((res) => setTimeout(res, 11_000));
+    assert.equal(alive(), false, "the SIGKILL after the grace never reached the command's group");
+  });
+
   test("a command whose signal aborts is stopped, its children too, and isn't counted stopped at its limit (PBI 437)", async () => {
     const t = Date.now();
     const ac = new AbortController();
