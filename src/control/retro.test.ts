@@ -119,10 +119,16 @@ describe("the Retro queue", dbTest, () => {
   });
 
   let n = 451;
-  async function item(state: string): Promise<string> {
-    return (await db.pool.query<{ id: string }>(
+  /** An item in `state`. Unless `ran` is false, it ran a stage: one Green attempt in its run (PBI 710). */
+  async function item(state: string, ran = true): Promise<string> {
+    const id = (await db.pool.query<{ id: string }>(
       "insert into item (source_id, external_id, title, state) values ($1, $2, 't', $3) returning id", [sourceId, String(n++), state],
     )).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, run_number, config_sha, sop_version, scenarios_sha) values ($1, 1, 'c', 'default@1', 's') returning id", [id],
+    )).rows[0].id;
+    if (ran) await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'passed')", [run]);
+    return id;
   }
 
   function deps(replies: (AgentResult | Error)[], now = at): RetroDeps & { calls: AgentArgs[] } {
@@ -178,6 +184,32 @@ describe("the Retro queue", dbTest, () => {
     await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system));
     assert.equal(await finalStageOf(db.pool, id), null);
     assert.equal(await retros(id), 0);
+  });
+
+  test("an item that ran no stage closes as Not Done with no Retro, and as Done once it has run one (PBI 710)", async () => {
+    const id = await item("Queued", false);
+    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system, {}, { at }));
+    assert.equal(await finalStageOf(db.pool, id), "Not Done");
+    assert.equal(await retros(id), 0);
+    await withTx(db.pool, (c) => transitionItem(c, id, "requeued", system));
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) select id, 'green', 1, 'passed' from run where item_id = $1", [id]);
+    await withTx(db.pool, (c) => overrideItem(c, id, "Accepted", system, "built"));
+    await close(id);
+    assert.equal(await retros(id), 1);
+  });
+
+  test("a Retro queued for an item that ran no stage is recorded with no call, and files nothing (PBI 710)", async () => {
+    const id = await item("Abandoned", false);
+    await db.pool.query("update item set final_stage = 'Not Done' where id = $1", [id]);
+    await db.pool.query("insert into retro (item_id, queued_at, due_at, tries) values ($1, $2, $2, 1)", [id, at]);
+    const d = deps([result({})]);
+    await runDueRetros(d);
+    assert.equal(d.calls.length, 0);
+    assert.equal((await retroCalls(db.pool, id)).length, 0);
+    assert.equal(await retroWaiting(db.pool, id), null);
+    assert.deepEqual(await retrosOf(db.pool, id), []);
+    const r = (await db.pool.query("select recorded_at, filed_at, given_up_at from retro where item_id = $1", [id])).rows[0];
+    assert.deepEqual(r, { recorded_at: at, filed_at: at, given_up_at: null });
   });
 
   test("an override out of Done reopens the item, and its next close queues a second Retro", async () => {
@@ -249,8 +281,8 @@ describe("the Retro queue", dbTest, () => {
   });
 
   test("stageRecords names each attempt, CI failure, question, readiness check and re-run, with its times", async () => {
-    const id = await item("Done");
-    const run = (await db.pool.query<{ id: string }>("insert into run (item_id) values ($1) returning id", [id])).rows[0].id;
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
     const green = (await db.pool.query<{ id: string }>(
       `insert into stage_run (run_id, stage_id, attempt, status, tokens_in, tokens_out, cost_usd, started_at, ended_at, message)
        values ($1, 'green', 1, 'failed', 10, 2, 0.5, '2026-12-05T10:00:00Z', '2026-12-05T10:30:00Z', 'Lint failed') returning id`,
