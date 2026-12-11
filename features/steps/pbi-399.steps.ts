@@ -35,6 +35,7 @@ import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi437 } from "./pbi-437.steps.ts";
+import { pbi734 } from "./pbi-734.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 180_000 };
@@ -441,11 +442,14 @@ When(/^the cell (?:runs Green|checks the Definition of Done in Green)$/, long, a
   if (pbi382.active(this)) return pbi382.runGreen(this);
   // PBI 437's feature shares it too, as it shares "the cell runs Red".
   if (pbi437.active(this)) return pbi437.run(this, "green");
+  // PBI 734's feature shares it, as it shares "the cell runs Red".
+  if (pbi734.active(this)) return pbi734.run(this, "Green");
   await runStage(this, "green");
 });
 
 When("the cell runs Red", long, async function () {
   if (pbi437.active(this)) return pbi437.run(this, "red");
+  if (pbi734.active(this)) return pbi734.run(this, "Red");
   await runStage(this, "red");
 });
 

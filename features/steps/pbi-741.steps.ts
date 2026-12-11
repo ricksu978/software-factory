@@ -34,6 +34,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { sentences } from "./pbi-389.steps.ts";
+import { pbi734 } from "./pbi-734.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 120_000 };
@@ -350,6 +351,8 @@ async function claim(world: object, stage: string): Promise<void> {
 // ---- When ----
 
 When("the cell runs self-review", LONG, async function () {
+  // PBI 734's feature shares it, and "the stage pushes" and "the branch head on the repo host is still".
+  if (pbi734.active(this)) return pbi734.run(this, "self-review");
   mine(this).ran = "self-review";
   await claim(this, "self-review");
 });
@@ -405,6 +408,7 @@ function pushes(m: Mine): GitRun[] {
 }
 
 Then("the stage pushes", function () {
+  if (pbi734.active(this)) return pbi734.stagePushes(this);
   const p = pushes(mine(this));
   assert.ok(p.some((r) => r.ok), `self-review pushed nothing: ${JSON.stringify(p)}\nthe cell's error: ${String(cell(this).error)}`);
 });
@@ -434,6 +438,7 @@ Then("the branch head on the repo host is the fix pass's commit", function () {
 });
 
 Then("the branch head on the repo host is still {string}", function (label: string) {
+  if (pbi734.active(this)) return pbi734.headStill(this, label);
   assert.equal(short(hostHead(cell(this))), short(sha(mine(this), label)), `the branch head on the repo host isn't ${label}`);
 });
 
