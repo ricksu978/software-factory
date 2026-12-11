@@ -148,7 +148,8 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
 
     @ac-3
     Scenario: A bug item outside the final-stage group comes before the final-stage items without the label
-      Given item "F" has an open PR, is Queued to address requested changes, and has priority 5
+      Given the factory has 2 WIP slots
+      And item "F" has an open PR, is Queued to address requested changes, and has priority 5
       And item "Y" is Queued and has priority 2
       And item "X" is Queued, has priority 2, and carries the "bug" label
       And the board orders the items "Y", "X", "F"
@@ -156,8 +157,8 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
       And the operator opens Floor before the scheduler ticks
       Then Floor's "Production Line" lists "X", "F", "Y" to claim, in that order
       When the scheduler ticks once
-      Then item "X" is "InProgress"
-      And item "F" is "Queued"
+      Then items "X" and "F" are "InProgress"
+      And item "Y" is "Queued"
 
     @ac-3
     Scenario: A bug item comes after a Start now item, even one of a lower priority
