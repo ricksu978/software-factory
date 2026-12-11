@@ -78,7 +78,7 @@ export function isPbi259(world: object): boolean {
   return (world as { pbi259?: Ctx }).pbi259 !== undefined;
 }
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi259?: Ctx };
   w.pbi259 ??= { t: START, seq: 0, plans: new Map(), tries: [], firstAt: new Map(), git: new Map(), gitTries: [] };
   return w.pbi259;
@@ -185,7 +185,7 @@ function gitError(args: string[], fault: GitFault): Error {
   });
 }
 
-function fakeGitExec(c: Ctx): GitExec {
+export function fakeGitExec(c: Ctx): GitExec {
   return async (args, opts) => {
     const op = args[0] === "push" ? "push" : args[0] === "fetch" && args.includes("main") ? "fetch" : null;
     if (op) {
