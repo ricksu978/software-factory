@@ -3672,6 +3672,18 @@ Feature: Export invoices to CSV
 
     A BFF the run didn't start is never listed, so it's left running.
 
+    The run lists each BFF with the time it started,
+
+    from <code>/proc</code> on Linux and from Windows' own record of the process on Windows (PBI 720),
+
+    and kills a listed BFF only while it is still the process listed,
+
+    so a process that has since been given a listed BFF's process id keeps running.
+
+    A listed process whose start time can't be read, when it's listed or when the run ends, is left running too,
+
+    and the run names it in its output.
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.

@@ -5638,6 +5638,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
+  PBI 720 gives the run a real start time on Windows, which has no `/proc`:
+  a `ProcessReader` asks PowerShell for the process's `StartTime` as a FILETIME in UTC there.
+  Before, both times were blank on Windows, the blanks matched, and the sweep killed whatever held a listed id.
+  A listed process still running whose start time can't be read, when it was listed or at the run's end,
+  is left running, and `sweepRunProcesses` names its process id on stderr.
+  `features/pbi-720-run-end-sweep-real-start-time-on-windows.feature` and `src/bdd/scenario-processes.test.ts` cover it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,

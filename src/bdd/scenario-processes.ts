@@ -14,7 +14,12 @@
 //   exits. Once cucumber-js has ended, however it ended, a signal or a killed worker process included, the run kills
 //   every process still listed, waits until each is gone, and removes the directory. A process the run didn't start is
 //   never listed, so it's left running.
-import type { ChildProcess } from "node:child_process";
+//
+// The start time comes from /proc on Linux and from Windows' own record of the process on Windows (PBI 720). Before
+// that, Windows gave none, so a blank listed time matched a blank read one and the sweep killed whatever held a listed
+// id. Now a listed process whose start time can't be read, when it's listed or when the run ends, is left running, and
+// the sweep names it.
+import { type ChildProcess, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -53,9 +58,29 @@ function readProcStat(pid: number): string | undefined {
   }
 }
 
-/** Windows' start time for `pid`. Not yet read: gives undefined. */
-function readWindowsStartTime(_pid: number): string | undefined {
-  return undefined;
+/** The start time in Windows' answer to the query readWindowsStartTime makes: a FILETIME, or undefined where it gave none. */
+export function parseWindowsStartTime(stdout: string): string | undefined {
+  const time = stdout.trim();
+  return /^\d+$/.test(time) ? time : undefined;
+}
+
+/**
+ * Windows' start time for `pid`, as a FILETIME in UTC: the count of 100-nanosecond intervals since 1601. Undefined where
+ * there's no such process, or Windows won't say, as it won't for some processes another user runs.
+ */
+function readWindowsStartTime(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  const query = `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`;
+  try {
+    const r = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query], {
+      encoding: "utf8",
+      timeout: 15_000,
+      windowsHide: true,
+    });
+    return r.status === 0 ? parseWindowsStartTime(r.stdout ?? "") : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The reader for the machine this runs on. */
@@ -65,11 +90,15 @@ export const systemReader: ProcessReader = {
   windowsStartTime: readWindowsStartTime,
 };
 
-/** The start time /proc gives `pid`, in clock ticks since boot, or "" where there's no /proc or no such process. */
-function startTime(pid: number, reader: ProcessReader = systemReader): string {
+/**
+ * `pid`'s start time as `reader`'s platform gives it: on Linux, /proc's count of clock ticks since boot; on Windows, a
+ * FILETIME. Undefined where it can't be read.
+ */
+function startTime(pid: number, reader: ProcessReader = systemReader): string | undefined {
+  if (reader.platform === "win32") return reader.windowsStartTime(pid) || undefined;
   const stat = reader.procStat(pid);
-  if (stat === undefined) return "";
-  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+  if (stat === undefined) return undefined;
+  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || undefined;
 }
 
 /** Whether a process with `pid` is running: it exists and isn't a zombie waiting to be reaped. */
@@ -101,7 +130,7 @@ export function keepProcess(child: ChildProcess, env: NodeJS.ProcessEnv = proces
   const listed = dir ? join(dir, String(pid)) : undefined;
   if (listed) {
     try {
-      writeFileSync(listed, startTime(pid, reader));
+      writeFileSync(listed, startTime(pid, reader) ?? "");
     } catch {
       // The run's directory is gone, so the run has ended. The scenario still ends the process.
     }
@@ -151,20 +180,30 @@ export async function endScenarioProcesses(o = { graceMs: STOP_GRACE_MS, killMs:
   return all.filter((_, i) => !ended[i]).map((child) => child.pid!);
 }
 
+/** What the run-end sweep left running. */
+export interface RunEnd {
+  /** The processes it killed that were still running when it gave up on them. */
+  left: number[];
+  /** The listed processes still running that it didn't kill, because a start time couldn't be read to tell them. */
+  unread: number[];
+}
+
 /**
  * Kills every process still listed in the run's directory `dir` that is still the process listed, waits up to `waitMs`
- * for each to be gone, and removes the directory. Gives the process ids of any still running when it gave up.
+ * for each to be gone, and removes the directory. A listed process whose start time couldn't be read, when it was
+ * listed or now, may not be the one listed, so it's left running and given in `unread`.
  */
-export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?: ProcessReader } = {}): Promise<number[]> {
+export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?: ProcessReader } = {}): Promise<RunEnd> {
   const reader = o.reader ?? systemReader;
   const waitMs = o.waitMs ?? KILL_MS;
   let listed: string[] = [];
   try {
     listed = readdirSync(dir).filter((f) => /^\d+$/.test(f));
   } catch {
-    return [];
+    return { left: [], unread: [] };
   }
   const ours: number[] = [];
+  const unread: number[] = [];
   for (const f of listed) {
     const pid = Number(f);
     let started = "";
@@ -173,7 +212,13 @@ export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?
     } catch {
       continue;
     }
-    if (!running(pid, reader) || startTime(pid, reader) !== started) continue;
+    if (!running(pid, reader)) continue;
+    const now = startTime(pid, reader);
+    if (started === "" || now === undefined) {
+      unread.push(pid);
+      continue;
+    }
+    if (now !== started) continue;
     try {
       process.kill(pid, "SIGKILL");
       ours.push(pid);
@@ -188,7 +233,7 @@ export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?
     left = left.filter((pid) => running(pid, reader));
   }
   rmSync(dir, { recursive: true, force: true });
-  return left;
+  return { left, unread };
 }
 
 /**
@@ -200,6 +245,7 @@ export async function sweepRunProcesses(
   o: { waitMs?: number; reader?: ProcessReader; write?: (text: string) => void } = {},
 ): Promise<void> {
   const write = o.write ?? ((text: string) => void process.stderr.write(text));
-  const left = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader });
+  const { left, unread } = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader });
+  for (const pid of unread) write(`npm run bdd: left process ${pid} running, as its start time couldn't be read to tell it's the one the run started\n`);
   if (left.length > 0) write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
 }
