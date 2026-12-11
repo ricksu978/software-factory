@@ -20,6 +20,9 @@ const CUCUMBER_LINE = /^\s+\d+\) (.+?) # \S+:\d+\s*$/;
 // prints that inner run's blocks and summary first. Only the blocks between the last summary and the one before it,
 // the outer run's, count.
 const CUCUMBER_SUMMARY = /^\d+ scenarios? \(/;
+// What GitHub Actions prints when it stops a job before its step ends, as on a cancel or a timeout. Such a log may stop
+// partway through the outer cucumber run, after a nested run's summary, so its last summary needn't be the outer run's.
+const CUT_OFF = /^##\[error\](?:The operation was canceled\.|The job running on runner .* has exceeded the maximum execution time)/;
 
 /**
  * The failing tests a log names, once each, in the order first seen: node's test runner's failures in its spec
@@ -43,9 +46,11 @@ export function failingTests(log: string | null): string[] {
   let lastRun: { at: number; name: string }[] = [];
   const tap: { indent: number; failed: boolean; name: string }[] = [];
   let section: "spec" | "cucumber" | null = null;
+  let cutOff = false;
   for (const [at, raw] of (log ?? "").split(/\r?\n/).entries()) {
     const line = raw.replace(STAMP, "").replace(ANSI, "").trimEnd();
     if (CUCUMBER_SUMMARY.test(line)) { lastRun = run; run = []; }
+    if (CUT_OFF.test(line)) cutOff = true;
     // A step's group marker ends whatever list the step before it printed.
     if (line.startsWith("##[")) { section = null; continue; }
     if (SPEC_HEADING.test(line)) { section = "spec"; continue; }
@@ -66,8 +71,10 @@ export function failingTests(log: string | null): string[] {
     if (!m) continue;
     tap.push({ indent: m[1].length, failed: m[2] === "not ok" && !/^(TODO|SKIP)\b/i.test(m[4] ?? ""), name: m[3] ?? "" });
   }
-  // A run whose summary never printed, as when the log was cut off, still counts as the last.
-  for (const { name } of [...listed, ...(run.length ? run : lastRun)].sort((a, b) => a.at - b.at)) add(name);
+  // A run whose summary never printed, as when the log was cut off, still counts as the last. In a log GitHub cut off,
+  // the last summary may be a nested run's, printed before the outer run's ended, so its names aren't taken.
+  const cucumber = run.length ? run : cutOff ? [] : lastRun;
+  for (const { name } of [...listed, ...cucumber].sort((a, b) => a.at - b.at)) add(name);
   tap.forEach((r, i) => {
     if (!r.failed) return;
     // A suite's own line comes after its tests' lines, which are indented deeper.

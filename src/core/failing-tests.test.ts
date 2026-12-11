@@ -92,6 +92,21 @@ describe("failingTests", () => {
     assert.deepEqual(failingTests(log), []);
   });
 
+  test("names no nested run's scenario when GitHub cut the log off before the outer cucumber run's summary", () => {
+    const log = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "##[error]The operation was canceled."].map((l) => `2026-12-01T09:00:01.0000001Z ${l}`).join("\n");
+    assert.deepEqual(failingTests(log), []);
+    const timedOut = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "##[error]The job running on runner GitHub Actions 3 has exceeded the maximum execution time of 30 minutes."].join("\n");
+    assert.deepEqual(failingTests(timedOut), []);
+  });
+
+  test("names the outer cucumber run's scenarios it listed before GitHub cut the log off", () => {
+    const log = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "Failed scenarios:", "  1) The board loads # features/b.feature:2", "##[error]The operation was canceled."].join("\n");
+    assert.deepEqual(failingTests(log), ["The board loads"]);
+  });
+
   test("keeps node's failures, in the log's order, beside the outer cucumber run's scenarios", () => {
     const log = ["✖ failing tests:", "", "✖ parses the config (1.2ms)", "", "Failed scenarios:", "  1) Inner # features/a.feature:1",
       "", "1 scenario (1 failed)", "not ok 1 - writes the summary", "Failed scenarios:", "  1) Outer # features/b.feature:2",
