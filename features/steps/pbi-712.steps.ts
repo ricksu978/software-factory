@@ -19,7 +19,7 @@
 // - A running item's cell holds its lease, which runs out 5 minutes after the scenario starts, and its open run names
 //   the cell as its `execution_name`.
 // - A claim ends when the item moves to Done, out of the slot it ran in.
-// - The waiting count is the items in review and those waiting on an unanswered sign-off or question.
+// - An open factory PR is PBI 711's: the PR recorded on an item's open run that hasn't merged. Review capacity counts them.
 import { After, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { changeSetting } from "../../src/http/configuration.ts";
@@ -29,7 +29,7 @@ import { overrideItem } from "../../src/store/items.ts";
 import { setOverride } from "../../src/store/overrides.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p265, inState, itemOf, newItem, openRun, orderBoard } from "./pbi-265.steps.ts";
-import { lease, openPr, run, stages } from "./pbi-320.steps.ts";
+import { finalStage, lease, openPr, run, stages } from "./pbi-320.steps.ts";
 import { BEFORE, ctx as p515, repo, waitingOnCi } from "./pbi-515-db.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
@@ -193,24 +193,15 @@ Given(re(`item "([^"]+)" has an open PR whose head is "([^"]+)", is Queued at (a
   await startNow(this, name);
 });
 
-/** `n` items waiting on a person, in turn an unanswered sign-off, an unanswered question and a PR in review. */
-Given("{int} items wait on a person: unanswered sign-offs, unanswered questions or PRs in review", long, async function (n: number) {
-  for (let i = 0; i < n; i++) {
-    const name = `W${i + 1}`;
-    const kind = i % 3;
-    const id = await newItem(this, name, kind === 0 ? "SignOff" : kind === 1 ? "NeedsInput" : "InReview");
-    await openRun(id, kind === 0 ? "sign-off" : kind === 1 ? "green" : "pr-review");
-    if (kind === 2) continue;
-    await pool().query(
-      "insert into question (item_id, kind, body, asked_at) values ($1, $2, 'which way?', now() - interval '1 hour')",
-      [id, kind === 0 ? "sign_off" : "needs_input"],
-    );
-  }
-  const waiting = (await pool().query<{ n: number }>(
-    `select count(*)::int as n from item i where i.state in ('InReview', 'FeatureChangeRequest')
-       or (i.state in ('SignOff', 'NeedsInput') and exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null))`,
+/** `n` items with an open factory PR, each InReview and waiting on a reviewer, as PBI 711's are. */
+Given("{int} items have open factory PRs, waiting on a reviewer", long, async function (n: number) {
+  await repo(this);
+  for (let i = 0; i < n; i++) await finalStage(this, `W${i + 1}`, "InReview");
+  const open = (await pool().query<{ n: number }>(
+    `select count(*)::int as n from item i where i.state = 'InReview'
+       and exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null)`,
   )).rows[0].n;
-  assert.equal(waiting, n, `${waiting} items wait on a person, not ${n}`);
+  assert.equal(open, n, `${open} items have an open factory PR, not ${n}`);
 });
 
 // ---- claims ending ----

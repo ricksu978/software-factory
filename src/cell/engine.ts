@@ -20,7 +20,7 @@ import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, type Sop, type SopStage, type StageId } from "../config/sop.ts";
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
-import { LeaseLost, type CellApi, type CheckAnswer, type GateLine, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Refused, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
 import type { CarriedPr } from "../core/ci-wait.ts";
@@ -252,6 +252,20 @@ class CiRunning extends Error {
 }
 
 /**
+ * PBI 784: the cell API turned an attempt's `/stage` report down with 400, its `started` report or its closing one. The report changed nothing, so the
+ * item would stay InProgress, holding its WIP slot, until its lease ran out, and every later claim would send the same
+ * report. The cell reports the attempt failed with this message instead, without the parts that were turned down, and
+ * blocks the item with it as a question, so the item leaves InProgress at once and waits on a person.
+ */
+class ReportRefused extends Error {
+  readonly report: StageReport;
+  constructor(report: StageReport, why: string) {
+    super(`The cell API turned down ${report.stageId} attempt ${report.attempt}'s ${report.status} report with 400: ${why}. The report changed nothing, so the cell reported the attempt failed and blocked the item rather than hold it InProgress until its lease ran out. A report the cell API turns down is a bug in the factory: once it's fixed, answer this question and the item goes back to Queued at ${report.stageId}.`);
+    this.report = report;
+  }
+}
+
+/**
  * What a `run:` line, a bdd command or a repo command sees: PATH, HOME, CI, FACTORY_PG_BIN when the image sets it, so
  * `startTestDb` can start its own server (PBI 22), BDD_WORKERS when the image sets it, so the gates' `npm run bdd` runs in
  * the cell's worker count and fits under the cell's memory cap (PBI 519, PBI 559), and the proxy variables, and none of
@@ -299,7 +313,10 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
     const stop = () => {
       if (grace) return;
       kill("SIGTERM");
+      // Left armed once the command ends, which its shell's exit may do before a process that ignores SIGTERM has
+      // gone; unref'd so it doesn't hold the cell open. kill ignores a group that has already gone.
       grace = setTimeout(() => kill("SIGKILL"), STOP_GRACE_MS);
+      grace.unref();
     };
     const timer = setTimeout(() => { stopped = true; stop(); }, Math.min(limitMs, MAX_TIMER_MS));
     // PBI 437: a run whose caller is gone is stopped as one at its limit is, its whole group.
@@ -307,14 +324,52 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
     else signal?.addEventListener("abort", stop, { once: true });
     const done = (code: number, extra = "") => {
       clearTimeout(timer);
-      clearTimeout(grace);
       signal?.removeEventListener("abort", stop);
       const all = `${Buffer.concat(stdout).toString()}${Buffer.concat(stderr).toString()}${extra}`;
       resolve({ code, out: all.slice(-2000), all, stopped });
     };
-    child.on("error", (e) => done(1, e.message));
-    child.on("close", (code) => done(code === 0 && (stopped || overflow) ? 1 : code ?? 1));
+    let ended = false;
+    const end = (code: number | null) => {
+      if (ended) return;
+      ended = true;
+      done(code === 0 && (stopped || overflow) ? 1 : code ?? 1);
+    };
+    child.on("error", (e) => { ended = true; done(1, e.message); });
+    child.on("close", end);
+    // PBI 503: the command ends when its shell exits. A process it left running, such as a server a test run started,
+    // may hold its output open for good, so once the shell has exited sh reads what's left for OUTPUT_DRAIN_MS, then
+    // lets the output go. The process's group is stopped when the cell exits.
+    child.on("exit", (code) => {
+      if (child.pid !== undefined) leftGroups.add(child.pid);
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        end(code);
+      }, OUTPUT_DRAIN_MS).unref();
+    });
   });
+}
+
+/** How long sh reads a command's output after its shell exits, for what a process it left running still holds (PBI 503). */
+const OUTPUT_DRAIN_MS = 500;
+/** The process groups of the commands sh ran, any of which may hold a process the command left running (PBI 503). */
+const leftGroups = new Set<number>();
+
+/**
+ * PBI 503: stops what the commands sh ran left running, each command's whole process group, as the cell exits. In a
+ * container tini is process 1 and the cell is its child, so tini exits when the cell does and the container's PID
+ * namespace goes with it, taking any leftover along. A cell run outside a container has no such end, so this is what
+ * stops its leftovers there, and it runs in a container too.
+ */
+export function stopLeftovers(): void {
+  for (const pid of leftGroups) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // The group has already gone.
+    }
+  }
+  leftGroups.clear();
 }
 
 /**
@@ -1150,8 +1205,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     lastAttempt.set(stageId, attempt);
     current = { stageId, attempt, report: null };
     meter.open(stageId, attempt);
-    await api.stage({ stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
-      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) });
+    // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
+    // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
+    const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
+      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) };
+    await api.stage(report).catch((e: unknown) => {
+      if (!(e instanceof Refused)) throw e;
+      current = null;
+      meter.close();
+      throw new ReportRefused(report, e.why);
+    });
     return attempt;
   };
   // Run contract 9: /stage, then every upload. The caller sends /pr and the transition after. A stopped attempt is
@@ -1180,7 +1243,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (c.report !== null) await upload("report", c.report);
     };
     if (status === "stopped") await uploads();
-    await api.stage({ stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
+    const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
       costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: [...(c.notes ?? []), c.message].filter(Boolean).join("\n\n") }),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
@@ -1191,7 +1254,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       // The SDK reports Unix seconds, and the cell API reads an ISO time.
-      ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) });
+      ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) };
+    await api.stage(report).catch((e: unknown) => {
+      throw e instanceof Refused ? new ReportRefused(report, e.why) : e;
+    });
     if (status !== "stopped") await uploads();
   };
 
@@ -1433,6 +1499,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return r;
   };
 
+  // PBI 807: the head Open PR pushed and read CI on before its Definition of Done check, so a `ci:` line is judged by CI.
+  let ciReadAt: string | null = null;
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
@@ -1441,10 +1509,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 229: a dod.md `ci:` check stands in for its line once a PR exists. Before then, as at Green, CI hasn't
     // judged the item's commits, and the cell API gives null for a commit the cell hasn't pushed. PBI 550: a Green
     // whose gate CI ran has pushed its commit and CI has judged it, so the check stands in for its line there too.
+    // PBI 807: so does an Open PR that pushed its head and read CI on it before the check.
     const shared: { criterion: string; tests: string[] }[] = [];
     const sharedIdx = new Set<number>();
     let baseSha = "";
-    const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci) && api.ciChecks ? api.ciChecks.bind(api) : null;
+    const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks ? api.ciChecks.bind(api) : null;
     const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
       dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes,
       judge: async (judged, earlier) => {
@@ -2089,8 +2158,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // InProgress: the PR review moves it to InReview once it passes (PBI 128), or open-pr does when there's no review.
   const openPr = async (): Promise<string[] | null> => {
     // PBI 515: open-pr pushed and opened the PR in an earlier claim, which ended while CI on its head still ran.
+    // PBI 807: with a `ci:` line in the Definition of Done, open-pr reads CI before its Definition of Done check, so a
+    // claim that ended on that CI checked nothing and opened no PR. Its next claim runs open-pr again, from that CI read.
     const waited = takeWait("open-pr");
-    if (waited && ctx.prNumber !== null) return openPrAfterCi(ctx.prNumber, waited);
+    if (waited && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
     const known = failedHeads.get(await git.head());
@@ -2131,6 +2202,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       attempt = await begin("open-pr");
     }
+    // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
+    // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at, and
+    // the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI 515), and
+    // the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the check's line,
+    // as at Green, and goes back to Green with the failed checks.
+    // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
+    let ci: CheckAnswer | null = null;
+    await push();
+    if (gateChecks.length) {
+      const pushed = await git.head();
+      ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
+      ciReadAt = pushed;
+      if (ci.status === "failure") {
+        const dod = dodFindings(await checkDod("open-pr", attempt));
+        // The failed line goes first in the attempt's message, before the CI failure's findings.
+        if (current) current.notes = [...(current.notes ?? []), ...dod];
+        const findings = [...dod, ...backToGreen(await ciFailed(pushed))];
+        await end("failed");
+        return findings;
+      }
+    }
     // After the summary's commit, so the checklist always names the head the PR is opened at.
     const stale = await freshDod("open-pr", attempt);
     const moved = stale.length ? stale : await dodHeadHeld();
@@ -2146,7 +2238,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const pr = await d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(text, risk) });
     await api.pr({ prNumber: pr.number, prUrl: pr.url });
     opened = { number: pr.number, url: pr.url, summary: text, risk };
-    return afterOpenPrCi(head, await readCi(head));
+    return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head));
   };
 
   // What open-pr does with CI on the head it pushed: a failure goes back to Green, and a pass hands the PR on.
@@ -2261,6 +2353,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (waited) {
       const { sha, ci } = await ciAfterWait(waited);
       const back = await afterFixCi(sha, ci, attempt);
+      if (back) return back;
+    }
+    // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
+    // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
+    // judged as any head the PR gets: CI is read on it, a failure goes back to Green, CI still running ends the claim
+    // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
+    const merged = await git.head();
+    if (merged !== pushedTip) {
+      await push();
+      const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
       if (back) return back;
     }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
@@ -2380,10 +2482,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // A fix the PR's CI fails on goes back to green, counted against green's retries, and is never reviewed. One it
   // passes on goes on to the next round once the Definition of Done holds at it. Returns the findings that go back.
-  const afterFixCi = async (fixed: string, ci: CheckAnswer, attempt: number): Promise<string[] | null> => {
+  // `what` names the commit in a failure's findings: the PR addresser's fix, or the claim's base merge (PBI 727).
+  const afterFixCi = async (fixed: string, ci: CheckAnswer, attempt: number,
+    what = "the PR addresser's fix for the PR review's findings"): Promise<string[] | null> => {
     if (ci.status === "none") throw new Blocked("no CI ran on the PR");
     if (ci.status === "failure") {
-      const findings = backToGreen(await ciFailed(fixed), "the PR addresser's fix for the PR review's findings");
+      const findings = backToGreen(await ciFailed(fixed), what);
       await end("failed");
       return findings;
     }
@@ -2684,6 +2788,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     } catch (again) {
       // A stop or a lost lease while reporting an exit, such as a block under the kill switch, still just stops.
       if (again instanceof LeaseLost || again instanceof Stop) return "stopped";
+      // An exit's own report turned down, such as the stopped report on running CI (PBI 784).
+      if (again instanceof ReportRefused) return refused(again).catch((last) => (last instanceof LeaseLost || last instanceof Stop ? "stopped" : Promise.reject(last)));
       throw again;
     }
   } finally {
@@ -2732,9 +2838,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return { leased: true, pushed };
   }
 
+  /**
+   * PBI 784: an attempt's `started` or closing report was turned down. The attempt is reported failed without what was turned down,
+   * best effort, so no attempt is left looking as if it still runs, and the item is blocked with why, which ends the
+   * claim at once.
+   */
+  async function refused(e: ReportRefused): Promise<Outcome> {
+    const r = e.report;
+    await api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
+      costUsd: r.costUsd, message: e.message, ...(r.usage ? { usage: r.usage } : {}) })
+      .catch((again) => {
+        if (again instanceof LeaseLost) throw again;
+        console.error(`reporting ${r.stageId} attempt ${r.attempt} failed, after its ${r.status} report was turned down, failed too:`, again);
+      });
+    await transition({ event: "blocked", question: { kind: "needs_input", body: e.message } });
+    return "waiting";
+  }
+
   async function finish(e: unknown): Promise<Outcome> {
     if (e instanceof LeaseLost || lost) return "stopped"; // fenced: no push and no further calls
     if (e instanceof RenewalFailed) throw e;
+    if (e instanceof ReportRefused) return refused(e);
     if (e instanceof Stop) return wrapUp();
     // PBI 301: the claim ends at a stage boundary with no attempt open, so there's no work in progress to push. The
     // release sends the item back to Queued until the restart is done, at the stage the run records. That is the next

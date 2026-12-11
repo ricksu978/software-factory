@@ -1,5 +1,5 @@
 // Step definitions for the cell scenarios of features/pbi-550-green-gate-on-ci.feature. The @db scenarios, the
-// scheduler's, are in pbi-550-db.steps.ts.
+// scheduler's, are in pbi-550-db.steps.ts. PBI 784's scenarios run on this harness too (pbi-784.steps.ts).
 //
 // Every scenario runs the engine through PBI 18's harness from Red (its "a run for item 482 whose scenarios were signed
 // off", "the cell runs" and runTheCell), with PBI 128's fake repo host and PR reviewer, which "CI passes on every commit
@@ -55,6 +55,7 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { runTheCell } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
+import { pbi807 } from "./pbi-807.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -96,13 +97,13 @@ type Mine = {
   stageFile: string;
 };
 
-function mine(world: object): Mine {
+export function mine(world: object): Mine {
   const w = world as { pbi550?: Mine };
   assert.ok(w.pbi550, "this isn't a PBI 550 scenario");
   return w.pbi550;
 }
 
-function m389(world: object): Ctx389 {
+export function m389(world: object): Ctx389 {
   const w = world as { pbi389?: Ctx389 };
   assert.ok(w.pbi389, "this scenario has no PBI 389 context");
   return w.pbi389;
@@ -114,7 +115,7 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-Before({ tags: "@pbi-550" }, function () {
+Before({ tags: "@pbi-550 or @pbi-784" }, function () {
   (this as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
@@ -313,7 +314,7 @@ function dodText(p: Ctx389): string {
 }
 
 /** Readies the run for its first claim: the fakes, the Definition of Done, and PBI 389's "the cell ran". */
-function prepare(world: object) {
+export function prepare(world: object) {
   install(world);
   const p = m389(world);
   const c = cell(world);
@@ -322,13 +323,13 @@ function prepare(world: object) {
   writeWhere(world, "");
 }
 
-BeforeStep({ tags: "@pbi-550 and not @db" }, function ({ pickleStep }) {
+BeforeStep({ tags: "(@pbi-550 or @pbi-784) and not @db" }, function ({ pickleStep }) {
   if (pickleStep.text === "the cell runs" && (this as { pbi18?: unknown }).pbi18) prepare(this);
 });
 
 // ---- Givens: CI ----
 
-function setCi(world: object, label: string, ci: Partial<Ci> & Pick<Ci, "check" | "status">) {
+export function setCi(world: object, label: string, ci: Partial<Ci> & Pick<Ci, "check" | "status">) {
   const m = mine(world);
   const before = m.ci.get(label);
   m.ci.set(label, { url: before?.url ?? RUNNING_URL, failing: [], passing: [], ...ci });
@@ -354,6 +355,7 @@ Given("CI has since reported the check {string} passed on {string} at {string}",
 });
 
 Given("CI has since reported the check {string} failed on {string} at {string}", function (check: string, label: string, url: string) {
+  if (pbi807.active(this)) return pbi807.ciReported(this, check, label, url, "failed");
   setCi(this, label, { check, status: "failed", url });
 });
 
@@ -430,6 +432,7 @@ function ranIn(world: object, claim: number, cmd: string): Logged[] {
 }
 
 Then("the cell didn't run {string}", function (cmd: string) {
+  if (pbi807.active(this)) return pbi807.didntRun(this, cmd);
   const c = cell(this);
   settled(c);
   const ran = ranIn(this, 1, cmd);

@@ -59,13 +59,13 @@ describe("queue order", dbTest, () => {
     assert.deepEqual(await order(), ["B"]);
   });
 
-  test("startNowOnly claims only a Start now item, and the brake doesn't hold one back (PBI 712)", async () => {
+  test("startNowOnly claims only a Start now item (PBI 712)", async () => {
     await item("A", "Queued", 1);
     const b = await item("B", "Queued", 2);
-    const claim = (o: { resumeOnly?: boolean; startNowOnly?: boolean }) => withTx(db.pool, (c) => claimNext(c, "scheduler", new Date(), o));
+    const claim = (o: { startNowOnly?: boolean }) => withTx(db.pool, (c) => claimNext(c, "scheduler", new Date(), o));
     assert.equal(await claim({ startNowOnly: true }), null);
     await press(b, "start_now");
-    assert.equal((await claim({ resumeOnly: true, startNowOnly: true }))?.itemId, b);
+    assert.equal((await claim({ startNowOnly: true }))?.itemId, b);
     assert.equal(await claim({ startNowOnly: true }), null);
   });
 
@@ -335,7 +335,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
       await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, $2, $3, 'passed')", [run, s, attempt]);
     }
   }
-  const order = async (resumeOnly = false) => (await nextUp(db.pool, 10, { resumeOnly })).map((r) => r.external_id);
+  const order = async () => (await nextUp(db.pool, 10)).map((r) => r.external_id);
 
   test("an item with no priority read yet counts as 3, and priority comes before the board order", async () => {
     await item("A", "Queued", 1, 4);
@@ -492,14 +492,6 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const keys = await claimKeys(db.pool);
     assert.deepEqual(keys.get(d), { own: 5, priority: 5, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false });
     assert.equal(keys.get(c)?.priority, 2);
-  });
-
-  test("a priority-1 item gets past the waiting brake, and new work at another priority doesn't", async () => {
-    await item("B", "Queued", 1, 2);
-    await item("P", "Queued", 2, 1);
-    await item("H", "Queued", 3, 1, ["D"]);
-    await item("D", "Queued", 4, 4);
-    assert.deepEqual(await order(true), ["P", "D"]);
   });
 
   // PBI 378: the board's "bug" label, as the poller writes it to bug_label.
