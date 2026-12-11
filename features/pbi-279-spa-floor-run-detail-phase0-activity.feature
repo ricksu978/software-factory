@@ -123,10 +123,10 @@ Feature: Floor, Run detail, Phase 0 and Activity in the SPA, with their forms
         | Production Line | Nothing is in production. |
 
     @ac-1
-    Scenario: Floor shows how many items wait against the limit, and links to Activity and the Phase 0 report
-      Given the factory's floor has 3 items waiting on a person against a limit of 5
+    Scenario: Floor shows how many items wait, the open factory PRs against review capacity, and links to Activity and the Phase 0 report
+      Given the factory's floor has 3 items waiting on a person and 2 open factory PRs against a review capacity of 5
       When I open Floor in the SPA
-      Then Floor shows "3 of 5 waiting."
+      Then Floor shows "3 waiting. 2 of 5 open factory PRs."
       And Floor links to Activity and to the Phase 0 report in the SPA
 
   Rule: Floor shows the factory's state and what needs attention, as today's banners do
