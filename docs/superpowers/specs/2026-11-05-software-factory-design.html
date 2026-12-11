@@ -3473,6 +3473,16 @@ Feature: Export invoices to CSV
 
     so it still fails when the behaviour doesn't happen (PBI 376).
 
+    A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
+
+    A passed run's output isn't printed, so its notes follow its line (PBI 571).
+
+    Under the fault that keeps the first worker working after it loses its lock connection,
+
+    each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
+
+    So a run that passes under that fault shows which way the news got past it.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Moving time on instead of waiting it out.</b>
@@ -3536,6 +3546,14 @@ Feature: Export invoices to CSV
     whether its lock session still holds the worker lock,
 
     and exits at once when it doesn't.
+
+    The error it stops with names how it heard of its lost lock:
+
+    an error on its lock connection, a failed query on it included,
+
+    the end of its lock connection,
+
+    or Postgres no longer listing its lock session as holding the worker lock (PBI 571).
 
     It claims no item a standby may already be taking over.
 
