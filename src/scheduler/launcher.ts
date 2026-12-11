@@ -8,9 +8,17 @@ import { promisify } from "node:util";
 import type { JobExecutionTemplate } from "@azure/arm-appcontainers";
 import { cellModelEnv } from "../control/model-gateway.ts";
 
+/** How a cell's container ended (PBI 719): its exit code, and what it printed, stdout and stderr together, oldest first. */
+export type CellExit = { code: number; output: string };
+
 export interface Launcher {
   start(env: Record<string, string>): Promise<string>;
   stop(executionName: string): Promise<void>;
+  /**
+   * PBI 719: how the cell named `executionName` ended, or null while its container still runs or when the launcher
+   * can't tell. The sweep reads it when it closes the attempts of a cell whose lease ran out.
+   */
+  exited?(executionName: string): Promise<CellExit | null>;
 }
 
 /** Runs a program and resolves with its stdout. It rejects as `execFile` does, with `stderr` on the error. */
