@@ -55,6 +55,7 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { runTheCell } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
+import { pbi807 } from "./pbi-807.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -354,6 +355,7 @@ Given("CI has since reported the check {string} passed on {string} at {string}",
 });
 
 Given("CI has since reported the check {string} failed on {string} at {string}", function (check: string, label: string, url: string) {
+  if (pbi807.active(this)) return pbi807.ciReported(this, check, label, url, "failed");
   setCi(this, label, { check, status: "failed", url });
 });
 
@@ -430,6 +432,7 @@ function ranIn(world: object, claim: number, cmd: string): Logged[] {
 }
 
 Then("the cell didn't run {string}", function (cmd: string) {
+  if (pbi807.active(this)) return pbi807.didntRun(this, cmd);
   const c = cell(this);
   settled(c);
   const ran = ranIn(this, 1, cmd);
