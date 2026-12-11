@@ -57,10 +57,12 @@ Before({ tags: "@pbi-618 and @db", ...long }, async function () {
     mergedInto?: (n: number, branch: string, sha: string) => Promise<void>;
     brokeWithBug?: (sha: string, branch: string, name: string) => Promise<void>;
     holdsNamedItemIn?: (ext: string, state: string) => Promise<void>;
+    runResumesFrom?: (ext: string, stage: string) => Promise<void>;
   };
   w.mergedInto = (n, branch, sha) => mergedInto(this, n, branch, sha);
   w.brokeWithBug = (sha, branch, name) => brokeWithBug(this, sha, branch, name);
   w.holdsNamedItemIn = (ext, state) => holdsIn(this, ext, state);
+  w.runResumesFrom = (ext, stage) => resumesFrom(this, ext, stage);
 });
 
 // ---- the background: the merge that broke main, the break and its bug item ----
@@ -180,15 +182,16 @@ async function holdsIn(world: object, ext: string, state: string): Promise<void>
   assert.equal(await stateOf(c, ext), state, `item ${ext} isn't ${state}`);
 }
 
-Then("item {string}'s run resumes from {string}", long, async function (ext: string, stage: string) {
-  const c = pbi12(this);
+/** Item `ext`'s open run resumes from `stage`. PBI 711 defines the step's text, and hands it here for these scenarios. */
+async function resumesFrom(world: object, ext: string, stage: string): Promise<void> {
+  const c = pbi12(world);
   polled(c);
   const r = await pool().query(
     "select r.next_stage from run r join item i on i.id = r.item_id where i.source_id = $1 and i.external_id = $2 and r.ended_at is null",
     [c.sourceId, ext],
   );
   assert.deepEqual(r.rows, [{ next_stage: stage }]);
-});
+}
 
 Then("item {string}'s {string} event names CI failing on {string} as its cause", long, async function (ext: string, event: string, sha: string) {
   const all = await changeEvents(this, ext, true, event);

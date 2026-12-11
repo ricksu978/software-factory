@@ -409,6 +409,9 @@ Then(re(`item "([^"]+)" is "([^"]+)" at (pr-review)`), long, async function (nam
 });
 
 Then(re(`item "([^"]+)"'s run resumes from "([^"]+)"`), long, async function (name: string, stage: string) {
+  // PBI 618's scenarios read the run of an item they hold on PBI 235's harness, through `runResumesFrom`.
+  const own = (this as { runResumesFrom?: (name: string, stage: string) => Promise<void> }).runResumesFrom;
+  if (own) return own(name, stage);
   const r = await stateOf(this, name);
   assert.equal(r.next_stage, stage, `item "${name}"'s run resumes from ${r.next_stage}`);
 });
