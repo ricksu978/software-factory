@@ -152,9 +152,9 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PBI 320: each item's priority and group, an item in the group through a dependent included.
   const keys = await claimKeys(pool);
   // PBI 369: each item that failed its Definition of Done on main, since its move to Failed, and when the factory
-  // last re-checked it.
-  const failed = await failedOnMain(pool);
-  // PBI 337: every Failed item, whichever way it failed, for Floor's "Failed" list.
+  // last re-checked it. One whose issue is closed doesn't wait on anyone (PBI 474).
+  const failed = await failedOnMain(pool, null, { openIssues: true });
+  // PBI 337: every Failed item, whichever way it failed, for Floor's "Failed" list, but one whose issue is closed (PBI 474).
   const allFailed = await failedItems(pool);
   // PBI 430: each split child the factory holds, with the parent it's part of.
   const parents = new Map((await pool.query<{ child: string; id: string; external_id: string }>(
