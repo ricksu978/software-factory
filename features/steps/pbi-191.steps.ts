@@ -20,12 +20,12 @@ import { ctx as pbi28 } from "./pbi-28.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO_URL = `https://github.com/${REPO}`;
-const SECRET = "pbi-191-cell-secret";
+export const SECRET = "pbi-191-cell-secret";
 const DAY = Date.parse("2026-11-05T00:00:00Z");
-const at = (h: number, m: number) => new Date(DAY + (h * 60 + m) * 60_000);
+export const at = (h: number, m: number) => new Date(DAY + (h * 60 + m) * 60_000);
 const hhmm = (d: Date) => d.toISOString().slice(11, 16);
 
-type Mods = {
+export type Mods = {
   cellApi: { runToken: (secret: string, runId: string, generation: number) => string; cellApi: (deps: object) => unknown };
   server: { startServer: (handlers: unknown[], opts: { port: number }) => Promise<Server> };
   items: { claimNext: (c: pg.PoolClient, owner: string, now: Date) => Promise<{ runId: string; generation: number } | null> };
@@ -34,7 +34,7 @@ type Mods = {
 };
 type Review = { state: "changes_requested" | "approved" | "commented"; submittedAt: string; author: string; body?: string };
 type Comment = { threadId: string; path: string; line: number; author: string; body: string; submittedAt: string };
-type Ctx = {
+export type Ctx = {
   now: Date;
   runId?: string;
   token?: string;
@@ -42,15 +42,17 @@ type Ctx = {
   seq: number;
   /** The thread the last "left an open thread" step opened. */
   last?: string;
+  /** PBI 718: a claim that finds nothing to claim starts no address run, where it would otherwise fail the step. */
+  nothingToClaim?: boolean;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi191?: Ctx };
   w.pbi191 ??= { now: at(9, 0), seq: 0 };
   return w.pbi191;
 }
 
-async function mods(): Promise<Mods | null> {
+export async function mods(): Promise<Mods | null> {
   const [cellApi, server, items, db, sop] = await Promise.all([
     load<Mods["cellApi"]>("src/control/cell-api.ts"), load<Mods["server"]>("src/http/server.ts"),
     load<Mods["items"]>("src/store/items.ts"), load<Mods["db"]>("src/store/db.ts"), load<Mods["sop"]>("src/config/sop.ts"),
@@ -83,7 +85,7 @@ function prOn(world: object, n: number) {
   return p;
 }
 
-async function pollAt(world: object, h: number, m: number) {
+export async function pollAt(world: object, h: number, m: number) {
   const t = at(h, m).getTime();
   const real = Date.now;
   Date.now = () => t;
@@ -94,7 +96,7 @@ async function pollAt(world: object, h: number, m: number) {
   }
 }
 
-async function call(world: object, route: string, body: object, time: Date): Promise<unknown> {
+export async function call(world: object, route: string, body: object, time: Date): Promise<unknown> {
   const c = ctx(world);
   assert.ok(c.server && c.runId && c.token, "the cell API isn't set up");
   c.now = time;
@@ -219,15 +221,21 @@ When("the poller runs once at {int}:{int}", long, async function (h: number, mi:
   await pollAt(this, h, mi);
 });
 
-async function claim(world: object, h: number, mi: number) {
+/**
+ * Claims the item as the scheduler would. PBI 718 sets `nothingToClaim` on its context, so a claim that finds nothing
+ * starts no address run and returns false: that run then reads no trusted comments, and the Then that reads them fails.
+ */
+export async function claim(world: object, h: number, mi: number): Promise<boolean> {
   const m = await mods();
   assert.ok(m, "the claim's modules are missing");
   const c = ctx(world);
   const got = await m.db.withTx(need().pool, (client) => m.items.claimNext(client, "cell-a", at(h, mi)));
+  if (!got && c.nothingToClaim) return false;
   assert.ok(got, "there was nothing to claim");
   assert.equal(got.runId, c.runId, "the claim started a new run");
   c.token = m.cellApi.runToken(SECRET, got.runId, got.generation);
   c.now = at(h, mi);
+  return true;
 }
 
 When("the address run claims the item at {int}:{int}", long, async function (h: number, mi: number) {
@@ -235,7 +243,10 @@ When("the address run claims the item at {int}:{int}", long, async function (h: 
 });
 
 When("the address run claims the item at {int}:{int} and asks for its context", long, async function (h: number, mi: number) {
-  await claim(this, h, mi);
+  if (!(await claim(this, h, mi))) {
+    pbi28(this).comments = [];
+    return;
+  }
   const body = (await call(this, "context", {}, at(h, mi))) as { trustedComments?: { author: string; body: string }[] };
   pbi28(this).comments = body.trustedComments ?? null;
 });
