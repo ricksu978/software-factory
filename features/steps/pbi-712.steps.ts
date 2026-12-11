@@ -194,14 +194,24 @@ Given(re(`item "([^"]+)" has an open PR whose head is "([^"]+)", is Queued at (a
 });
 
 /** `n` items with an open factory PR, each InReview and waiting on a reviewer, as PBI 711's are. */
-Given("{int} items have open factory PRs, waiting on a reviewer", long, async function (n: number) {
-  await repo(this);
-  for (let i = 0; i < n; i++) await finalStage(this, `W${i + 1}`, "InReview");
+async function openFactoryPrs(world: object, n: number): Promise<void> {
+  await repo(world);
+  for (let i = 0; i < n; i++) await finalStage(world, `W${i + 1}`, "InReview");
   const open = (await pool().query<{ n: number }>(
     `select count(*)::int as n from item i where i.state = 'InReview'
        and exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null)`,
   )).rows[0].n;
   assert.equal(open, n, `${open} items have an open factory PR, not ${n}`);
+}
+
+Given("{int} items have open factory PRs, waiting on a reviewer", long, async function (n: number) {
+  await openFactoryPrs(this, n);
+});
+
+// Since PBI 711, review_capacity caps the factory's open PRs, not every item waiting on a person, so each item waits
+// as a PR in review, the one kind of waiting that review_capacity counts.
+Given("{int} items wait on a person: unanswered sign-offs, unanswered questions or PRs in review", long, async function (n: number) {
+  await openFactoryPrs(this, n);
 });
 
 // ---- claims ending ----
