@@ -161,8 +161,11 @@ Given("two items are waiting on review and another is queued", long, async funct
   s.repoHost = fakeRepoHost();
   s.repoHost.heads.set("ricksu978/software-factory", "c0ffee0");
   await pool().query("insert into repo (host_adapter, url) values ('github', 'https://github.com/ricksu978/software-factory')");
-  await newItem(s, "review-1", "InReview");
-  await newItem(s, "review-2", "InReview");
+  // Each waits on review with an open factory PR, which is what review capacity counts (PBI 711).
+  for (const [name, pr] of [["review-1", 7], ["review-2", 8]] as const) {
+    const id = await newItem(s, name, "InReview");
+    await pool().query("insert into run (item_id, next_stage, pr_number, branch) values ($1, 'address', $2, $3)", [id, pr, `factory/pbi-${name}-r1`]);
+  }
   await newItem(s, "queued", "Queued");
 });
 

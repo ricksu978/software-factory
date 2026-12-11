@@ -170,7 +170,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <Banners f={f} now={now} />
       <WorkerLine f={f} now={now} />
       <p>
-        {f.waitingCount} of {f.capacity} waiting. <A href={PATHS.activity}>Activity</A> <A href={PATHS.phase0}>Phase 0 report</A> <A href={PATHS.configuration}>Configuration</A>
+        {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs. <A href={PATHS.activity}>Activity</A> <A href={PATHS.phase0}>Phase 0 report</A> <A href={PATHS.configuration}>Configuration</A>
       </p>
       <H2>Waiting on you</H2>
       <List empty="Nothing waits on you." rows={f.waitingOnYou.map((w) => (

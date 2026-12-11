@@ -283,17 +283,65 @@ describe("scheduler", dbTest, () => {
     assert.equal((await backlog.comments("1")).length, 2);
   });
 
-  test("an item in FeatureChangeRequest holds no WIP slot and counts toward review capacity (PBI 366)", async () => {
-    await db.pool.query("update wip_policy set review_capacity = 2");
+  test("an item in FeatureChangeRequest counts toward review capacity and keeps a slot only while its PR is open (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 1, current_wip = 1");
     await inFeatureChange("1", 3_600_000);
-    await item("2", "Queued");
+    const fresh = await item("2", "Queued");
     await run();
-    assert.equal(started.length, 1, "the Queued item takes the slot");
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [fresh], "with no PR, it holds no slot and doesn't fill review capacity");
     await db.pool.query("update wip_policy set current_wip = 2");
-    await inFeatureChange("3", 3_600_000);
+    const withPr = await inFeatureChange("3", 3_600_000);
+    await db.pool.query("update run set pr_number = 7 where id = $1", [withPr.runId]);
     await item("4", "Queued");
     await run();
-    assert.equal(started.length, 1, "two items in FeatureChangeRequest fill a review capacity of 2");
+    assert.equal(started.length, 1, "its open PR fills a review capacity of 1, and keeps the one free slot");
+  });
+
+  // PBI 711: each item with an open factory PR keeps one slot until its PR closes. The scenarios cover the rest.
+  test("an InReview item with an open PR keeps the only free slot, and a merged PR keeps none (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const reviewed = await item("1", "InReview");
+    const runId = await openRun(reviewed, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const fresh = await item("2", "Queued");
+    await run();
+    assert.equal(started.length, 0);
+    await db.pool.query("update run set merge_sha = 'm1' where id = $1", [runId]);
+    await db.pool.query("update item set state = 'Accepted' where id = $1", [reviewed]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [fresh]);
+  });
+
+  test("a PR item that depends on an item the factory holds lends it its slot, and one that depends on an untracked issue keeps it (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const pr = await item("1", "InReview", "blocked_by = '{2}'");
+    await openRun(pr, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const dependency = await item("2", "Queued", "board_priority = 5");
+    await item("3", "Queued", "board_priority = 1");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [dependency]);
+    await db.pool.query("update item set state = 'Done' where id = $1", [dependency]);
+    await db.pool.query("update item set blocked_by = '{999}' where id = $1", [pr]);
+    await run();
+    assert.equal(started.length, 1, "the InReview item keeps the slot its dependency freed");
+  });
+
+  test("a Queued PR item takes its kept slot ahead of an item at priority 1 (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    await item("1", "Queued", "board_priority = 1, issue_created_at = '2026-09-01'");
+    const pr = await item("2", "Queued", "board_priority = 5, issue_created_at = '2026-09-02'");
+    await openRun(pr, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [pr]);
+  });
+
+  test("an InReview PR item doesn't keep the only slot from a Queued PR item at address (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const waiting = await item("1", "InReview", "issue_created_at = '2026-09-02'");
+    await openRun(waiting, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const toAddress = await item("2", "Queued", "issue_created_at = '2026-09-01'");
+    await openRun(toAddress, `next_stage = 'address', pr_number = 8, repo_id = '${repoId}', config_sha = 'x'`);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [toAddress]);
   });
 
   test("a merge commit with no checks an hour after the merge fails the item, and a green one makes it Done", async () => {
@@ -830,6 +878,19 @@ describe("scheduler", dbTest, () => {
     };
     await run();
     assert.equal(calls, 1);
+  });
+
+  test("a bug item whose start fails isn't claimed again the same tick, while its break stands with no item charged (PBI 711)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 3");
+    const bug = await item("1", "Queued");
+    await standingBreak(bug, false);
+    const tried: string[] = [];
+    launcher.start = async (env) => {
+      tried.push(env.ITEM_ID);
+      throw new Error("docker is down");
+    };
+    await run();
+    assert.deepEqual(tried, [bug]);
   });
 
   test("a start that fails moves the item out of InProgress, so the generation it handed out is never valid again", async () => {
