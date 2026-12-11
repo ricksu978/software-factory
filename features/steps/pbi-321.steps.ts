@@ -1,4 +1,5 @@
-// Step definitions for features/pbi-321-one-failing-test-reader.feature.
+// Step definitions for features/pbi-321-one-failing-test-reader.feature, and for
+// features/pbi-567-outer-cucumber-run-failing-tests.feature, which reads logs with the same steps.
 //
 // A failing-test reader is a function named `failingTests` that takes a log and gives back the names of the tests it
 // says failed. The steps find which one each caller uses by following its source's imports and re-exports from the file
@@ -348,6 +349,23 @@ Then("it doesn't name the test {string}", function (name: string) {
 Then(/^it (?:names|gives back) exactly these scenarios, in order:$/, function (table: DataTable) {
   const want = table.hashes().map((r) => r.scenario);
   for (const who of readers(this)) assert.deepEqual(named(this, who), want, `${who} names other tests`);
+});
+
+// PBI 567: what a log whose cucumber runs nest inside an outer one names.
+Then("it names exactly these failing tests, in order:", function (table: DataTable) {
+  const want = table.hashes().map((r) => r.test);
+  for (const who of readers(this)) assert.deepEqual(named(this, who), want, `${who} names other tests`);
+});
+
+Then("it names no failing test", function () {
+  for (const who of readers(this)) assert.deepEqual(named(this, who), [], `${who} names failing tests`);
+});
+
+Then("none of the three names the scenario {string}", function (name: string) {
+  for (const who of ["ci", "base", "bug"] as const) {
+    const n = named(this, who);
+    assert.ok(!n.includes(name), `${who} names "${name}": ${JSON.stringify(n)}`);
+  }
 });
 
 Then("the cell's CI finding, the base-failure check and a red main's bug item each name both scenarios", async function () {

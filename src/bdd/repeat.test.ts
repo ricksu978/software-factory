@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { exactName, parseRepeatArgs, repeat, runArgs, type RunResult } from "./repeat.ts";
+import { exactName, notes, parseRepeatArgs, repeat, runArgs, type RunResult } from "./repeat.ts";
 
 test("--times and --name are read in either order", () => {
   assert.deepEqual(parseRepeatArgs(["--times", "3", "--name", "Counts to three"]), { times: 3, name: "Counts to three" });
@@ -79,4 +79,21 @@ test("a run selects the scenario by its exact name and exits once cucumber-js ha
   const args = runArgs("Counts to three");
   assert.deepEqual(args.slice(args.indexOf("--name"), args.indexOf("--name") + 2), ["--name", exactName("Counts to three")]);
   assert.ok(args.includes("--force-exit"), JSON.stringify(args));
+});
+
+// PBI 571: a passed run's output isn't printed, so what the run says of itself for its report comes through as notes.
+test("a passed run's notes follow its line, and a failed run's are in the output printed with it", async () => {
+  const outputs = [
+    "progress\n....bdd:repeat note: the first worker heard of its lost lock by the end of its lock connection\nmore progress\n",
+    "bdd:repeat note: the first worker never heard of its lost lock\nAssertionError: kept running\n",
+  ];
+  const lines: string[] = [];
+  await repeat(2, async (i) => ({ passed: i === 1, output: outputs[i - 1] }), (l) => lines.push(l));
+  const out = lines.join("\n");
+  assert.equal(lines[0], "run 1 of 2 passed (" + lines[0].split("(")[1]);
+  assert.equal(lines[1], "the first worker heard of its lost lock by the end of its lock connection");
+  assert.doesNotMatch(out, /progress/);
+  assert.match(lines[2], /^run 2 of 2 failed/);
+  assert.equal(out.match(/never heard/g)?.length, 1, out);
+  assert.equal(notes(outputs[1]).join(), "the first worker never heard of its lost lock");
 });

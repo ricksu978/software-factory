@@ -1513,6 +1513,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return r;
   };
 
+  // PBI 807: the head Open PR pushed and read CI on before its Definition of Done check, so a `ci:` line is judged by CI.
+  let ciReadAt: string | null = null;
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
@@ -1521,10 +1523,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 229: a dod.md `ci:` check stands in for its line once a PR exists. Before then, as at Green, CI hasn't
     // judged the item's commits, and the cell API gives null for a commit the cell hasn't pushed. PBI 550: a Green
     // whose gate CI ran has pushed its commit and CI has judged it, so the check stands in for its line there too.
+    // PBI 807: so does an Open PR that pushed its head and read CI on it before the check.
     const shared: { criterion: string; tests: string[] }[] = [];
     const sharedIdx = new Set<number>();
     let baseSha = "";
-    const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci) && api.ciChecks ? api.ciChecks.bind(api) : null;
+    const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks ? api.ciChecks.bind(api) : null;
     const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
       dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes,
       judge: async (judged, earlier) => {
@@ -2169,8 +2172,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // InProgress: the PR review moves it to InReview once it passes (PBI 128), or open-pr does when there's no review.
   const openPr = async (): Promise<string[] | null> => {
     // PBI 515: open-pr pushed and opened the PR in an earlier claim, which ended while CI on its head still ran.
+    // PBI 807: with a `ci:` line in the Definition of Done, open-pr reads CI before its Definition of Done check, so a
+    // claim that ended on that CI checked nothing and opened no PR. Its next claim runs open-pr again, from that CI read.
     const waited = takeWait("open-pr");
-    if (waited && ctx.prNumber !== null) return openPrAfterCi(ctx.prNumber, waited);
+    if (waited && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
     const known = failedHeads.get(await git.head());
@@ -2211,6 +2216,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       attempt = await begin("open-pr");
     }
+    // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
+    // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at, and
+    // the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI 515), and
+    // the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the check's line,
+    // as at Green, and goes back to Green with the failed checks.
+    // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
+    let ci: CheckAnswer | null = null;
+    await push();
+    if (gateChecks.length) {
+      const pushed = await git.head();
+      ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
+      ciReadAt = pushed;
+      if (ci.status === "failure") {
+        const dod = dodFindings(await checkDod("open-pr", attempt));
+        // The failed line goes first in the attempt's message, before the CI failure's findings.
+        if (current) current.notes = [...(current.notes ?? []), ...dod];
+        const findings = [...dod, ...backToGreen(await ciFailed(pushed))];
+        await end("failed");
+        return findings;
+      }
+    }
     // After the summary's commit, so the checklist always names the head the PR is opened at.
     const stale = await freshDod("open-pr", attempt);
     const moved = stale.length ? stale : await dodHeadHeld();
@@ -2226,7 +2252,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const pr = await d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(text, risk) });
     await api.pr({ prNumber: pr.number, prUrl: pr.url });
     opened = { number: pr.number, url: pr.url, summary: text, risk };
-    return afterOpenPrCi(head, await readCi(head));
+    return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head));
   };
 
   // What open-pr does with CI on the head it pushed: a failure goes back to Green, and a pass hands the PR on.
