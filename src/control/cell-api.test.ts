@@ -795,6 +795,17 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "POST", "/lease", { generation: cell.generation })).body, { ok: true, stop: false });
   });
 
+  // PBI 712: a Start now item is claimed past review_capacity, so at review capacity its cell isn't told to hand back.
+  test("at review capacity, lease tells a Start now item's cell to carry on, and once Start now is cleared to hand back", async () => {
+    const cell = await claimed("green");
+    const lease = async () => (await send(cell.runId, cell.token, "POST", "/lease", { generation: cell.generation })).body;
+    await db.pool.query("update wip_policy set review_capacity = 0");
+    await db.pool.query("insert into override (scope, kind, target_id, reason) values ('item', 'start_now', $1, 'customer demo')", [cell.itemId]);
+    assert.deepEqual(await lease(), { ok: true, stop: false });
+    await db.pool.query("update override set cleared_at = now() where kind = 'start_now'");
+    assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
+  });
+
   test("while main is red, a stopped Open PR attempt ends the claim, and the next claim resumes it", async () => {
     const cell = await claimed("open-pr");
     await charged();
