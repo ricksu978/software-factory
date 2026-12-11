@@ -90,6 +90,34 @@ describe("leases", dbTest, () => {
     assert.equal(r.reviews_seen_at.toISOString(), t0.toISOString());
   });
 
+  // PBI 718: the claim after CI goes on from address's CI read, through the context's ciWait, and reads no threads.
+  async function waitingOnCi(status: string) {
+    const id = await item("Queued");
+    const earlier = new Date(t0.getTime() - 30 * 60_000);
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, reviews_seen_at) values ($1, 'address', $2) returning id", [id, earlier])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'address', 1, $2)", [run, status]);
+    await db.pool.query(
+      "insert into event (actor, actor_id, item_id, kind, payload) values ('agent', $2, $1, 'transition', $3)",
+      [id, run, JSON.stringify({ event: "ci_pending", stageId: "address", attempt: 1, sha: "m3rge01", since: earlier.toISOString() })],
+    );
+    return { run, earlier };
+  }
+
+  test("PBI 718: the claim that goes on from address's wait on CI leaves reviews_seen_at where address's reading put it", async () => {
+    const { run, earlier } = await waitingOnCi("stopped");
+    assert.equal((await claim())?.runId, run);
+    const r = (await db.pool.query("select reviews_seen_at from run where id = $1", [run])).rows[0];
+    assert.equal(r.reviews_seen_at.toISOString(), earlier.toISOString());
+  });
+
+  test("PBI 718: a claim at address whose last attempt passed after a wait on CI moves reviews_seen_at", async () => {
+    const { run } = await waitingOnCi("passed");
+    await claim();
+    const r = (await db.pool.query("select reviews_seen_at from run where id = $1", [run])).rows[0];
+    assert.equal(r.reviews_seen_at.toISOString(), t0.toISOString());
+  });
+
   test("a claim that doesn't start an address run leaves reviews_seen_at alone", async () => {
     const id = await item("Queued");
     await db.pool.query("insert into run (item_id, next_stage) values ($1, 'green')", [id]);

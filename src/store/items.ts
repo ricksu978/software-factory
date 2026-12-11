@@ -550,8 +550,20 @@ export async function claimNext(
     runId = run.rows[0].id;
   } else {
     runId = open.rows[0].id;
-    // Run contract 10: reviews older than the claim that starts an address run have been addressed.
-    if (open.rows[0].next_stage === "address") await c.query("update run set reviews_seen_at = $2 where id = $1", [runId, now]);
+    // Run contract 10: reviews older than the claim that starts an address run have been addressed. PBI 718: a claim
+    // whose address goes on from its wait on CI, where address's last attempt stopped through ci_pending, reads no
+    // threads, as the cell API's context hands it ciWait instead. It leaves the clock at the claim that read them, so
+    // a trusted comment made while address waited on CI still sends the item back once it reaches InReview.
+    if (open.rows[0].next_stage === "address") {
+      await c.query(
+        `update run r set reviews_seen_at = $2 where r.id = $1 and not exists (
+           select from stage_run s where s.run_id = r.id and s.stage_id = 'address' and s.status = 'stopped'
+             and s.attempt = (select max(attempt) from stage_run x where x.run_id = r.id and x.stage_id = 'address')
+             and exists (select from event e where e.item_id = r.item_id and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+                           and e.payload->>'stageId' = 'address' and (e.payload->>'attempt')::int = s.attempt))`,
+        [runId, now],
+      );
+    }
   }
   return { itemId, runId, generation: lease.rows[0].lease_generation };
 }

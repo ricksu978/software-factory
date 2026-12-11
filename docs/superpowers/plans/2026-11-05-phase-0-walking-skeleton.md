@@ -2843,7 +2843,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   numbered one above the item's last run.
   A claim of an item with an open run reuses it,
   and when that run's `next_stage` is `address`,
-  it sets `run.reviews_seen_at` to the claim's time (Run contract 10).
+  it sets `run.reviews_seen_at` to the claim's time (Run contract 10),
+  unless address's last attempt stopped through `ci_pending`.
+  That claim goes on from address's CI read through the context's `ciWait` and reads no threads,
+  so it leaves the clock where the claim that read them put it,
+  and a trusted comment made while address waited on CI sends the item back once it reaches InReview (PBI 718).
   `renewLease` also needs the item to be InProgress.
   `releaseLease` clears `lease_owner` and `lease_expires` for the current generation and leaves the generation alone.
   It skips an InProgress item,

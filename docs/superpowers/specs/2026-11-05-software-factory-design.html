@@ -2791,6 +2791,16 @@ stateDiagram-v2
 
       sends it back to address on the first poll after it reaches In review (PBI 191).
 
+      Only the claim whose address run reads the PR's threads starts the review clock again.
+
+      The claim after address waited on CI goes on from its CI read without reading them,
+
+      so a trusted reply or review made while address waited
+
+      sends the item back to address on the first poll after it reaches In review,
+
+      and the <code>changes_requested</code> event names that reply or review as its cause (PBI 718).
+
       An address run whose PR a person has already merged ends without blocking or asking,
 
       before it merges the base,
