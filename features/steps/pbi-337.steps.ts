@@ -56,7 +56,8 @@ const WHY = {
   ci: { said: /\bCI failed on its merge to main\b|\bdod_failed\b/i, label: "that CI failed on its merge to main" },
 };
 
-Before({ tags: "@pbi-337", ...long }, async function () {
+// PBI 474's scenarios read the same "Failed" list with the same items, so they run on this set-up too.
+Before({ tags: "@pbi-337 or @pbi-474", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -84,7 +85,7 @@ Before({ tags: "@pbi-337", ...long }, async function () {
   };
 });
 
-After({ tags: "@pbi-337", ...long }, async function () {
+After({ tags: "@pbi-337 or @pbi-474", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
