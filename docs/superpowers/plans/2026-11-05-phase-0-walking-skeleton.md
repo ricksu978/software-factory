@@ -8595,6 +8595,15 @@ from spec §6 rows 1 to 7:
     or the event's name alone for any other.
     An item that leaves Failed leaves the list on the next load,
     and an empty list says "No item has failed."
+    An item whose issue is closed is left out too (PBI 474):
+    each poll reads every Failed item's issue,
+    its own issue directly for one the board read left out,
+    and keeps whether it's closed in `item.issue_closed` (migration `030_item_issue_closed.sql`),
+    which an item that leaves Failed drops.
+    The item stays Failed,
+    and the poll that reads its issue reopened lists it again.
+    `failedOnMain` with `openIssues` leaves such an item out of "Waiting on you" the same way,
+    while Run detail still shows its re-check.
     The list doesn't change "Waiting on you",
     which still shows an item that failed on main.
     `GET /v1/floor` carries it as `failed`,

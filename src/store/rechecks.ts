@@ -15,7 +15,8 @@ export type FailedItem = { id: string; external_id: string; title: string; faile
 
 /**
  * Every Failed item, whichever way it failed, for Floor's "Failed" list (PBI 337): its last move to Failed, by a
- * transition or an override, and that move's event, oldest failure first.
+ * transition or an override, and that move's event, oldest failure first. An item whose issue the last poll read as
+ * closed is left out (PBI 474).
  */
 export async function failedItems(pool: pg.Pool): Promise<FailedItem[]> {
   return (await pool.query<FailedItem>(
@@ -23,19 +24,23 @@ export async function failedItems(pool: pg.Pool): Promise<FailedItem[]> {
      from item i left join lateral (select e.at, e.payload->>'event' as event from event e
        where e.item_id = i.id and e.kind in ('transition', 'override') and e.payload->>'to' = 'Failed'
        order by e.at desc, e.id desc limit 1) f on true
-     where i.state = 'Failed' order by f.at nulls last, i.title`,
+     where i.state = 'Failed' and not i.issue_closed order by f.at nulls last, i.title`,
   )).rows;
 }
 
 /** `failed_at` is the item's last move to Failed (PBI 430). */
 export type FailedOnMain = { id: string; external_id: string; title: string; failed_at: Date; rechecked: Date | null };
 
-/** Every Failed item that failed its Definition of Done on main, with its last re-check, oldest failure first. Just `itemId`'s when given. */
-export async function failedOnMain(pool: pg.Pool, itemId: string | null = null): Promise<FailedOnMain[]> {
+/**
+ * Every Failed item that failed its Definition of Done on main, with its last re-check, oldest failure first. Just
+ * `itemId`'s when given. With `openIssues`, only those whose issue the last poll read as open, as Floor's "Waiting on
+ * you" shows them (PBI 474).
+ */
+export async function failedOnMain(pool: pg.Pool, itemId: string | null = null, opts: { openIssues?: boolean } = {}): Promise<FailedOnMain[]> {
   return (await pool.query<FailedOnMain>(
     `select i.id, i.external_id, i.title, f.at as failed_at, ${LAST_RECHECK} as rechecked
      from item i ${FAILED_ON_MAIN}
-     where i.state = 'Failed' and ($1::uuid is null or i.id = $1) order by f.at, i.title`,
-    [itemId],
+     where i.state = 'Failed' and ($1::uuid is null or i.id = $1) and not ($2 and i.issue_closed) order by f.at, i.title`,
+    [itemId, opts.openIssues ?? false],
   )).rows;
 }
