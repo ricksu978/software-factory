@@ -889,6 +889,20 @@ stateDiagram-v2
 
     such an attempt uses up none of the stage's retries (PBI 239).
 
+    When the cell of an item whose lease ran out has already exited, the attempt's message also gives the cell's exit code
+
+    and holds the last 100 lines the cell printed, stdout and stderr together, oldest first (PBI 719).
+
+    Docker keeps an exited cell's container for that: the scheduler reads it before it expires the lease,
+
+    and then removes every exited cell that no InProgress item's open run names.
+
+    A cell still running when its lease runs out leaves only the lease message,
+
+    and a cell that ends its claim and exits 0 changes no attempt's message.
+
+    The Container Apps launcher reads no exit yet, so a cell in Azure leaves only the lease message.
+
     After a failed attempt with retries left,
 
     the item waits in Queued at the same stage,
@@ -5499,7 +5513,7 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     whatever its run left open in it: a timer, a server, a connection, the agent's Claude Code process, or a process a command left running.
 
-    The factory starts every cell with <code>--rm</code>, so Docker then removes its container, and a finished cell stops using CPU.
+    A finished cell's container stays, using no CPU, until the scheduler tidies it away (PBI 719).
 
     A cell that fails still exits non-zero (PBI 503).
 

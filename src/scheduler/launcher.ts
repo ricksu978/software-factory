@@ -19,10 +19,15 @@ export interface Launcher {
    * can't tell. The sweep reads it when it closes the attempts of a cell whose lease ran out.
    */
   exited?(executionName: string): Promise<CellExit | null>;
+  /**
+   * PBI 719: removes every exited cell but those named in `keep`, the cells of InProgress items, whose exits the sweep
+   * may still read. A launcher whose cells leave nothing behind once they exit has no tidy.
+   */
+  tidy?(keep: string[]): Promise<void>;
 }
 
-/** Runs a program and resolves with its stdout. It rejects as `execFile` does, with `stderr` on the error. */
-export type Run = (file: string, args: string[]) => Promise<{ stdout: string }>;
+/** Runs a program and resolves with its stdout, and its stderr when it has one. It rejects as `execFile` does, with `stderr` on the error. */
+export type Run = (file: string, args: string[]) => Promise<{ stdout: string; stderr?: string }>;
 const execFileAsync = promisify(execFile);
 const defaultRun: Run = (file, args) => execFileAsync(file, args);
 
@@ -72,23 +77,56 @@ function cellEnv(env: Record<string, string>): Record<string, string> {
 const stderrOf = (e: unknown) => String((e as { stderr?: unknown }).stderr ?? (e as Error).message ?? e);
 
 /**
+ * PBI 719: the lines `docker logs --timestamps` printed on stdout and on stderr, merged oldest first by their
+ * timestamps, which Docker prints at a fixed width, with the timestamps taken off.
+ */
+export function mergeLogs(stdout: string, stderr: string): string {
+  const lines = (text: string) => text.split("\n").filter((l) => l !== "").map((l) => {
+    const space = l.indexOf(" ");
+    return space < 0 ? { at: l, text: "" } : { at: l.slice(0, space), text: l.slice(space + 1) };
+  });
+  // Array.prototype.sort is stable, so lines with the same timestamp keep their stream's order.
+  const all = [...lines(stdout), ...lines(stderr)].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return all.map((l) => `${l.text}\n`).join("");
+}
+
+/**
  * Phase 0a. `image` is CELL_IMAGE. Each cell runs on the internal network, reaching out only through factory-egress,
- * under CELL_CAPS.
+ * under CELL_CAPS. A cell's container stays once it exits, using no CPU, so the sweep can read its exit code and last
+ * lines when its lease runs out (PBI 719). `tidy` then removes it.
  */
 export function dockerLauncher(cfg: { image: string; run?: Run }): Launcher {
   const run = cfg.run ?? defaultRun;
   return {
     async start(env) {
       const vars = Object.entries({ ...cellEnv(env), ...egressEnv }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-      return (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...vars, cfg.image])).stdout.trim();
+      return (await run("docker", ["run", "-d", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...vars, cfg.image])).stdout.trim();
     },
     async stop(id) {
       try {
         await run("docker", ["stop", id]);
       } catch (e) {
-        // A cell that already exited was removed by --rm, so it's stopped already.
+        // A cell that exited and was tidied away is stopped already.
         if (!/no such container/i.test(stderrOf(e))) throw e;
       }
+    },
+    async exited(id) {
+      let state: string;
+      try {
+        state = (await run("docker", ["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", id])).stdout.trim();
+      } catch (e) {
+        if (/no such (object|container)/i.test(stderrOf(e))) return null;
+        throw e;
+      }
+      const [status, code] = state.split(" ");
+      if (status !== "exited" && status !== "dead") return null;
+      const logs = await run("docker", ["logs", "--timestamps", "--tail", "100", id]);
+      return { code: Number(code), output: mergeLogs(logs.stdout, logs.stderr ?? "") };
+    },
+    async tidy(keep) {
+      const out = (await run("docker", ["ps", "--all", "--no-trunc", "--quiet", "--filter", `label=${CELL_LABEL}=1`, "--filter", "status=exited", "--filter", "status=dead"])).stdout;
+      const gone = out.split("\n").map((l) => l.trim()).filter((id) => id && !keep.includes(id));
+      if (gone.length) await run("docker", ["rm", ...gone]);
     },
   };
 }

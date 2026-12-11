@@ -16,7 +16,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, transitionItem } from "../store/items.ts";
+import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -508,11 +508,12 @@ const routes: Record<string, Route> = {
     )).rows.map((r) => r.gate_run);
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
-    // closes as stopped, with LEASE_RAN_OUT, an attempt whose cell died (PBI 239). No stop cut that one short and it may
-    // have pushed nothing, or a broken half-commit, so the next cell starts that stage fresh, as it did when such an
-    // attempt stayed started. A lease-message attempt resumes only when the lease_expired that ended its own claim, the
-    // first one at or after the attempt started, was a restart's: endClaimForWrapUp's, or that of an older factory's
-    // wrap-up, which stopped the cells still running once it ran out (PBI 300 took that stop away).
+    // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
+    // cut that one short and it may have pushed nothing, or a broken half-commit, so the next cell starts that stage
+    // fresh, as it did when such an attempt stayed started. A lease-message attempt resumes only when the lease_expired
+    // that ended its own claim, the first one at or after the attempt started, was a restart's: endClaimForWrapUp's, or
+    // that of an older factory's wrap-up, which stopped the cells still running once it ran out (PBI 300 took that stop
+    // away).
     // A later claim's lease_expired says nothing about this attempt: that cell may have opened no attempt at this stage.
     // event.at and stage_run.started_at both come from the database's clock, so they compare.
     // PBI 423: an attempt a later push superseded, cancelling CI on its commit, was stopped with nothing left in
@@ -538,7 +539,7 @@ const routes: Record<string, Route> = {
       [run.run_id, stageId, run.item_id],
     );
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (x.message !== LEASE_RAN_OUT || x.restarted);
+      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes.
     const ciWait = l?.status === "stopped" && l.ci_wait

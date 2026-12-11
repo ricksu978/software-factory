@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ContainerAppsAPIClient } from "@azure/arm-appcontainers";
-import { containerAppsLauncher, dockerLauncher, ensureEgress, fakeLauncher, type JobsClient, type Run } from "./launcher.ts";
+import { containerAppsLauncher, dockerLauncher, ensureEgress, fakeLauncher, mergeLogs, type JobsClient, type Run } from "./launcher.ts";
 
 const token = "a".repeat(64);
 const runId = "00000000-0000-4000-8000-000000000001";
@@ -11,11 +11,12 @@ const secrets = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-OWNER-SECRET", GITHUB_A
 const proxy = "http://factory-egress:3128";
 
 /** A stubbed `execFile`: records each call and answers from `reply`, which may throw like a failed command. */
-function stub(reply: (args: string[]) => string = () => "") {
+function stub(reply: (args: string[]) => string | { stdout: string; stderr: string } = () => "") {
   const calls: string[][] = [];
   const run: Run = async (file, args) => {
     calls.push([file, ...args]);
-    return { stdout: reply(args) };
+    const r = reply(args);
+    return typeof r === "string" ? { stdout: r } : r;
   };
   return { calls, run };
 }
@@ -36,7 +37,7 @@ describe("dockerLauncher", () => {
       NODE_USE_ENV_PROXY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     };
     const e = Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-    assert.deepEqual(calls, [["docker", "run", "-d", "--rm", "--network", "factory-cells", "--label", "factory.cell=1",
+    assert.deepEqual(calls, [["docker", "run", "-d", "--network", "factory-cells", "--label", "factory.cell=1",
       "--cpus", "2", "--memory", "6g", "--memory-swap", "6g", "--pids-limit", "4096", ...e, "factory-cell:local"]]);
     const argv = calls[0]!;
     assert.ok(!argv.includes("CLAUDE_CODE_OAUTH_TOKEN"), "no bare -e that would copy the owner's token by name");
@@ -61,6 +62,68 @@ describe("dockerLauncher", () => {
     await launcher.stop("abc123");
     await launcher.stop("gone");
     assert.deepEqual(calls, [["docker", "stop", "abc123"], ["docker", "stop", "gone"]]);
+  });
+});
+
+describe("dockerLauncher's exits (PBI 719)", () => {
+  test("starts a cell without --rm, so its container outlives its exit", async () => {
+    const { calls, run } = stub(() => "abc123\n");
+    await dockerLauncher({ image: "i", run }).start(cell);
+    assert.ok(!calls[0]!.includes("--rm"));
+  });
+
+  test("exited is null while the cell runs, and once Docker has no such container", async () => {
+    const { calls, run } = stub((args) => {
+      if (args[args.length - 1] === "gone") throw fail("Error: No such object: gone");
+      return "running 0\n";
+    });
+    const launcher = dockerLauncher({ image: "i", run });
+    assert.equal(await launcher.exited!("abc123"), null);
+    assert.equal(await launcher.exited!("gone"), null);
+    assert.ok(calls.every((c) => c[1] === "inspect"), "no logs are read for a running cell");
+  });
+
+  test("exited gives an exited cell's code and its last lines from both streams, oldest first", async () => {
+    const { calls, run } = stub((args) => {
+      if (args[0] === "inspect") return "exited 1\n";
+      return {
+        stdout: "2026-12-11T05:00:00.000000001Z starting green\n2026-12-11T05:00:00.000000003Z still going\n",
+        stderr: "2026-12-11T05:00:00.000000002Z boom\n",
+      };
+    });
+    assert.deepEqual(await dockerLauncher({ image: "i", run }).exited!("abc123"), { code: 1, output: "starting green\nboom\nstill going\n" });
+    assert.deepEqual(calls, [
+      ["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", "abc123"],
+      ["docker", "logs", "--timestamps", "--tail", "100", "abc123"],
+    ]);
+  });
+
+  test("exited passes on a Docker failure other than a missing container", async () => {
+    const { run } = stub(() => {
+      throw fail("Cannot connect to the Docker daemon");
+    });
+    await assert.rejects(dockerLauncher({ image: "i", run }).exited!("abc123"), /Command failed/);
+  });
+
+  test("tidy removes the exited cells it isn't told to keep", async () => {
+    const { calls, run } = stub((args) => (args[0] === "ps" ? "aaa\nbbb\nccc\n" : ""));
+    await dockerLauncher({ image: "i", run }).tidy!(["bbb", "zzz"]);
+    assert.deepEqual(calls, [
+      ["docker", "ps", "--all", "--no-trunc", "--quiet", "--filter", "label=factory.cell=1", "--filter", "status=exited", "--filter", "status=dead"],
+      ["docker", "rm", "aaa", "ccc"],
+    ]);
+  });
+
+  test("tidy removes nothing when every exited cell is kept, or none has exited", async () => {
+    for (const ps of ["bbb\n", ""]) {
+      const { calls, run } = stub((args) => (args[0] === "ps" ? ps : ""));
+      await dockerLauncher({ image: "i", run }).tidy!(["bbb"]);
+      assert.equal(calls.length, 1);
+    }
+  });
+
+  test("mergeLogs keeps a line's text after its timestamp, spaces and all", () => {
+    assert.equal(mergeLogs("2026-12-11T05:00:00.000000001Z a  b\n", "2026-12-11T05:00:00.000000000Z \n"), "\na  b\n");
   });
 });
 

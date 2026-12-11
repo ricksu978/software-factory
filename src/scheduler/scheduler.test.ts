@@ -935,6 +935,53 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await state(stuck), { state: "Queued", held: false });
   });
 
+  test("an expired item whose cell exited gets the exit code and output on its started attempt, and one still running doesn't (PBI 719)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const attempts: Record<string, string> = {};
+    for (const [ext, cell] of [["1", "cell-dead"], ["2", "cell-alive"]]) {
+      const id = await item(ext, "InProgress", `lease_owner = 'x', lease_expires = '${ago(1).toISOString()}'`);
+      attempts[cell] = await openRun(id, `execution_name = '${cell}'`);
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'started')", [attempts[cell]]);
+    }
+    const asked: string[] = [];
+    launcher.exited = async (name) => {
+      asked.push(name);
+      return name === "cell-dead" ? { code: 1, output: "boom\n" } : null;
+    };
+    await run();
+    assert.deepEqual(asked.sort(), ["cell-alive", "cell-dead"]);
+    const message = async (runId: string) => (await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message;
+    assert.match(await message(attempts["cell-dead"]!), /exited with code 1\..*\nboom$/s);
+    assert.equal(await message(attempts["cell-alive"]!), "The cell's lease ran out before it reported this attempt.");
+  });
+
+  test("a launcher that can't read a dead cell still lets its lease expire, with the lease message (PBI 719)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const id = await item("1", "InProgress", `lease_owner = 'x', lease_expires = '${ago(1).toISOString()}'`);
+    const runId = await openRun(id, "execution_name = 'cell-a'");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'started')", [runId]);
+    launcher.exited = async () => {
+      throw new Error("Docker is down");
+    };
+    assert.deepEqual((await run()).expired, [id]);
+    assert.equal((await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message,
+      "The cell's lease ran out before it reported this attempt.");
+  });
+
+  test("the tick tidies away exited cells, keeping those of InProgress items (PBI 719)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const live = await item("1", "InProgress", `lease_owner = 'x', lease_expires = '${new Date(NOW.getTime() + 60_000).toISOString()}'`);
+    await openRun(live, "execution_name = 'cell-live'");
+    const expired = await item("2", "InProgress", `lease_owner = 'x', lease_expires = '${ago(1).toISOString()}'`);
+    await openRun(expired, "execution_name = 'cell-expired'");
+    const done = await item("3", "Done");
+    await openRun(done, "execution_name = 'cell-done'");
+    const kept: string[][] = [];
+    launcher.tidy = async (keep) => void kept.push([...keep].sort());
+    await run();
+    assert.deepEqual(kept, [["cell-live"]]);
+  });
+
   test("after a re-queue reopens a question, its reminders come again", async () => {
     const id = await item("1", "SignOff");
     await openRun(id, "next_stage = 'sign-off'");

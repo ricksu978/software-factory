@@ -2828,6 +2828,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     with `ended_at = now` and the message `LEASE_RAN_OUT`,
     "The cell's lease ran out before it reported this attempt."
     Rows that already ended keep what they had.
+    `expireLeases` takes how each expired item's cell exited, by item ID, and `closeStartedAttempts` then writes `deadCellMessage`:
+    `LEASE_RAN_OUT`,
+    the cell's exit code,
+    and the last 100 lines it printed (PBI 719).
+    Cell API checks that read the lease message use `saysLeaseRanOut`, which matches either.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
   - **Concurrency.**
@@ -5701,11 +5706,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `runToken`,
   active overrides.
 - Produces:
-  - `interface Launcher { start(env: Record<string, string>): Promise<string>; stop(executionName: string): Promise<void>; }`,
+  - `interface Launcher { start(env: Record<string, string>): Promise<string>; stop(executionName: string): Promise<void>; exited?(executionName: string): Promise<CellExit | null>; tidy?(keep: string[]): Promise<void>; }`,
     implemented by `dockerLauncher(cfg)` for Phase 0a,
     `containerAppsLauncher(cfg)` for Phase 0b,
     and `fakeLauncher()` for tests.
-    - `dockerLauncher` runs `docker run -d --rm` on `CELL_IMAGE` with one `-e NAME=value` per cell variable,
+    - `dockerLauncher` runs `docker run -d` on `CELL_IMAGE` with one `-e NAME=value` per cell variable,
       `CONTROL_URL` set to `CELL_CONTROL_URL`,
       and the two `cellModelEnv` variables,
       with the gateway at `CELL_CONTROL_URL` + `/internal/model` and the stand-in for the run (Run contract 5).
@@ -5713,6 +5718,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       by value or by name.
       It returns the container id,
       and `stop` runs `docker stop`.
+      It starts no cell with `--rm`, so an exited cell's container stays for the scheduler to read (PBI 719).
+      `exited` runs `docker inspect` and, for an exited cell, `docker logs --timestamps --tail 100`,
+      merging stdout and stderr by timestamp into `{ code, output }`.
+      It returns null while the cell runs or once Docker has no such container.
+      Each tick, the scheduler asks `exited` about every InProgress item whose lease ran out,
+      before the transaction that expires the leases,
+      and then calls `tidy` with the execution names of every InProgress item's open run.
+      `tidy` runs `docker rm` on every other exited cell.
       A test with a stubbed `execFile` checks the exact argv:
       the six cell variables,
       the two model variables,
@@ -7221,7 +7234,7 @@ from spec §6 rows 1 to 7:
     the agent's Claude Code process
     or a process a command left running
     no longer keeps a finished cell alive,
-    so Docker removes its container under `--rm`.
+    so its container exits, and the scheduler's `tidy` removes it (PBI 719).
     `finish` waits at most 2 seconds for the line to go out.
     A cell that fails prints why and exits 1 through `fail`, as before.
     Both first send SIGKILL to the process group of every command `sh` ran,

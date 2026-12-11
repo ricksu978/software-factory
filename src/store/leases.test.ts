@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { withTx } from "./db.ts";
-import { claimNext, closeStartedAttempts, expireLeases, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease } from "./items.ts";
+import { claimNext, closeStartedAttempts, deadCellMessage, expireLeases, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const t0 = new Date("2026-11-06T10:00:00Z");
@@ -150,6 +150,22 @@ describe("leases", dbTest, () => {
       ["red", "stopped", t0.toISOString(), LEASE_RAN_OUT],
       ["green", "stopped", t0.toISOString(), LEASE_RAN_OUT],
     ]);
+  });
+
+  test("expireLeases gives the attempts of an item whose cell exited that cell's exit code and output, and no other item's (PBI 719)", async () => {
+    const dead = await item("InProgress", `lease_generation = 1, lease_owner = 'a', lease_expires = '2026-11-06T09:00:00Z'`);
+    const alive = await item("InProgress", `lease_generation = 1, lease_owner = 'b', lease_expires = '2026-11-06T09:00:00Z'`);
+    const runs: string[] = [];
+    for (const id of [dead, alive]) {
+      const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'green') returning id", [id])).rows[0].id;
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'started')", [run]);
+      runs.push(run);
+    }
+    const exit = { code: 1, output: "boom\n" };
+    await withTx(db.pool, (c) => expireLeases(c, t0, new Map([[dead, exit]])));
+    const message = async (run: string) => (await db.pool.query("select status, message from stage_run where run_id = $1", [run])).rows[0];
+    assert.deepEqual(await message(runs[0]!), { status: "stopped", message: deadCellMessage(exit) });
+    assert.deepEqual(await message(runs[1]!), { status: "stopped", message: LEASE_RAN_OUT });
   });
 
   test("closeStartedAttempts leaves the attempts of an ended run, and of other items, started", async () => {

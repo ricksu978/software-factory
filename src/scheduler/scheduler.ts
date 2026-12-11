@@ -17,7 +17,7 @@ import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
-import type { Launcher } from "./launcher.ts";
+import type { CellExit, Launcher } from "./launcher.ts";
 import { shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
@@ -99,7 +99,10 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
 
   await applyItemOverrides(d, overrides, result);
   w.step("expiring leases");
-  result.expired = await withTx(d.pool, (c) => expireLeases(c, d.now));
+  const exits = await deadCells(d);
+  result.expired = await withTx(d.pool, (c) => expireLeases(c, d.now, exits));
+  w.step("removing exited cells");
+  await tidyCells(d);
   w.step("chasing questions");
   await chaseQuestions(d);
   w.step("reminding feature change requests");
@@ -125,6 +128,47 @@ async function liveCells(d: TickDeps) {
      where i.state = 'InProgress' and i.lease_expires > $1 and r.execution_name is not null`,
     [d.now],
   )).rows;
+}
+
+/**
+ * PBI 719: how the cell of each InProgress item whose lease has run out ended, by item ID, for the cells the launcher
+ * says have exited. A cell still running, or one the launcher can't tell about, is left out, and so is one whose read
+ * failed, so its attempt gets only the lease message. Read before the transaction that expires the leases, so no row
+ * lock waits on Docker.
+ */
+async function deadCells(d: TickDeps): Promise<Map<string, CellExit>> {
+  const exits = new Map<string, CellExit>();
+  const exited = d.launcher.exited?.bind(d.launcher);
+  if (!exited) return exits;
+  const { rows } = await d.pool.query<{ item_id: string; execution_name: string }>(
+    `select i.id as item_id, r.execution_name
+     from item i join lateral (select * from run where run.item_id = i.id and run.ended_at is null order by run.run_number desc limit 1) r on true
+     where i.state = 'InProgress' and i.lease_expires < $1 and r.execution_name is not null`,
+    [d.now],
+  );
+  for (const { item_id, execution_name } of rows) {
+    await isolated(`reading how ${execution_name} exited`, async () => {
+      const exit = await exited(execution_name);
+      if (exit) exits.set(item_id, exit);
+    });
+  }
+  return exits;
+}
+
+/**
+ * PBI 719: removes the exited cells no InProgress item's open run names, once the sweep has read how they ended. A
+ * cell of an InProgress item stays, so the sweep can still read it when that item's lease runs out.
+ */
+async function tidyCells(d: TickDeps): Promise<void> {
+  const tidy = d.launcher.tidy?.bind(d.launcher);
+  if (!tidy) return;
+  await isolated("removing exited cells", async () => {
+    const { rows } = await d.pool.query<{ execution_name: string }>(
+      `select r.execution_name from item i join run r on r.item_id = i.id and r.ended_at is null
+       where i.state = 'InProgress' and r.execution_name is not null`,
+    );
+    await tidy(rows.map((r) => r.execution_name));
+  });
 }
 
 async function itemRow(c: pg.Pool | pg.PoolClient, itemId: string) {

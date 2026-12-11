@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { next, overrideTo, type ItemEvent, type ItemState } from "../core/states.ts";
+import type { CellExit } from "../scheduler/launcher.ts";
 import { transitionLine } from "../control/console-log.ts";
 import { settleFinalStage, type FinalStage } from "../control/retro.ts";
 import { inTx, runAfterCommit } from "./db.ts";
@@ -568,31 +569,57 @@ export async function renewLease(c: pg.PoolClient, itemId: string, generation: n
 /** The message on an attempt whose cell's claim ended before it reported the attempt (PBI 239). Migration 012 writes the same text. */
 export const LEASE_RAN_OUT = "The cell's lease ran out before it reported this attempt.";
 
+/** True for a message the factory wrote on closing an attempt whose cell's claim ended (PBI 239), with or without how the cell exited (PBI 719). */
+export const saysLeaseRanOut = (message: string | null | undefined): boolean => !!message?.startsWith(LEASE_RAN_OUT);
+
+/** How many of a dead cell's last lines its closed attempt's message holds (PBI 719). */
+export const DEAD_CELL_LINES = 100;
+/** The most of those lines' characters the message holds, the last ones, so one runaway line can't bloat the row. */
+export const DEAD_CELL_CHARS = 32_000;
+
+/**
+ * PBI 719: the message on an attempt whose cell exited before it reported the attempt. It starts with LEASE_RAN_OUT,
+ * gives the cell's exit code and holds the last DEAD_CELL_LINES lines the cell printed, oldest first.
+ */
+export function deadCellMessage(exit: CellExit): string {
+  const lines = exit.output.replace(/\r\n/g, "\n").split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const last = lines.slice(-DEAD_CELL_LINES);
+  const text = last.join("\n");
+  const kept = text.length > DEAD_CELL_CHARS ? `…${text.slice(-DEAD_CELL_CHARS)}` : text;
+  const said = last.length === 0
+    ? "It printed nothing."
+    : `Its last ${last.length === 1 ? "line" : `${last.length} lines`} of output:\n${kept}`;
+  return `${LEASE_RAN_OUT} The cell exited with code ${exit.code}. ${said}`;
+}
+
 /**
  * Closes every attempt of the item's open run that is still started: it gets the status stopped, ends at `now` and
  * carries LEASE_RAN_OUT (PBI 239). The factory calls it whenever an InProgress item goes back to Queued because its
  * lease ran out or a cell wrapping up for a restart ended its claim, so no attempt is left started for a cell that's gone. Like any
- * stopped attempt, it uses up none of the stage's retries.
+ * stopped attempt, it uses up none of the stage's retries. Given how the item's cell exited, the message also gives
+ * its exit code and last lines (PBI 719).
  */
-export async function closeStartedAttempts(c: pg.PoolClient, itemId: string, now: Date): Promise<void> {
+export async function closeStartedAttempts(c: pg.PoolClient, itemId: string, now: Date, exit?: CellExit | null): Promise<void> {
   await c.query(
     `update stage_run s set status = 'stopped', ended_at = $2, message = $3
      from run r where r.id = s.run_id and r.item_id = $1 and r.ended_at is null and s.status = 'started'`,
-    [itemId, now, LEASE_RAN_OUT],
+    [itemId, now, exit ? deadCellMessage(exit) : LEASE_RAN_OUT],
   );
 }
 
 /**
  * Sends every InProgress item whose lease ran out before `now` back to Queued through lease_expired, closing its run's
- * started attempts as stopped (PBI 239). run.next_stage is left alone.
+ * started attempts as stopped (PBI 239). run.next_stage is left alone. `exits` holds how the cell of each item whose
+ * cell has exited ended, by item ID, so its attempts' messages say so (PBI 719).
  */
-export async function expireLeases(c: pg.PoolClient, now: Date): Promise<string[]> {
+export async function expireLeases(c: pg.PoolClient, now: Date, exits: ReadonlyMap<string, CellExit> = new Map()): Promise<string[]> {
   const r = await c.query<{ id: string }>(
     "select id from item where state = 'InProgress' and lease_expires < $1 order by lease_expires for update skip locked",
     [now],
   );
   for (const { id } of r.rows) {
-    await closeStartedAttempts(c, id, now);
+    await closeStartedAttempts(c, id, now, exits.get(id));
     await transitionItem(c, id, "lease_expired", system("lease-expiry"));
   }
   return r.rows.map((row) => row.id);
