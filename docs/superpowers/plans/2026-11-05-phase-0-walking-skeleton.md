@@ -910,6 +910,10 @@ A task that touches one of them follows this section and does not restate it.
       where `proxy` is the four proxy variables and `NO_PROXY` in both cases when the cell has them (Run contract 5),
       in a process group of its own,
       stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399),
+      and ended once its shell exits (PBI 503):
+      `sh` reads its output for 500 ms more,
+      then lets the output go,
+      so a server the command left running that holds the output open can't hold the line until its limit,
       and then its line fails with a reason that says the cell stopped it at that limit, in place of `exit <code>`, and isn't run on the base.
       `FACTORY_PG_BIN` is the image's path to the Postgres binaries,
       so `startTestDb` can start a server in the command (PBI 22,
@@ -7210,6 +7214,27 @@ from spec §6 rows 1 to 7:
     loads the four policies with `loadPolicy` at the same commit,
     and reads the SOP at `ctx.sopVersion`.
     Then it runs `runCell`.
+  - Once the claim ends,
+    `main.ts` prints its outcome,
+    `done` or `waiting` or another,
+    as its last line,
+    and `finish` in `src/cell/exit.ts` exits the process with status 0 at once (PBI 503).
+    A timer,
+    a server,
+    a connection,
+    the agent's Claude Code process
+    or a process a command left running
+    no longer keeps a finished cell alive,
+    so Docker removes its container under `--rm`.
+    `finish` waits at most 2 seconds for the line to go out.
+    A cell that fails prints why and exits 1 through `fail`, as before.
+    Both first send SIGKILL to the process group of every command `sh` ran,
+    since a cell run outside a container has nothing else to stop them.
+    In a container,
+    tini is process 1 and the cell is its child,
+    so tini exits when the cell does
+    and the container's PID namespace goes with it,
+    taking any leftover along.
 - [ ] **Step 6:
   Update `cell/Dockerfile`** from Task 2,
   which already has `git`,
