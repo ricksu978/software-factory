@@ -62,11 +62,11 @@ const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi"
 
 /**
  * A shell run with `-c` and the quoted string it runs, its options before: `bash -lc "..."`, `/bin/sh -c '...'`,
- * `bash -o pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster
- * such as `-l` or `+e`, `-o`, `+o`, `-O` or `+O` with the option name it takes, a long option such as `--login`, or
+ * `bash -o pipefail -c "..."`, `bash -euo pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster
+ * such as `-l` or `+e`, one ending in `o` or `O`, such as `-o`, `+O` or `-euo`, with the option name it takes, a long option such as `--login`, or
  * `--rcfile` or `--init-file` with the file it takes.
  */
-const WRAPPER = /(?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh\s+(?:(?:[-+][oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
+const WRAPPER = /(?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh\s+(?:(?:[-+][A-Za-z]*[oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
 const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
 
 /**

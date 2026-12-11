@@ -437,9 +437,10 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   test("a shell's options before -c, those that take a value and long ones too, are skipped to read its quoted command (PBI 509)", async () => {
     const wrapped = [`bash -o pipefail -c "npm test"`, `bash +o pipefail -c "npm test"`, `bash -O extglob -c "npm test"`, `bash +O extglob -c "npm test"`,
       `bash --login -c "npm test"`, `bash --noprofile -c "npm test"`, `bash --norc -c "npm test"`, `bash --rcfile /tmp/rc -c "npm test"`,
-      `bash --noprofile --norc -e -o pipefail -c "npm run bdd > /tmp/bdd.log 2>&1"`, `sh -e -c "npm test"`];
+      `bash --noprofile --norc -e -o pipefail -c "npm run bdd > /tmp/bdd.log 2>&1"`, `sh -e -c "npm test"`,
+      `bash -euo pipefail -c "npm test"`, `bash -eo pipefail -c "npm test"`, `bash +euo pipefail -c "npm test"`];
     for (const c of wrapped) assert.ok(isTestRun(c), c);
-    for (const c of [`bash -o pipefail -c "tail -f /tmp/bdd.log"`, `bash --login -c "npm run dev"`]) assert.ok(!isTestRun(c), c);
+    for (const c of [`bash -o pipefail -c "tail -f /tmp/bdd.log"`, `bash -euo pipefail -c "tail -f /tmp/bdd.log"`, `bash --login -c "npm run dev"`]) assert.ok(!isTestRun(c), c);
     const runs: string[] = [];
     const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
     for (const c of wrapped) {
