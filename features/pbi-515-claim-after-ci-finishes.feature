@@ -16,7 +16,10 @@ Feature: The factory claims an item with an open PR only once CI on its head has
   the factory skips for running CI as waiting on CI.
   An attempt "charged" is one that counts against its stage's retries. Scenarios tagged @db need Postgres,
   which each test starts for itself, so cells and CI both run them. In those, the board, GitHub and the cells
-  are fakes, and the factory has one free WIP slot unless a scenario says otherwise. The rest run the cell
+  are fakes, and the factory has one free WIP slot unless a scenario says otherwise.
+  PBI 711 changed what the freed slot does: an item with an open factory PR keeps its WIP slot until its PR closes,
+  so while it waits on CI its slot goes to no other item, and the next item in line takes another free slot. PBI
+  711's scenarios replaced the ones here in which the only free slot went to the next item in line. The rest run the cell
   engine against a fake control plane, a fake agent, a fake repo host and a fake clock, so cells run them all.
 
   Rule: A stage that pushes a commit while CI on it is still running ends its claim without charging the attempt, and the item goes back to Queued at that stage
@@ -101,18 +104,6 @@ Feature: The factory claims an item with an open PR only once CI on its head has
       And the item moves to Queued
       And the item's run resumes from "open-pr"
 
-    @ac-1 @db
-    Scenario: The WIP slot freed by a claim that ended on running CI starts the next item
-      Given the control plane is running with a fake board
-      And the factory has 1 WIP slot
-      And item "A" is InProgress at open-pr in a cell, holding the only WIP slot
-      And item "B" is Queued and next in line
-      When item "A"'s cell ends its claim because CI on its PR's head "c0ffee1" is still running
-      And the scheduler ticks once
-      Then item "A" is "Queued" at open-pr
-      And item "B" is "InProgress"
-      And a cell has started for item "B"
-
   Rule: The factory doesn't claim a Queued item with an open PR while CI on the PR's head is running, and claims the next item in line instead
 
     Background:
@@ -121,7 +112,8 @@ Feature: The factory claims an item with an open PR only once CI on its head has
 
     @ac-2 @db
     Scenario: An item whose PR head still has CI running is passed over for the next item in line
-      Given item "A" has an open PR whose head is "c0ffee1", and is Queued at open-pr
+      Given the factory has 2 WIP slots
+      And item "A" has an open PR whose head is "c0ffee1", and is Queued at open-pr
       And the check "ci" is still running on "c0ffee1"
       And item "B" is Queued and comes after item "A" in the claim order
       When the scheduler ticks once
@@ -131,7 +123,8 @@ Feature: The factory claims an item with an open PR only once CI on its head has
 
     @ac-2 @db
     Scenario: An item with running CI is passed over even when it is first in the claim order with the highest priority
-      Given item "A" has an open PR whose head is "c0ffee1", is Queued at address, and has priority 1
+      Given the factory has 2 WIP slots
+      And item "A" has an open PR whose head is "c0ffee1", is Queued at address, and has priority 1
       And the check "ci" is still running on "c0ffee1"
       And item "B" is Queued, has priority 5, and is last on the board
       When the scheduler ticks once
@@ -153,30 +146,13 @@ Feature: The factory claims an item with an open PR only once CI on its head has
       And the check "ci" is still running on "c0ffee1"
       And item "B" has an open PR, is Queued to address requested changes, and has priority 3
       And item "C" is Queued, has priority 1, and is first on the board
-      And the factory has 1 WIP slot
+      And the factory has 2 WIP slots
       When the scheduler ticks once
       Then item "B" is "InProgress"
       And item "A" is "Queued"
       And item "C" is "Queued"
 
   Rule: Once the CI run finishes, the item is claimed again in its place in the claim order, and its claim goes on from where the stage stopped without the stage's agent running again
-
-    @ac-3 @db
-    Scenario: An item whose CI has finished takes its own place in the claim order again
-      Given the control plane is running with a fake board
-      And the factory has 1 WIP slot
-      And item "A" has an open PR whose head is "c0ffee1", is Queued at open-pr, and has priority 2
-      And the check "ci" is still running on "c0ffee1"
-      And item "B" is Queued and has priority 3
-      And item "C" is Queued and has priority 4
-      When the scheduler ticks once
-      Then item "B" is "InProgress"
-      And item "A" is "Queued"
-      When item "B" finishes and frees its WIP slot
-      And CI on "c0ffee1" finishes with the check "ci" passed
-      And the scheduler ticks once
-      Then item "A" is "InProgress"
-      And item "C" is "Queued"
 
     @ac-3
     Scenario: open-pr's next claim, after CI passed on its head, goes on to PR review without open-pr's work running again
@@ -294,8 +270,9 @@ Feature: The factory claims an item with an open PR only once CI on its head has
       Then item "A" is "InProgress"
 
     @ac-4 @db
-    Scenario: At 59 minutes the next item in line takes the slot instead
+    Scenario: At 59 minutes the next item in line takes the other slot
       Given the control plane is running with a fake board
+      And the factory has 2 WIP slots
       And item "A"'s open-pr stage began waiting on CI for its PR's head "c0ffee1" at "2026-12-06 09:00" UTC and ended its claim
       And the check "ci" is still running on "c0ffee1"
       And item "A" is Queued at open-pr
