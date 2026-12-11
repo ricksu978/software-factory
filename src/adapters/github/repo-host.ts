@@ -139,7 +139,12 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       const base = (await gh.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", { ...r, pull_number: prNumber })).data.base.ref as string;
       // Three dots diff from the merge base, as the PR's own diff does. Files come only on the first page, so one
       // commit per page keeps the answer small.
-      const compare = (await gh.request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...r, basehead: `${base}...${commitSha}`, per_page: 1 })).data as unknown;
+      // GitHub answers 404 "Not Found" for a commit it doesn't have, as one a cell made and hasn't pushed (PBI 727).
+      const compare = (await gh.request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...r, basehead: `${base}...${commitSha}`, per_page: 1 })
+        .catch((e: unknown) => {
+          if ((e as { status?: number })?.status !== 404) throw e;
+          throw Object.assign(new Error(`GitHub doesn't have commit ${commitSha}, so it can't give PR ${repo}#${prNumber}'s diff there: its compare of ${base}...${commitSha} answered 404 ${(e as Error).message}`), { status: 404 });
+        })).data as unknown;
       // A compare always lists its files, empty when the head changes none, so one without the list didn't arrive whole.
       // It fails as GitHub failing rather than reading as a diff with no lines (PBI 334).
       const files = (compare as { files?: unknown } | null)?.files;
