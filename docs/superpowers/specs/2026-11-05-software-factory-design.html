@@ -5489,6 +5489,20 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     The next attempt's brief carries that finding (PBI 399).
 
+    A command ends when its shell exits.
+
+    A process it left running, such as a server its test run started, may hold its output open,
+
+    so the cell reads that output for half a second more and then lets it go, rather than wait for the command's limit (PBI 503).
+
+    Once a cell prints its outcome, <code>done</code> or <code>waiting</code>, its process exits within seconds with status 0,
+
+    whatever its run left open in it: a timer, a server, a connection, the agent's Claude Code process, or a process a command left running.
+
+    The factory starts every cell with <code>--rm</code>, so Docker then removes its container, and a finished cell stops using CPU.
+
+    A cell that fails still exits non-zero (PBI 503).
+
     When a test run a stage's agent started ends, the agent gets its exit status and its last lines of output, and the stage goes on from there.
 
     The cell runs a test run a stage's agent starts in the background in the agent's place,
