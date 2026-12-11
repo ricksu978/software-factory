@@ -8,9 +8,10 @@
 // cell for from that tick's start until the next tick's.
 //
 // "The second worker's scheduler is kept from claiming item H": once the step that queues H has run, H is held, so no
-// scheduler claims it. PBI 798's @ac-3 scenarios set it on PBI 157's own workers, through the same Given and hook. The first worker has lost the lock by then, so only the second worker ticks. The second worker
+// scheduler claims it. The first worker has lost the lock by then, so only the second worker ticks. The second worker
 // takes the lock and ticks as usual. In a run of bdd:repeat, "in every run" passes the item's name to each run in
-// PBI581_KEEP_FROM_CLAIMING, and the same hook holds it there for PBI 435's scenarios.
+// PBI581_KEEP_FROM_CLAIMING, and the same hook holds it there for PBI 435's scenarios. PBI 798's @ac-3 scenarios set it
+// on PBI 157's own workers, through the same Given and hook.
 //
 // "The check that the second worker has launched a cell for item H is made" runs PBI 435's Then "the second worker has
 // launched a cell for item H" and keeps the error it fails with. The message is read without the lines of the second
