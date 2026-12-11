@@ -110,7 +110,7 @@ function ownerOf(world: object): string {
 }
 
 /** Makes the decision through the item page's form, as `login`, and keeps the outbox rows it queued. */
-async function decide(world: object, login: string, n: string, kind: "approve" | "answer", answer: string): Promise<void> {
+export async function decide(world: object, login: string, n: string, kind: "approve" | "changes" | "answer", answer: string): Promise<void> {
   const c = p89(world);
   const id = idOf(world, n);
   const before = (await pool().query<{ seq: string }>("select seq::text from outbox where item_id = $1", [id])).rows.map((r) => r.seq);
@@ -120,7 +120,7 @@ async function decide(world: object, login: string, n: string, kind: "approve" |
     headers: { ...headers(login), "content-type": "application/json" },
   });
   const body = await r.text();
-  assert.equal(r.status, 200, `the ${kind === "approve" ? "approval" : "answer"} was turned down with ${r.status}: ${body.slice(0, 300)}`);
+  assert.equal(r.status, 200, `the ${kind === "answer" ? "answer" : "sign-off"} was turned down with ${r.status}: ${body.slice(0, 300)}`);
   const rows = (await pool().query<{ seq: string; consumer: string }>("select seq::text, consumer from outbox where item_id = $1", [id])).rows;
   ctx(world).queued.set(n, rows.filter((x) => !before.includes(x.seq)).map((x) => x.consumer));
 }

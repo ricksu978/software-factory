@@ -99,8 +99,8 @@ const shown = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
 /** The worker's own CLAUDE_TOKEN_CREATED_AT, put back after each scenario. */
 const savedToken = new WeakMap<object, string | undefined>();
 
-// PBI 329's scenarios read the same Floor with the same items, so they run on this set-up too.
-Before({ tags: "@pbi-430 or @pbi-329", ...long }, async function ({ pickle }) {
+// PBI 329's and PBI 623's scenarios read the same Floor with the same items, so they run on this set-up too.
+Before({ tags: "@pbi-430 or @pbi-329 or @pbi-623", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -132,7 +132,7 @@ Before({ tags: "@pbi-430 or @pbi-329", ...long }, async function ({ pickle }) {
   w.tokenExpiresIn = (days: number) => assert.equal(ctx(this).tokenDays, days, "the control plane was started with another token age");
 });
 
-After({ tags: "@pbi-430 or @pbi-329", ...long }, async function () {
+After({ tags: "@pbi-430 or @pbi-329 or @pbi-623", ...long }, async function () {
   const token = savedToken.get(this);
   if (token === undefined) delete process.env.CLAUDE_TOKEN_CREATED_AT;
   else process.env.CLAUDE_TOKEN_CREATED_AT = token;
@@ -597,7 +597,7 @@ function lists(world: object, list: string, names: string[]): void {
   for (const n of names) assert.ok(got.includes(n), `"${list}" doesn't list item ${n}: it lists ${got.join(", ") || "nothing"}`);
 }
 
-function listsInOrder(world: object, list: string, names: string[]): void {
+export function listsInOrder(world: object, list: string, names: string[]): void {
   lists(world, list, names);
   const got = listed(world, list).filter((n) => names.includes(n));
   assert.deepEqual(got, names, `"${list}" lists them in another order`);
@@ -894,7 +894,7 @@ Then(re(`under "Production Line" Floor shows no line saying more items are queue
 
 type AnswerRow = { id: string; since?: string | null; question?: string | null; waitsOn?: string[] };
 
-function answerList(world: object, list: string): AnswerRow[] {
+export function answerList(world: object, list: string): AnswerRow[] {
   const a = ctx(world).answer;
   assert.ok(a, "no client read the API's Floor answer");
   const key = list === WAITING ? "waitingOnYou" : "productionLine";
