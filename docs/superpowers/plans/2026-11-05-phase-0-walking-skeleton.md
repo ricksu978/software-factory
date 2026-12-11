@@ -711,6 +711,9 @@ A task that touches one of them follows this section and does not restate it.
     as Task 17's merge describes (PBI 181).
     So does a failure whose every failed check names failing tests that the default branch's head fails too:
     the base is at fault, as the cell finds it (PBI 215, PBI 292).
+    The bug item of a standing break is the exception (PBI 618):
+    the poller and a `checks_completed` delivery pass `fixesBreak` when `fixesStandingBreak` finds an uncleared `main_break` whose `bug_item_id` is the item,
+    and `headCiFailure` then counts a failure main's head shares, since the bug item's PR is meant to make those tests pass.
     Before that, `headCiFailure` re-runs the head's failed checks once through `rerunChecksOnSha`,
     recording the re-run in `ci_rerun` by run and sha, as `POST rerun-checks` does (PBI 233),
     so a commit's checks are re-run once whichever asks.

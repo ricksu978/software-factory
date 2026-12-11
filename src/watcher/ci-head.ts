@@ -16,12 +16,15 @@ import { IllegalTransition, transitionItem } from "../store/items.ts";
  * failed check is null as well: address would get no failure detail to work from, so the item stays in review and a
  * failing required check only holds the merge (PBI 181). So is one whose failing tests the base commit fails too: the
  * base is at fault, not the item, as the cell finds it (PBI 215, PBI 292), and the failing check only holds the merge.
+ * With `at.fixesBreak`, for the bug item of a break on main that still stands, a failure the base shares counts all the
+ * same: the bug item's PR is meant to make main's failing tests pass, so failing them means it hasn't fixed main yet
+ * (PBI 618).
  * With `reruns`, the failed checks are re-run once first, and only a check still red after its re-run counts. A
  * re-run check that GitHub still shows at its old failed run once RERUN_DEADLINE_MS has passed on `clock` counts as it
  * failed, and the failure's `neverRerun` names it (PBI 394).
  */
 export async function headCiFailure(
-  host: RepoHost, repo: string, prNumber: number, at: { sha?: string; head?: string | null } = {}, reruns?: RerunLedger,
+  host: RepoHost, repo: string, prNumber: number, at: { sha?: string; head?: string | null; fixesBreak?: boolean } = {}, reruns?: RerunLedger,
   clock: Clock = realClock,
 ): Promise<HeadCiFailure | null> {
   const head = at.head !== undefined ? at.head : (await host.mergeView(repo, prNumber)).headSha;
@@ -36,12 +39,17 @@ export async function headCiFailure(
   if (!f.checks.length) return null;
   // The base is only read for a failure every check of which names its tests, since only then can the base share it.
   // A base that can't be read leaves the failure the item's, as the cell charges it.
-  if (f.checks.every((c) => c.failingTests.length)) {
+  if (!at.fixesBreak && f.checks.every((c) => c.failingTests.length)) {
     const base = await host.defaultBranchSha(repo).catch(() => null);
     if (base && base !== head && ciSharedWithBase(f, await host.ciChecksOnSha(repo, base).catch(() => null))) return null;
   }
   if (neverRerun.length) f.neverRerun = neverRerun;
   return f;
+}
+
+/** Whether the item is the bug item of a break on main that still stands (PBI 255), whose PR is meant to make main green. */
+export async function fixesStandingBreak(pool: pg.Pool, itemId: string): Promise<boolean> {
+  return (await pool.query("select 1 from main_break where bug_item_id = $1 and cleared_at is null limit 1", [itemId])).rowCount === 1;
 }
 
 /** A CI failure on a PR's head. `neverRerun` names the failed checks whose re-run GitHub never showed by the deadline. */

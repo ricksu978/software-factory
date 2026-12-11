@@ -2647,6 +2647,12 @@ stateDiagram-v2
 
       and the failing check only holds the merge.
 
+      The bug item of a break on main that still stands is the exception:
+
+      its PR is meant to make those very tests pass, so a failure main's head shares sends it back to address all the same,
+
+      with the failure detail as its findings (PBI 618).
+
       A base whose CI can't be read leaves the failure the item's.
 
       A cancelled check on the head isn't a failure,

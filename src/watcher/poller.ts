@@ -18,7 +18,7 @@ import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Polic
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { logAttemptedMerge, mergeBlocker, mergedNote } from "./merge.ts";
-import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
+import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
@@ -409,12 +409,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
         await move(pool, row.id, "changes_requested", (c) => c.query("update run set next_stage = 'address' where id = $1", [row.run_id]), cause ? { cause } : undefined);
       }
     } else if (row.state === "InReview" && (failed = await headCiFailure(
-      repoHost, repo, row.pr_number, { head: pr.headSha }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
+      repoHost, repo, row.pr_number, { head: pr.headSha, fixesBreak: await fixesStandingBreak(pool, row.id) }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
     ))) {
       // CI failed on the PR's head, so the item goes back to address with the failure detail as its findings (PBI 235).
       // A failure on an older commit of the PR never counts, so a person's push that CI hasn't judged yet waits.
       // The failed checks are re-run once first, and only a check still red after its re-run sends the item back (PBI 233).
       // A re-run GitHub never showed by the deadline sends it back too, and the log names the checks (PBI 394).
+      // A standing break's bug item goes back even for tests main's head fails too, since its PR is meant to fix them
+      // (PBI 618). Any other item stays In review on such a failure, and the failing check holds the merge.
       await sendBackForCi(pool, { itemId: row.id, runId: row.run_id!, externalId: row.external_id }, failed, system);
     } else if ((row.state === "InReview" || row.state === "NeedsInput") && !row.held && eligible(fi) && (row.criteria_hash === null || row.criteria_hash === criteriaHash(fi!.acceptanceCriteria))
       && !(await rulesEdited(pool, row.id, fi!))) {

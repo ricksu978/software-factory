@@ -82,6 +82,17 @@ describe("headCiFailure", () => {
     assert.equal(await headCiFailure(h, REPO, 57), null);
   });
 
+  test("fails the head of a standing break's bug item even when the base fails every test the head fails (PBI 618)", async () => {
+    const h = host("b0gf1x1");
+    h.heads.set(REPO, "m3rg001");
+    report(h, "b0gf1x1", [{ name: "test", conclusion: "failure", url: url(7601), failingTests: ["totals include VAT"] }]);
+    report(h, "m3rg001", [{ name: "test", conclusion: "failure", url: url(7001), failingTests: ["totals include VAT"] }]);
+    assert.equal(await headCiFailure(h, REPO, 57), null);
+    assert.deepEqual(await headCiFailure(h, REPO, 57, { fixesBreak: true }), {
+      sha: "b0gf1x1", checks: [{ name: "test", url: url(7601), failingTests: ["totals include VAT"] }],
+    });
+  });
+
   test("still fails the head when the base fails other tests, passed, can't be read, or the check names no test", async () => {
     const h = host("c0ffee1");
     report(h, "c0ffee1", [{ name: "ci", conclusion: "failure", url: url(1), failingTests: ["totals include VAT"] }]);

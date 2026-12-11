@@ -7,7 +7,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
-import { headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
+import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
 import { logAttemptedMerge } from "./merge.ts";
 
 /** True only for `sha256=` plus the hex HMAC-SHA256 of the body. A `sha1=` header or no header is false. */
@@ -137,8 +137,8 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent): Promise<void
 /**
  * PBI 235: checks completed on `sha` in the repo. Each InReview item whose open run's PR in that repo has `sha` as its
  * head, as the PR is read now, and whose CI failed there, goes back to address with the failure detail, as the poller
- * sends it. A delivery about an older commit of the PR, one the PR has since moved past, or a commit on no PR the
- * factory holds sends nothing back.
+ * sends it, a standing break's bug item included when main's head fails the same tests (PBI 618). A delivery about an
+ * older commit of the PR, one the PR has since moved past, or a commit on no PR the factory holds sends nothing back.
  */
 async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<FactoryWebhookEvent, { kind: "checks_completed" }>): Promise<void> {
   // Most deliveries are for CI that passed, so one read of the commit's checks spares reading every PR's head.
@@ -152,7 +152,7 @@ async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<Fa
   // One PR that can't be read doesn't stop the others; the poller's next pass reads it again.
   for (const row of rows) {
     try {
-      const failed = await headCiFailure(host, e.repo, row.pr_number, { sha: e.sha }, rerunLedger(pool, row.run_id));
+      const failed = await headCiFailure(host, e.repo, row.pr_number, { sha: e.sha, fixesBreak: await fixesStandingBreak(pool, row.item_id) }, rerunLedger(pool, row.run_id));
       if (failed) await sendBackForCi(pool, { itemId: row.item_id, runId: row.run_id, externalId: row.external_id }, failed, github);
     } catch (err) {
       console.error(`reading CI on PR #${row.pr_number} in ${e.repo} failed, the poller retries it:`, err);
