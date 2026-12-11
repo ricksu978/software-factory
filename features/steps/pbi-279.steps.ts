@@ -681,10 +681,11 @@ Given("the factory's floor has nothing under {string}", function (where: string)
   ctx(this);
 });
 
-Given("the factory's floor has {int} items waiting on a person against a limit of {int}", function (n: number, limit: number) {
+Given("the factory's floor has {int} items waiting on a person and {int} open factory PRs against a review capacity of {int}", function (n: number, prs: number, limit: number) {
   const c = ctx(this);
   for (let i = 0; i < n; i++) addWaiting(c, named(c, `#${70 + i} Waiting ${i + 1}`), { state: "SignOff", why: "sign-off" });
   c.floor.waitingCount = n;
+  c.floor.openPrs = prs;
   c.floor.capacity = limit;
 });
 

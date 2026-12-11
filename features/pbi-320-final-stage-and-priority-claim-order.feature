@@ -10,11 +10,13 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
   group, keeping today's order within one priority. An item that a final-stage item depends on joins the
   final-stage group with that item's priority. Outside that group, an item that a higher-priority item depends on
   takes the higher priority. Either way the item goes back to its own group and priority once the dependency is
-  gone. A priority-1 item takes the next free slot even when the waiting brake is on. Floor and the item page show
+  gone. A priority-1 item takes the next free slot. Floor and the item page show
   each item's priority, whether it's final-stage, and which item it inherits that from.
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them. The board,
   GitHub and the cells are fakes. The factory has one free WIP slot and a review capacity of 3 unless a scenario
-  says otherwise, and an item has no dependencies unless a scenario gives it some.
+  says otherwise, and an item has no dependencies unless a scenario gives it some. Since PBI 711 an item with an
+  open PR keeps a WIP slot until its PR closes, unless it depends on an open item, which then takes the slot, so a
+  scenario that needs a slot beside an InReview item says the factory has 2.
 
   Background:
     Given the control plane is running with a fake board
@@ -310,7 +312,8 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
 
     @ac-6
     Scenario: An item leaves the final-stage group when the final-stage item no longer depends on it
-      Given item "A" has an open PR and is InReview, with priority 1
+      Given the factory has 2 WIP slots
+      And item "A" has an open PR and is InReview, with priority 1
       And item "A" depends on item "D" on the board
       And items "D" and "X" are Queued, in that board order, with priorities 5 and 3
       And the poller has read the board
@@ -350,7 +353,8 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
 
     @ac-6
     Scenario: An item that still has one final-stage dependent stays in the group when another drops it
-      Given item "A" has an open PR and is InReview, with priority 1
+      Given the factory has 2 WIP slots
+      And item "A" has an open PR and is InReview, with priority 1
       And item "B" has an open PR and is InReview, with priority 2
       And items "A" and "B" each depend on item "D" on the board
       And items "X" and "D" are Queued, in that board order, with priorities 1 and 5
@@ -362,17 +366,9 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
       And item "X" is "Queued"
       And item "D"'s page shows priority 2, from item "B"
 
-  Rule: A priority-1 item takes the next free slot, and the waiting brake doesn't hold it back
-
-    @ac-7
-    Scenario: A priority-1 item starts while the waiting brake holds back other new work
-      Given item "S" waits for an unanswered sign-off
-      And item "N" waits for an unanswered question
-      And item "R" is in review
-      And items "B" and "P" are Queued, in that board order, with priorities 2 and 1
-      When the scheduler ticks once
-      Then item "P" is "InProgress"
-      And item "B" is "Queued"
+  Rule: A priority-1 item takes the next free slot
+  PBI 711 replaced this rule's scenarios in which a priority-1 item got past the waiting brake. Review capacity now
+  counts open factory PRs, and at it no item without one is claimed, a priority-1 item included.
 
     @ac-7
     Scenario: A priority-1 item takes the next slot that frees up
@@ -384,30 +380,6 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
       And the scheduler ticks once
       Then item "P" is "InProgress"
       And item "B" is "Queued"
-
-    @ac-7
-    Scenario: An item that a priority-1 item depends on starts while the waiting brake is on
-      Given item "S" waits for an unanswered sign-off
-      And item "N" waits for an unanswered question
-      And item "R" is in review
-      And item "H" is Queued and has priority 1
-      And item "H" depends on item "D" on the board
-      And items "B" and "D" are Queued, in that board order, with priorities 2 and 4
-      When the poller reads the board
-      And the scheduler ticks once
-      Then item "D" is "InProgress"
-      And item "B" is "Queued"
-
-    @ac-7
-    Scenario: The brake is the only thing a priority-1 item gets past, not a hold
-      Given item "S" waits for an unanswered sign-off
-      And item "N" waits for an unanswered question
-      And item "R" is in review
-      And items "A" and "P" are Queued, in that board order, with priority 1
-      And item "A" is on Hold
-      When the scheduler ticks once
-      Then item "P" is "InProgress"
-      And item "A" is "Queued" and still on Hold
 
   Rule: Floor and the item page show each item's priority and whether it's final-stage, and name the item either comes from
 

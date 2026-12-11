@@ -150,10 +150,12 @@ as revised on this plan's branch with the 14 flow-review fixes.
   none saying it will be abandoned,
   and is never abandoned for waiting (PBI 366).
   It holds no WIP slot and counts in the waiting count.
-- The scheduler starts nothing new while the waiting count (Run contract 3) reaches `review_capacity`,
+- `review_capacity`,
   default 3,
-  except an item at claim priority 1 (PBI 320),
-  or while the last reported usage utilization is at or above `usage_reserve_at`,
+  caps the factory's open PRs (Run contract 3, PBI 711).
+  While they're at it,
+  the scheduler claims only items with an open factory PR.
+- The scheduler starts nothing new while the last reported usage utilization is at or above `usage_reserve_at`,
   default 0.7.
 - The factory owns board status.
   The project's built-in status workflows are off,
@@ -358,19 +360,49 @@ A task that touches one of them follows this section and does not restate it.
    `expireLeases` looks only at InProgress items.
    No other transition touches the generation.
 3. **Waiting on people.**
-   The waiting count is the number of SignOff and NeedsInput items whose question is still unanswered,
+   PBI 711: `review_capacity` counts open factory PRs.
+   An open factory PR is the PR on an item's open run,
+   `run.pr_number` with no `merge_sha`,
+   while the item is Queued,
+   InProgress,
+   SignOff,
+   NeedsInput,
+   InReview or FeatureChangeRequest (`OPEN_FACTORY_PR` in `src/store/items.ts`).
+   A pull request a person opened is on no run,
+   and an item in SignOff with its question unanswered has no PR,
+   so neither counts.
+   Each item with an open factory PR keeps one WIP slot until its PR closes,
+   whether a cell works on it or not.
+   `prWork` in `src/store/items.ts` lists the PR work:
+   every item with an open factory PR,
+   and every item one of them depends on,
+   in the claim order with the final-stage group left out.
+   A PR item that depends on an item the factory holds keeps no slot,
+   so the dependency takes it,
+   and a dependency keeps one only while it's claimable.
+   `tick` first claims a standing break's bug item into a free slot (PBI 255).
+   `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
+   the `ready` ones first
+   (Queued, or SignOff or NeedsInput with an answer: work to do now or waiting only on CI),
+   then those waiting on a person (InReview, FeatureChangeRequest, an unanswered question),
+   each in that order,
+   and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
+   A slot kept for an InReview item or one waiting on CI stays empty.
+   Below `review_capacity` open factory PRs the slots left take other work as usual.
+   At or over it,
+   nothing but PR work is claimed,
+   a priority-1 item included,
+   and a lease renewal answers `restarting: true` to every cell whose item isn't PR work or a standing break's bug item,
+   so the cell ends its claim at the next stage boundary as under a drain.
+   Its release records `reason: "review_capacity"` on its `lease_expired`.
+   An answered SignOff or NeedsInput item is claimable below the cap,
+   and an address run is a PR item's,
+   so answering never deadlocks the line,
+   and an address run never waits behind the cap.
+   Floor shows the waiting count beside the WIP number:
+   the SignOff and NeedsInput items whose question is still unanswered,
    plus every InReview and every FeatureChangeRequest item (PBI 366).
-   Answered and Abandoned items don't count.
-   The brake gates only claims that start new work:
-   a Queued item with no open run,
-   or whose open run has no `stage_run` row yet.
-   Every other claim resumes work already in flight and is never gated.
-   That covers an answered SignOff or NeedsInput item,
-   and a Queued item back from `changes_requested`,
-   `lease_expired`,
-   `usage_limited` or a late answer.
-   So answering never deadlocks the line,
-   and an address run never waits behind the brake.
+   It no longer gates any claim.
 4. **Item scope.**
    Specify tags every feature file it writes with `@pbi-<externalId>` at Feature level.
    - `redGate` and `traceability` consider only scenarios carrying that tag.
@@ -6087,12 +6119,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     in any case.
     Labels aren't in the readiness hash,
     so adding or removing it doesn't re-gate the item.
-  - `claimNext(c, owner, now, { resumeOnly })`.
-    With `resumeOnly`,
-    a Queued item counts only when its open run has a `stage_run` row,
-    which is Run contract 3's brake,
-    or when its claim priority is 1 (PBI 320).
-    `tick` passes it while the waiting count is at `review_capacity`.
+  - `claimNext(c, owner, now, { only })` claims only from `only`,
+    which `tick` uses to claim a PR item into the slot it keeps (PBI 711).
 
 - [ ] **Step 1:
   Write failing tests** with `fakeLauncher` and the test DB:
@@ -6398,26 +6426,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     No reminder says the item will be abandoned,
     and no timeout moves it.
     The waiting count (Run contract 3) counts every FeatureChangeRequest item.
-  - **Waiting on people.**
-    With one SignOff,
-    one NeedsInput and one InReview item,
-    all unanswered,
-    and `review_capacity = 3`,
-    `tick` starts no Queued item,
-    although a slot is free.
-    These cases follow:
-    - When the SignOff item is approved,
-      the next `tick` claims that answered item,
-      because answered items are always claimable and no longer count (Run contract 3).
+  - **Review capacity (PBI 711).**
+    `shareSlots` is pure and has its own tests in `src/scheduler/slots.test.ts`.
+    With `tick`:
+    - An InReview item with an open PR keeps the only free slot,
+      and once its PR merges a Queued item takes it.
+    - A Queued PR item takes its kept slot ahead of an item at priority 1.
+    - A PR item that depends on an item the factory holds lends that item its slot.
+    - A FeatureChangeRequest item counts toward review capacity and keeps a slot only while its PR is open.
     - With three answered SignOff items and nothing else waiting,
       `tick` claims one of them,
       so answering never deadlocks.
-    - When an unanswered item times out to Abandoned instead,
-      the count drops to 2,
-      and a Queued item starts.
-    - With the count at 3 and two Queued items,
-      a fresh one ranked first and one back from `changes_requested` with `next_stage = "address"`,
-      `tick` claims the address item and leaves the fresh one waiting.
+    The lease answer at review capacity has its tests in `src/control/lease-answer.test.ts`,
+    and PBI 711's scenarios cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,
@@ -8281,12 +8302,12 @@ from spec §6 rows 1 to 7:
       the page says who approved or turned down the last one and when.
     - `handleWebhook` writes one comment command outbox row per item a new `comment` event names,
       and the worker runs `applyComment` from each (PBI 219).
-    - `nextUp(c, limit, { resumeOnly })` in `src/store/items.ts` returns the items `claimNext` would pick,
+    - `nextUp(c, limit, filter)` in `src/store/items.ts` returns the items `claimNext` would pick,
       in order,
       from the same query,
       without locking them.
-      Floor passes `resumeOnly` when the waiting count is at `review_capacity`,
-      the same brake `tick` applies,
+      Floor passes `only` with the PR work when the open factory PRs are at `review_capacity`,
+      the same brake `tick` applies (PBI 711),
       so "Production Line" never lists a fresh item the scheduler wouldn't start among the claimable ones.
     - `dashboardRoutes(deps)` is one handler for every dashboard route,
       and leaves `/webhooks`,
