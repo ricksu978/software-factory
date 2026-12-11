@@ -368,9 +368,7 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
     @ac-8
     Scenario: An item given Start now while the brake is on is claimed on the next tick
       Given current WIP is 2
-      And item "N" waits for an unanswered question
-      And item "X" waits for an unanswered sign-off
-      And item "R" is in review
+      And 3 items wait on a person: unanswered sign-offs, unanswered questions or PRs in review
       And item "S" is Queued
       When the scheduler ticks
       Then item "S" is "Queued"
