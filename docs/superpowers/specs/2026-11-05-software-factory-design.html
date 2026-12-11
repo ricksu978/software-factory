@@ -2178,6 +2178,18 @@ stateDiagram-v2
 
       The body lists each scenario with its red and green result and states the review rounds.
 
+      Open PR pushes the head it checks the Definition of Done at before it checks it,
+
+      so a <code>dod.md</code> line that names a CI check is judged by that check on that commit,
+
+      as Policy files describes,
+
+      and the cell doesn't run the line's command (#807).
+
+      CI still running on that commit ends the claim through <code>ci_pending</code>,
+
+      as for any stage that pushed a commit (PBI 515).
+
       CI green.</td>
       
       <td>A check run that was cancelled neither failed nor passed,
