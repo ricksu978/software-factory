@@ -3835,4 +3835,11 @@ describe("Open PR's Definition of Done on CI (PBI 807)", () => {
     assert.ok(ran(h), "the line's command didn't run");
     assert.deepEqual(stored(h)[0].verdicts.map((v: any) => v.reason), ["exit 0"]);
   });
+
+  test("a next claim whose CI on the waited head still runs 60 minutes after open-pr began waiting asks the pending-CI question", async () => {
+    const h = atOpenPr({ ci: () => "pending", ciWait: (sha) => ({ stageId: "open-pr", sha, since: new Date(Date.now() - 60 * 60_000).toISOString() }) });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
+  });
 });

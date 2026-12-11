@@ -2178,31 +2178,17 @@ stateDiagram-v2
 
       The body lists each scenario with its red and green result and states the review rounds.
 
-      When a <code>dod.md</code> line names a CI check,
+      Open PR pushes the head it checks the Definition of Done at before it checks it,
 
-      Open PR pushes the branch's head before it checks <code>dod.md</code>, with or without a PR (PBI 807).
+      so a <code>dod.md</code> line that names a CI check is judged by that check on that commit,
 
-      That head may be a commit no gate ran at,
+      as Policy files describes,
 
-      as when the claim merged a newer <code>main</code> into the branch.
+      and the cell doesn't run the line's command (#807).
 
-      The line takes the check's verdict on that commit,
+      CI still running on that commit ends the claim through <code>ci_pending</code>,
 
-      and the cell runs none of the line's command.
-
-      CI still running on it ends the claim as below:
-
-      the attempt counts against no retries,
-
-      the item goes back to Queued at Open PR,
-
-      and the next claim runs Open PR again from that CI read.
-
-      A failed check fails its line with the check's name and URL, as at Green,
-
-      and the item goes back to Green with the failed checks.
-
-      A line with a <code>run:</code> command and no <code>ci:</code> check still runs its command in the cell.
+      as for any stage that pushed a commit (PBI 515).
 
       CI green.</td>
       

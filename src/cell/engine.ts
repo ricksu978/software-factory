@@ -2207,9 +2207,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI 515), and
     // the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the check's line,
     // as at Green, and goes back to Green with the failed checks.
+    // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
     let ci: CheckAnswer | null = null;
+    await push();
     if (gateChecks.length) {
-      await push();
       const pushed = await git.head();
       ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
       ciReadAt = pushed;
