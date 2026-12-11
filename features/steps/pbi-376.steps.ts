@@ -41,6 +41,7 @@ import { inTurn } from "../../src/bdd/ahead.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
+import { isPbi721, runRepeat } from "./pbi-721.steps.ts";
 import { moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
@@ -283,6 +284,8 @@ Given("the first worker keeps working after it loses its lock connection", funct
 // ---- When ----
 
 When(/^the owner runs `npm run bdd:repeat -- --times (\d+) --name "(.*)"`$/, { timeout: REPEAT_TIMEOUT_MS }, async function (times: string, name: string) {
+  // PBI 721's scenarios run the script against a practice project of their own, and may kill a repeat while it runs.
+  if (isPbi721(this)) return runRepeat(this, ["--times", times, "--name", name], (r) => (ctx(this).result = r));
   await repeat(this, ["--times", times, "--name", name]);
 });
 

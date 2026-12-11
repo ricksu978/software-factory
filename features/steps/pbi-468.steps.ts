@@ -29,6 +29,7 @@ import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { freePort } from "../../src/bdd/ports.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { answers } from "./pbi-288.steps.ts";
+import { isPbi721, outsideStillAnswers } from "./pbi-721.steps.ts";
 
 const repo = process.cwd();
 const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
@@ -658,6 +659,7 @@ Given("a BFF the test started itself, outside any BDD run, answering on its port
 });
 
 Then("the BFF the test started itself is still running and answering on its port", async function () {
+  if (isPbi721(this)) return outsideStillAnswers(this);
   const o = ctx(this).outside;
   assert.ok(o, "the test started no BFF of its own");
   assert.ok(running(o.pid), `the test's own BFF ${o.pid} isn't running`);
