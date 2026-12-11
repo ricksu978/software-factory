@@ -60,8 +60,13 @@ const PM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--dir", "--cwd", "--filter"
 /** Shell words that start a loop or a test of a condition: a command holding one is the agent's own wait, not a run. */
 const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi", "elif", "else"]);
 
-/** A shell run with `-c` and the quoted string it runs, its options such as `-l` before: `bash -lc "..."`, `/bin/sh -c '...'`. */
-const WRAPPER = /(?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh\s+(?:-[A-Za-z]+\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
+/**
+ * A shell run with `-c` and the quoted string it runs, its options before: `bash -lc "..."`, `/bin/sh -c '...'`,
+ * `bash -o pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster
+ * such as `-l` or `+e`, `-o`, `+o`, `-O` or `+O` with the option name it takes, a long option such as `--login`, or
+ * `--rcfile` or `--init-file` with the file it takes.
+ */
+const WRAPPER = /(?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh\s+(?:(?:[-+][oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
 const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
 
 /**
