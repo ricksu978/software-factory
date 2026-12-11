@@ -52,6 +52,7 @@ import { deliver, webhooksOn } from "./pbi-235.steps.ts";
 import { ctx as ctx260 } from "./pbi-260.steps.ts";
 import { ctx as ci292, install as install292, keyOf, namesWord, settled, shaOf } from "./pbi-292.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { pbi807 } from "./pbi-807.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -287,6 +288,7 @@ Given("CI reports the check {string} was cancelled on {string} at {string}", fun
 });
 
 Given("the check {string} fails again when it is re-run on {string}", function (check: string, label: string) {
+  if (pbi807.active(this)) return pbi807.failsAgainOnRerun(this, check, label);
   // A re-run check the scenario says nothing more about fails again just as it did (PBI 233's re-runs).
   const c = ci292(this);
   const role = c.roles.get(label);
@@ -349,6 +351,7 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
 }
 
 When("the next claim's cell runs from open-pr", LONG, async function () {
+  if (pbi807.active(this)) return pbi807.runFromOpenPr(this);
   await runNextClaim(this, "open-pr");
 });
 
