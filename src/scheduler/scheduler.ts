@@ -724,8 +724,9 @@ async function startNext(d: TickDeps, result: TickResult) {
     "select current_wip, review_capacity, usage_paused_until from wip_policy limit 1",
   )).rows[0];
   if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
-  const counts = (await d.pool.query<{ running: number; resuming: boolean; start_now: boolean }>(
+  const counts = (await d.pool.query<{ running: number; resuming: boolean; start_now: boolean; broken: boolean }>(
     `select
+       exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
        exists (select from override o join item i on i.id = o.target_id where o.scope = 'item' and o.kind = 'start_now'
          and o.cleared_at is null and (o.expires_at is null or o.expires_at > now()) and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
@@ -747,7 +748,7 @@ async function startNext(d: TickDeps, result: TickResult) {
   let free = policy.current_wip - counts.running;
   // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot and no Start
   // now item to claim stops here. It asks the repo host nothing.
-  if (free <= 0 && !counts.start_now) return;
+  if (free <= 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the 60-minute cap is up. Read once per tick. PBI 711: a PR item's slot stays kept for it all the same.
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
@@ -771,9 +772,10 @@ async function startNext(d: TickDeps, result: TickResult) {
   // PBI 712: every Start now item still claimable is claimed now, in a cell over the WIP limit when every slot is
   // taken, past review_capacity too. No running cell stops for it. Its cell counts as running, so once the factory is
   // over the cap, an item without Start now is claimed only when fewer items are in flight than current WIP. A draining
-  // break on main returned above, and a break that drains nothing holds back no claim, Start now's included.
+  // break on main returned above. A standing break with a bug item filed, even one that drains nothing, keeps main red,
+  // so Start now gets no slot over the limit until it's cleared; a break with no bug item holds back no claim.
   // A kept slot's item was tried already, so it isn't tried twice in the tick.
-  if (!counts.start_now) return;
+  if (!counts.start_now || counts.broken) return;
   const once = new Set([...tried, ...share.kept]);
   while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
 }

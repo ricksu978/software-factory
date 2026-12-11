@@ -944,11 +944,15 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [bug, s]);
   });
 
-  test("a break that drains nothing holds back no Start now item: the bug item takes the free slot, and Start now goes over the limit (PBI 712)", async () => {
+  test("while a break with a bug item stands, even one that drains nothing, a Start now item gets no slot over the limit (PBI 712)", async () => {
     const s = await item("1", "Queued");
     await override("start_now", s);
     const bug = await item("2", "Queued");
     await standingBreak(bug, false);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [bug]);
+    assert.equal((await state(s)).state, "Queued");
+    await db.pool.query("update main_break set cleared_at = now()");
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [bug, s]);
   });

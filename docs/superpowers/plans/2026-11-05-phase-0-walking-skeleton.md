@@ -6136,8 +6136,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the kill switch,
     a usage pause and a run waiting for its usage reset still start nothing.
     A red `main`, a draining break, still claims only its break's bug item.
-    A break that drains nothing holds back no Start now item,
-    which still gets a cell over `current_wip`,
+    While a break with a bug item stands,
+    a draining one or not,
+    no Start now item gets a cell over `current_wip`.
+    A break with no bug item holds back no Start now item,
     and an item whose stage waits on CI is still passed over (PBI 515).
     `tick` reads CI on those waiting items only when it has something to claim,
     so a full factory with no Start now item asks the repo host nothing.
