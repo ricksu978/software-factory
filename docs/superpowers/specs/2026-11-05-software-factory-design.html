@@ -1033,9 +1033,17 @@ stateDiagram-v2
 
     as under a drain.
 
-    A standing break's bug item is the one exception (PBI 562):
+    A standing break's bug item is one exception (PBI 562):
 
     it is claimed ahead of the slots kept for PR work.
+
+    A Start now item is the other (PBI 712):
+
+    it is claimed on the next tick,
+
+    in a cell over the WIP limit when every slot is taken,
+
+    and its cell isn't told to hand back.
 
     Floor shows the count beside the WIP number.
 
@@ -1080,6 +1088,16 @@ stateDiagram-v2
     read on each poll beside the priority,
 
     then every other item (PBI 514).
+
+    While its Start now holds,
+
+    a Start now item is claimed on the next tick each time it is claimable,
+
+    even when every WIP slot is taken.
+
+    It still counts toward the WIP limit,
+
+    so no other item is claimed until the items in flight are fewer than the current WIP.
 
     Among the bug items,
 
@@ -2177,6 +2195,18 @@ stateDiagram-v2
       and the retry asks for the body alone (PBI 216).
 
       The body lists each scenario with its red and green result and states the review rounds.
+
+      Open PR pushes the head it checks the Definition of Done at before it checks it,
+
+      so a <code>dod.md</code> line that names a CI check is judged by that check on that commit,
+
+      as Policy files describes,
+
+      and the cell doesn't run the line's command (#807).
+
+      CI still running on that commit ends the claim through <code>ci_pending</code>,
+
+      as for any stage that pushed a commit (PBI 515).
 
       CI green.</td>
       
@@ -3443,6 +3473,16 @@ Feature: Export invoices to CSV
 
     so it still fails when the behaviour doesn't happen (PBI 376).
 
+    A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
+
+    A passed run's output isn't printed, so its notes follow its line (PBI 571).
+
+    Under the fault that keeps the first worker working after it loses its lock connection,
+
+    each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
+
+    So a run that passes under that fault shows which way the news got past it.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Moving time on instead of waiting it out.</b>
@@ -3506,6 +3546,14 @@ Feature: Export invoices to CSV
     whether its lock session still holds the worker lock,
 
     and exits at once when it doesn't.
+
+    The error it stops with names how it heard of its lost lock:
+
+    an error on its lock connection, a failed query on it included,
+
+    the end of its lock connection,
+
+    or Postgres no longer listing its lock session as holding the worker lock (PBI 571).
 
     It claims no item a standby may already be taking over.
 
@@ -3603,6 +3651,8 @@ Feature: Export invoices to CSV
     When the process exits because the port is taken, the step starts it again on another free port,
 
     and the scenario's later steps call that port.
+
+    The step reads the output of a process that exited only once all of it has arrived, since the exit can reach the step first (PBI 511).
 
     A step that starts a server in its own process does the same when the listen fails because the port is taken,
 
@@ -4230,7 +4280,12 @@ Feature: Export invoices to CSV
 
     so the same log names the same tests whoever reads it.
 
-    It names node's failing tests and each scenario cucumber lists as failed, ambiguous, undefined or pending.
+    It names node's failing tests and each scenario the outermost cucumber run lists as failed, ambiguous, undefined or pending.
+    A cucumber run started inside the log, as PBI 376's <code>bdd:repeat</code> scenarios start one, prints lists of its own, and those name no failing test.
+
+    A run whose log ends before its summary still counts as the last one.
+    When GitHub cancelled the job or it timed out, and no scenario follows the last summary,
+    that summary may be a nested run's, so no scenario is named from it.
 
     A failed line's reason names those tests,
 
@@ -5525,6 +5580,10 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     not by a word in a file name, so the agent's own wait on a log stays with the agent.
 
+    A run wrapped in <code>bash -c</code>, <code>sh -c</code> or <code>zsh -c</code> counts by the program of its quoted command, as the same run unwrapped does,
+
+    so a wrapped run sent to the background with <code>&amp;</code> or <code>nohup</code>, outside or inside the quotes, is refused too, and a wrapped <code>tail -f</code> stays with the agent (PBI 509).
+
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
     so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.
@@ -5845,7 +5904,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     up to the new limit and no further (PBI 177).
 
-    A WIP override from the dashboard applies at once and skips the damping.</li>
+    A WIP override from the dashboard applies at once and skips the damping.
+
+    A Start now item is the one exception to the limit (PBI 712):
+
+    the scheduler claims it on its next tick in a cell over the limit when every slot is taken,
+
+    and stops no running cell for it.
+
+    Current WIP doesn't change.
+
+    The Start now item counts among the items in flight,
+
+    so once the factory is over the cap,
+
+    no item without Start now is claimed until fewer items are in flight than current WIP.</li>
 
     <li><b>Cold start.</b>
 
@@ -6893,7 +6966,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>Start now,
 
-      taking the next free slot ahead of backlog order.
+      claimed on the scheduler's next tick ahead of backlog order,
+
+      in a cell over the WIP limit when every slot is taken,
+
+      and past the cap that holds new work back while the open factory PRs are at <code>review_capacity</code> (PBI 712).
 
       Hold,
 
@@ -6940,6 +7017,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       a hold or an open blocker:
 
       a NotReady item marked Start now is claimed first once it passes readiness.
+
+      Nor does Start now get an item past Drain,
+
+      Pause,
+
+      the kill switch,
+
+      a usage pause,
+
+      a red <code>main</code>,
+
+      where only the break's bug item is claimed (PBI 562),
+
+      or CI still running on the commit its stage waits on (PBI 515):
+
+      it's claimed on the tick after CI finishes (PBI 712).
 
       Floor's "Production Line" shares the claim order,
 
