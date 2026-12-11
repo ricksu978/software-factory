@@ -56,4 +56,19 @@ describe("Failed items the factory re-checks (PBI 369)", dbTest, () => {
     const onMain = (await failedItems(db.pool)).find((r) => r.external_id === "1");
     assert.equal(onMain?.event, "dod_failed");
   });
+
+  // PBI 474: a Failed item whose issue a poll read as closed is out of Floor's "Failed" list and "Waiting on you".
+  test("an item whose issue is closed is left out of the Failed list, and of failed on main when asked for open issues only", async () => {
+    const closed = await item("10", "Failed", [["05:00", "Failed", "dod_failed"]]);
+    const open = await item("11", "Failed", [["05:00", "Failed", "dod_failed"]]);
+    await db.pool.query("update item set issue_closed = true where id = $1", [closed]);
+    const listed = (await failedItems(db.pool)).map((r) => r.id);
+    assert.ok(listed.includes(open));
+    assert.ok(!listed.includes(closed));
+    const waiting = (await failedOnMain(db.pool, null, { openIssues: true })).map((r) => r.id);
+    assert.ok(waiting.includes(open));
+    assert.ok(!waiting.includes(closed));
+    // Run detail still reads the item's re-check, its issue closed or not.
+    assert.deepEqual((await failedOnMain(db.pool, closed)).map((r) => r.id), [closed]);
+  });
 });
