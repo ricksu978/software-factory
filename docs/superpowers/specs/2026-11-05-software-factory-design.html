@@ -2132,6 +2132,32 @@ stateDiagram-v2
 
       The body lists each scenario with its red and green result and states the review rounds.
 
+      When a <code>dod.md</code> line names a CI check,
+
+      Open PR pushes the branch's head before it checks <code>dod.md</code>, with or without a PR (PBI 807).
+
+      That head may be a commit no gate ran at,
+
+      as when the claim merged a newer <code>main</code> into the branch.
+
+      The line takes the check's verdict on that commit,
+
+      and the cell runs none of the line's command.
+
+      CI still running on it ends the claim as below:
+
+      the attempt counts against no retries,
+
+      the item goes back to Queued at Open PR,
+
+      and the next claim runs Open PR again from that CI read.
+
+      A failed check fails its line with the check's name and URL, as at Green,
+
+      and the item goes back to Green with the failed checks.
+
+      A line with a <code>run:</code> command and no <code>ci:</code> check still runs its command in the cell.
+
       CI green.</td>
       
       <td>A check run that was cancelled neither failed nor passed,
