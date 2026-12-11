@@ -236,6 +236,7 @@ export async function startScenarioProxy(world: object, a: number, b: number, ho
       return {
         output: () => c.proxyOut,
         exited: () => closed,
+        outputComplete: () => closed,
         listeningOn: () => {
           const m = listeningLine.exec(c.proxyOut);
           return m ? Number(m[1]) : undefined;
