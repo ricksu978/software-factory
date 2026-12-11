@@ -997,9 +997,11 @@ stateDiagram-v2
 
     With more open factory PRs than slots,
 
-    the slots go to the PR items in claim order,
+    the slots go first to the PR items with work to do now or waiting only on CI,
 
-    with the final-stage group left out of that order.
+    then to those waiting on a person,
+
+    each in claim order with the final-stage group left out.
 
     An item a PR item depends on is PR work too:
 

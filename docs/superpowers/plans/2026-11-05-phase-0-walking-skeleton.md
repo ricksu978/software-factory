@@ -381,7 +381,11 @@ A task that touches one of them follows this section and does not restate it.
    so the dependency takes it,
    and a dependency keeps one only while it's claimable.
    `tick` first claims a standing break's bug item into a free slot (PBI 255).
-   `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots in that order,
+   `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
+   the `ready` ones first
+   (Queued, or SignOff or NeedsInput with an answer: work to do now or waiting only on CI),
+   then those waiting on a person (InReview, FeatureChangeRequest, an unanswered question),
+   each in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
    A slot kept for an InReview item or one waiting on CI stays empty.
    Below `review_capacity` open factory PRs the slots left take other work as usual.
@@ -6086,12 +6090,6 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     in any case.
     Labels aren't in the readiness hash,
     so adding or removing it doesn't re-gate the item.
-  - `claimNext(c, owner, now, { resumeOnly })`.
-    With `resumeOnly`,
-    a Queued item counts only when its open run has a `stage_run` row,
-    which is Run contract 3's brake,
-    or when its claim priority is 1 (PBI 320).
-    Since PBI 711 `tick` no longer passes it.
   - `claimNext(c, owner, now, { only })` claims only from `only`,
     which `tick` uses to claim a PR item into the slot it keeps (PBI 711).
 
@@ -8254,7 +8252,7 @@ from spec §6 rows 1 to 7:
       the page says who approved or turned down the last one and when.
     - `handleWebhook` writes one comment command outbox row per item a new `comment` event names,
       and the worker runs `applyComment` from each (PBI 219).
-    - `nextUp(c, limit, { resumeOnly })` in `src/store/items.ts` returns the items `claimNext` would pick,
+    - `nextUp(c, limit, filter)` in `src/store/items.ts` returns the items `claimNext` would pick,
       in order,
       from the same query,
       without locking them.
