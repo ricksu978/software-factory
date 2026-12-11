@@ -1,11 +1,11 @@
 @pbi-712 @db
 Feature: A Start now item starts at once, over the WIP limit if every slot is taken, and the factory then comes back down to the cap
   Start now (PBI 265) puts an item ahead of every other item, but today it still waits for a free slot under
-  current WIP, and it waits behind the cap that holds new work back while the factory's open PRs are at
-  review_capacity (PBI 711). An operator who presses Start now wants the item running now, not after the next cell
-  ends. With this item, the scheduler claims a claimable Start now item on its next tick even when every WIP slot is
-  taken, in a cell over the limit, and it stops no running cell to make room. Review capacity doesn't hold it back
-  either, and a lease renewal at review capacity doesn't tell its cell to hand back. Current WIP itself doesn't change. The Start now item counts among the items in flight,
+  current WIP, and it waits behind the brake that holds new work back while the waiting count is at
+  review_capacity. An operator who presses Start now wants the item running now, not after the next cell ends.
+  With this item, the scheduler claims a claimable Start now item on its next tick even when every WIP slot is
+  taken, in a cell over the limit, and it stops no running cell to make room. The waiting-count brake doesn't
+  hold it back either. Current WIP itself doesn't change. The Start now item counts among the items in flight,
   so once the factory is over the cap, no item without Start now is claimed until fewer items are in flight
   than current WIP.
   Start now still gets an item past nothing else. The scheduler claims no Start now item while the factory
@@ -281,9 +281,11 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
         | the factory is paused for usage | the factory is paused for usage until an hour from now            | "octo" clears the usage pause, giving the reason "limit raised"  |
 
     @ac-6
-    Scenario: While the kill switch is on, the Start now item isn't claimed, and once it's off the item is claimed past review capacity
+    Scenario: While the kill switch is on, the Start now item isn't claimed, and once it's off the item is claimed past the brake
       Given current WIP is 2
-      And 3 items have open factory PRs, waiting on a reviewer
+      And item "N" waits for an unanswered question
+      And item "X" waits for an unanswered sign-off
+      And item "R" is in review
       And item "C" is Queued and marked Start now
       And an operator turns on the kill switch
       When the scheduler ticks
@@ -331,12 +333,12 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
       Then item "S" is "InProgress"
       And items "A", "B", "BUG" and "S" are in flight
 
-  Rule: Review capacity doesn't hold a Start now item back
+  Rule: The waiting-count brake doesn't hold a Start now item back
 
     @ac-8
-    Scenario Outline: With <open> open factory PRs waiting on a reviewer, a Start now item is claimed and new work without it isn't
+    Scenario Outline: With <waiting> items waiting on a person, a Start now item is claimed and new work without it isn't
       Given current WIP is 2
-      And <open> items have open factory PRs, waiting on a reviewer
+      And <waiting> items wait on a person: unanswered sign-offs, unanswered questions or PRs in review
       And item "B" is Queued without Start now, first on the board
       And item "S" is Queued and marked Start now
       When the scheduler ticks
@@ -345,16 +347,18 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
       And item "B" is "Queued"
 
       Examples:
-        | open |
-        | 3    |
-        | 4    |
+        | waiting |
+        | 3       |
+        | 4       |
 
     @ac-8
-    Scenario: With the open factory PRs at review capacity and every slot taken, a Start now item is claimed in a slot over the limit
+    Scenario: With the waiting count at review capacity and every slot taken, a Start now item is claimed in a slot over the limit
       Given current WIP is 2
       And item "A" is running in cell "cell-a" with a live lease, without Start now
       And item "B" is running in cell "cell-b" with a live lease, without Start now
-      And 3 items have open factory PRs, waiting on a reviewer
+      And item "N" waits for an unanswered question
+      And item "X" waits for an unanswered sign-off
+      And item "R" is in review
       And item "S" is Queued and marked Start now
       When the scheduler ticks
       Then a cell starts for item "S"
@@ -362,21 +366,11 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
       And current WIP is still 2
 
     @ac-8
-    Scenario: At review capacity, a Start now item's cell isn't told to hand back, and a cell without it is
+    Scenario: An item given Start now while the brake is on is claimed on the next tick
       Given current WIP is 2
-      And 3 items have open factory PRs, waiting on a reviewer
-      And item "S" is running in cell "cell-s" with a live lease, and marked Start now
-      And item "A" is running in cell "cell-a" with a live lease, without Start now
-      When cell "cell-s" renews its lease
-      And cell "cell-a" renews its lease
-      Then cell "cell-s"'s renewal tells it to carry on
-      And cell "cell-s"'s renewal doesn't tell it to end its claim at the next stage boundary
-      And cell "cell-a"'s renewal tells it to end its claim at the next stage boundary
-
-    @ac-8
-    Scenario: An item given Start now while review capacity holds new work back is claimed on the next tick
-      Given current WIP is 2
-      And 3 items have open factory PRs, waiting on a reviewer
+      And item "N" waits for an unanswered question
+      And item "X" waits for an unanswered sign-off
+      And item "R" is in review
       And item "S" is Queued
       When the scheduler ticks
       Then item "S" is "Queued"
