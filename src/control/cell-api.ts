@@ -16,7 +16,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, renewLease, transitionItem } from "../store/items.ts";
+import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, transitionItem } from "../store/items.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -354,7 +354,13 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
    * attempt being Open PR's, address's or PR review's, each of which waits on CI that runs against the red main, so a
    * break stops it now instead.
    */
-  mainRed?: boolean; atCiStage?: boolean };
+  mainRed?: boolean; atCiStage?: boolean;
+  /**
+   * PBI 711: the open factory PRs are at review_capacity and the cell's item isn't PR work, an item with an open
+   * factory PR or one such an item depends on, nor a standing break's bug item. It ends the cell's claim at the next
+   * stage boundary, as a drain does.
+   */
+  reviewCapped?: boolean };
 
 /**
  * What a lease renewal tells a running cell. `stop` cuts the cell's stage short now: a pause, the kill switch or an
@@ -365,7 +371,7 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
 export function leaseAnswer(set: LeaseOverrides): { stop: boolean; restarting: boolean; mainRed: boolean } {
   const mainRed = set.mainRed === true;
   const stop = set.kill || set.pause || set.stopRun || (mainRed && set.atCiStage === true);
-  return { stop, restarting: (set.restart || set.drain === true || mainRed) && !stop, mainRed: mainRed && !stop };
+  return { stop, restarting: (set.restart || set.drain === true || mainRed || set.reviewCapped === true) && !stop, mainRed: mainRed && !stop };
 }
 
 /**
@@ -394,12 +400,29 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
   // PBI 562: while main is red, a cell other than the bug item's ends its claim at a stage boundary, or once it
   // stopped at Open PR, address or PR review and pushed its work in progress. An operator's stop on its run keeps the claim, as above.
   const red = !stop_run && (await redFor(c, run.item_id));
-  if (!restart && !(boundary && drain) && !red) return false;
+  // PBI 711: at review capacity, a cell whose item has no open factory PR ends its claim at a stage boundary too.
+  const capped = boundary && !restart && !drain && !red && (await reviewCappedFor(c, run.item_id));
+  if (!restart && !(boundary && drain) && !red && !capped) return false;
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : drain && boundary ? "drain" : "main_red", ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : "review_capacity", ...(drain ? { drain: true } : {}) });
   return true;
+}
+
+/**
+ * PBI 711: the open factory PRs are at or over review_capacity, and the item is neither PR work (prWork: it has an
+ * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
+ * brake (PBI 562).
+ */
+async function reviewCappedFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
+  const work = await prWork(c);
+  if (work.some((w) => w.id === itemId)) return false;
+  return (await c.query<{ capped: boolean }>(
+    `select $2::int >= (select review_capacity from wip_policy limit 1)
+       and not exists (select from main_break where cleared_at is null and bug_item_id = $1) as capped`,
+    [itemId, work.filter((w) => w.pr).length],
+  )).rows[0].capped;
 }
 
 /** PBI 562: a draining break on main stands and the item isn't the bug item of a standing break. */
@@ -428,7 +451,8 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
   const mainRed = await redFor(c, run.item_id);
   const atCiStage = mainRed && (await c.query(
     "select 1 from stage_run where run_id = $1 and stage_id in ('open-pr', 'address', 'pr-review') and status = 'started' limit 1", [run.run_id])).rowCount === 1;
-  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage };
+  const reviewCapped = await reviewCappedFor(c, run.item_id);
+  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage, reviewCapped };
 }
 
 const routes: Record<string, Route> = {
