@@ -50,12 +50,16 @@ Feature: The factory claims bug items first, then the final-stage group, then by
 
     @ac-1
     Scenario: A bug item outside the final-stage group is claimed before a final-stage item without the label
-      Given item "F" has an open PR, is Queued to address requested changes, and has priority 1
+      Given the factory has 2 WIP slots
+      And item "F" has an open PR, is Queued to address requested changes, and has priority 1
       And item "B" is Queued, has priority 5, and carries the "bug" label
+      And item "N" is Queued and has priority 1
       When the poller reads the board
-      And the scheduler ticks once
-      Then item "B" is "InProgress"
-      And item "F" is "Queued"
+      And the operator opens Floor before the scheduler ticks
+      Then Floor's "Production Line" lists "B", "F", "N" to claim, in that order
+      When the scheduler ticks once
+      Then items "B" and "F" are "InProgress"
+      And item "N" is "Queued"
 
     @ac-1
     Scenario: Only the "bug" label puts an item first, not another label
@@ -113,7 +117,8 @@ Feature: The factory claims bug items first, then the final-stage group, then by
 
     @ac-2
     Scenario: Within the final-stage group and outside it, priority decides next
-      Given item "F5" has an open PR, is Queued to address requested changes, has priority 5, and carries the "bug" label
+      Given the factory has current WIP 1 and a review capacity of 5
+      And item "F5" has an open PR, is Queued to address requested changes, has priority 5, and carries the "bug" label
       And item "F2" has an open PR, is Queued to address requested changes, has priority 2, and carries the "bug" label
       And item "B4" is Queued, has priority 4, and carries the "bug" label
       And item "B1" is Queued, has priority 1, and carries the "bug" label
