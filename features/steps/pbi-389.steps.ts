@@ -42,6 +42,7 @@ import { ctx as pollCtx, setup as pollSetup } from "./pbi-12.steps.ts";
 import { editBody, holdItem, prOf } from "./pbi-181.steps.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi680 } from "./pbi-680.steps.ts";
+import { pbi807 } from "./pbi-807.steps.ts";
 
 const PROSE_LINT = "node scripts/prose-lint.mjs";
 const FILLER = "The change is described. `run: true`";
@@ -501,6 +502,7 @@ Then("the stored reason for line {int} names Green's gate, {string} and {int} sc
 });
 
 Then("the stage's findings say Definition of Done line {int} failed", function (n: number) {
+  if (pbi807.active(this)) return pbi807.findingsSayFailed(this, n);
   if (pbi382.active(this)) return pbi382.findingsSayFailed(this, n);
   const c = cell(this);
   settledRun(this);
