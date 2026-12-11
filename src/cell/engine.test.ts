@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -222,6 +222,36 @@ describe("sh's time limit (PBI 399)", () => {
     const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 300);
     assert.equal(r.stopped, true);
     assert.ok(Date.now() - t < 10_000, "sh waited for the command's children");
+  });
+
+  test("a command ends when its shell exits, though a process it left running still holds its output (PBI 503)", async () => {
+    const t = Date.now();
+    const r = await sh("echo begun; (trap '' TERM; while :; do echo still here; sleep 0.1; done) & echo ended", cwd, 60_000);
+    assert.equal(r.code, 0);
+    assert.equal(r.stopped, false);
+    assert.match(r.all, /^begun$/m);
+    assert.match(r.all, /^ended$/m);
+    assert.ok(Date.now() - t < 10_000, "sh waited for the process the command left running");
+    stopLeftovers();
+  });
+
+  test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-grace-"));
+    const pidFile = join(dir, "pid");
+    const r = await sh(`(trap '' TERM; exec sleep 31) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
+    assert.equal(r.stopped, true);
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    rmSync(dir, { recursive: true, force: true });
+    const alive = () => {
+      try {
+        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+      } catch {
+        return false;
+      }
+    };
+    assert.equal(alive(), true, "the process that ignores SIGTERM should outlive the SIGTERM");
+    await new Promise((res) => setTimeout(res, 11_000));
+    assert.equal(alive(), false, "the SIGKILL after the grace never reached the command's group");
   });
 
   test("a command whose signal aborts is stopped, its children too, and isn't counted stopped at its limit (PBI 437)", async () => {
