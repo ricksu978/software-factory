@@ -47,3 +47,17 @@ describe("leaseAnswer while main is red", () => {
     assert.deepEqual(leaseAnswer({ ...none, pause: true, mainRed: true }), { stop: true, restarting: false, mainRed: false });
   });
 });
+
+// PBI 711: while the open factory PRs are at review_capacity, a cell whose item has no open factory PR finishes its
+// stage and ends its claim at the next stage boundary, as under a drain.
+describe("leaseAnswer at review capacity", () => {
+  const none = { kill: false, pause: false, restart: false, stopRun: false, drain: false };
+
+  test("tells a cell with no open factory PR to carry on and end its claim at the next stage boundary", () => {
+    assert.deepEqual(leaseAnswer({ ...none, reviewCapped: true }), { stop: false, restarting: true, mainRed: false });
+  });
+
+  test("a pause still tells the cell to stop", () => {
+    assert.deepEqual(leaseAnswer({ ...none, reviewCapped: true, pause: true }), { stop: true, restarting: false, mainRed: false });
+  });
+});

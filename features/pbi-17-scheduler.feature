@@ -5,6 +5,9 @@ Feature: Scheduler, launcher and overrides
   wait behind that brake. Operators steer it with overrides: the kill switch stops every running cell, and
   stopping a run holds its item until someone re-queues it.
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them.
+  PBI 711 replaced the waiting-count brake: review capacity now counts open factory PRs, and each item with one
+  keeps a WIP slot until it closes. Its scenarios replaced the ones here in which an answered item, an item back from
+  requested changes, or a queued item after a timeout started while the brake was on.
 
   Background:
     Given a fresh factory database with WIP 1 and a review capacity of 3
@@ -39,38 +42,6 @@ Feature: Scheduler, launcher and overrides
     And item "B" is queued
     When the scheduler ticks
     Then no cell starts
-
-  @ac-2
-  Scenario: An answered item still starts while the brake is on
-    Given item "S" waits for a sign-off that has been answered
-    And item "N" waits for an unanswered question
-    And item "R" is in review
-    And item "X" waits for an unanswered sign-off
-    And item "B" is queued
-    When the scheduler ticks
-    Then a cell starts for item "S"
-    And item "B" is "Queued"
-
-  @ac-2
-  Scenario: An item back from requested changes starts ahead of new work while the brake is on
-    Given item "S" waits for an unanswered sign-off
-    And item "N" waits for an unanswered question
-    And item "R" is in review
-    And item "B" is queued and ranked first
-    And item "C" is queued to address requested changes
-    When the scheduler ticks
-    Then a cell starts for item "C"
-    And item "B" is "Queued"
-
-  @ac-2
-  Scenario: When a waiting item times out, the count drops and a queued item starts
-    Given item "S" waits for an unanswered sign-off asked 6 days ago
-    And item "N" waits for an unanswered question
-    And item "R" is in review
-    And item "B" is queued
-    When the scheduler ticks
-    Then item "S" is "Abandoned"
-    And a cell starts for item "B"
 
   @ac-3
   Scenario Outline: The kill switch stops every running cell and starts nothing
