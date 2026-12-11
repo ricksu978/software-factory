@@ -313,7 +313,10 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
     const stop = () => {
       if (grace) return;
       kill("SIGTERM");
+      // Left armed once the command ends, which its shell's exit may do before a process that ignores SIGTERM has
+      // gone; unref'd so it doesn't hold the cell open. kill ignores a group that has already gone.
       grace = setTimeout(() => kill("SIGKILL"), STOP_GRACE_MS);
+      grace.unref();
     };
     const timer = setTimeout(() => { stopped = true; stop(); }, Math.min(limitMs, MAX_TIMER_MS));
     // PBI 437: a run whose caller is gone is stopped as one at its limit is, its whole group.
@@ -321,14 +324,52 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
     else signal?.addEventListener("abort", stop, { once: true });
     const done = (code: number, extra = "") => {
       clearTimeout(timer);
-      clearTimeout(grace);
       signal?.removeEventListener("abort", stop);
       const all = `${Buffer.concat(stdout).toString()}${Buffer.concat(stderr).toString()}${extra}`;
       resolve({ code, out: all.slice(-2000), all, stopped });
     };
-    child.on("error", (e) => done(1, e.message));
-    child.on("close", (code) => done(code === 0 && (stopped || overflow) ? 1 : code ?? 1));
+    let ended = false;
+    const end = (code: number | null) => {
+      if (ended) return;
+      ended = true;
+      done(code === 0 && (stopped || overflow) ? 1 : code ?? 1);
+    };
+    child.on("error", (e) => { ended = true; done(1, e.message); });
+    child.on("close", end);
+    // PBI 503: the command ends when its shell exits. A process it left running, such as a server a test run started,
+    // may hold its output open for good, so once the shell has exited sh reads what's left for OUTPUT_DRAIN_MS, then
+    // lets the output go. The process's group is stopped when the cell exits.
+    child.on("exit", (code) => {
+      if (child.pid !== undefined) leftGroups.add(child.pid);
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        end(code);
+      }, OUTPUT_DRAIN_MS).unref();
+    });
   });
+}
+
+/** How long sh reads a command's output after its shell exits, for what a process it left running still holds (PBI 503). */
+const OUTPUT_DRAIN_MS = 500;
+/** The process groups of the commands sh ran, any of which may hold a process the command left running (PBI 503). */
+const leftGroups = new Set<number>();
+
+/**
+ * PBI 503: stops what the commands sh ran left running, each command's whole process group, as the cell exits. In a
+ * container tini is process 1 and the cell is its child, so tini exits when the cell does and the container's PID
+ * namespace goes with it, taking any leftover along. A cell run outside a container has no such end, so this is what
+ * stops its leftovers there, and it runs in a container too.
+ */
+export function stopLeftovers(): void {
+  for (const pid of leftGroups) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // The group has already gone.
+    }
+  }
+  leftGroups.clear();
 }
 
 /**
