@@ -944,17 +944,22 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [bug, s]);
   });
 
-  test("while a break on main stands, even one that drains nothing, a Start now item gets no slot over the limit (PBI 712)", async () => {
+  test("a break that drains nothing holds back no Start now item: the bug item takes the free slot, and Start now goes over the limit (PBI 712)", async () => {
     const s = await item("1", "Queued");
     await override("start_now", s);
     const bug = await item("2", "Queued");
     await standingBreak(bug, false);
     await run();
-    assert.deepEqual(started.map((e) => e.ITEM_ID), [bug]);
-    assert.equal((await state(s)).state, "Queued");
-    await db.pool.query("update main_break set cleared_at = now()");
-    await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [bug, s]);
+  });
+
+  test("a break with no item charged drains nothing, so a Start now item still goes over the limit (PBI 712)", async () => {
+    await item("0", "InProgress", live());
+    const s = await item("1", "Queued");
+    await override("start_now", s);
+    await standingBreak(null, false);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [s]);
   });
 
   test("a Start now start that fails ends the tick's starts, so nothing else is claimed that tick (PBI 712)", async () => {

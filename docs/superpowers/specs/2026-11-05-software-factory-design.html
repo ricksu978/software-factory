@@ -1089,6 +1089,16 @@ stateDiagram-v2
 
     then every other item (PBI 514).
 
+    While its Start now holds,
+
+    a Start now item is claimed on the next tick each time it is claimable,
+
+    even when every WIP slot is taken.
+
+    It still counts toward the WIP limit,
+
+    so no other item is claimed until the items in flight are fewer than the current WIP.
+
     Among the bug items,
 
     and among the rest,
