@@ -56,6 +56,9 @@ export type FloorData = {
   /** PBI 337: every Failed item, oldest failure first. Absent from an API older than PBI 337. */
   failed?: FailedRow[];
   waitingCount: number;
+  /** PBI 711: the factory's own open PRs, which review capacity caps. Absent from an API older than PBI 711. */
+  openPrs?: number;
+  /** The review capacity, set against openPrs. */
   capacity: number;
   /** The factory-wide overrides in force. */
   factory: { kind: string; reason: string }[];
