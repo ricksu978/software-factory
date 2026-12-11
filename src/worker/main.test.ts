@@ -101,8 +101,9 @@ describe("the worker lock", dbTest, () => {
     const w = await start(one.d);
     await until("the worker ticks", () => ticks(w) > 0);
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("lost")]);
+    // A tick's own pg_locks check can beat the connection's news, as Postgres may drop the lock from pg_locks first.
     await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message)
-      && (e.heardBy === "error" || e.heardBy === "end"));
+      && (e.heardBy === "error" || e.heardBy === "end" || e.heardBy === "pg_locks"));
     const n = ticks(w);
     await sleep(200);
     assert.equal(ticks(w), n);
@@ -238,7 +239,8 @@ describe("the worker lock", dbTest, () => {
       return emit.call(this, e, ...a);
     };
     try {
-      const w = await start(one.d);
+      // No tick is due after the first, so no tick's pg_locks check can beat the connection's end to the worker.
+      const w = await start({ ...one.d, tickMs: 60_000 });
       await until("the worker ticks", () => ticks(w) > 0);
       [quiet] = await lockPids("ended");
       await db.pool.query("select pg_terminate_backend($1)", [quiet]);

@@ -37,6 +37,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { HEARD_BY, LOCK_CHECK_MS, LostLock, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { NOTE } from "../../src/bdd/repeat.ts";
+import { inTurn } from "../../src/bdd/ahead.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
@@ -199,18 +200,14 @@ function faultRun(fault: Fault, args: string[]): Run {
   }
   // The scenario's own fault first, then the others.
   const order = [fault, ...FAULTS.filter((f) => f !== fault)];
-  // The environment as it is now, while this scenario runs. The later scripts start while this worker runs other
-  // scenarios, and some of those change process.env for their own length, as PBI 215's, 399's, 437's and 550's steps
-  // put a fake npm first on PATH. Read then, a later script would start under that scenario's environment (PBI 571).
-  const base = { ...process.env };
-  const all = (async () => {
-    for (const f of order) {
-      // A script that couldn't start leaves its error as its output, so the scenario that reads it fails on it.
-      const r = await startRepeat(args, { fault: f, base }).catch((e: unknown): Result => ({ code: null, signal: null, out: String(e) }));
-      writeFileSync(join(dir, `${f}.json.tmp`), JSON.stringify(r));
-      renameSync(join(dir, `${f}.json.tmp`), join(dir, `${f}.json`));
-    }
-  })();
+  // Each script starts under the environment as it is now, not as it is when its turn comes (src/bdd/ahead.ts).
+  const all = inTurn(order, (f, base) =>
+    // A script that couldn't start leaves its error as its output, so the scenario that reads it fails on it.
+    startRepeat(args, { fault: f, base }).catch((e: unknown): Result => ({ code: null, signal: null, out: String(e) })),
+  (f, r) => {
+    writeFileSync(join(dir, `${f}.json.tmp`), JSON.stringify(r));
+    renameSync(join(dir, `${f}.json.tmp`), join(dir, `${f}.json`));
+  });
   startedHere.push(all);
   return readAhead(join(dir, `${fault}.json`));
 }
