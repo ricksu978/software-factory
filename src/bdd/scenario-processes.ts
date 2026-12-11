@@ -31,29 +31,59 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The processes this cucumber worker's scenario has started and that haven't exited. */
 const kept = new Set<ChildProcess>();
 
-/** The start time /proc gives `pid`, in clock ticks since boot, or "" where there's no /proc or no such process. */
-function startTime(pid: number): string {
+/**
+ * How the run reads a process's details (PBI 720). On Linux they come from /proc. On Windows there's no /proc, and the
+ * start time comes from Windows' own record of the process. Tests hand in a reader of their own to read them the way
+ * either platform does.
+ */
+export interface ProcessReader {
+  /** The platform whose way of reading process details this reader follows. */
+  platform: "linux" | "win32";
+  /** The text of /proc/<pid>/stat, or undefined where there's no /proc or no such process. */
+  procStat(pid: number): string | undefined;
+  /** The time Windows gives as `pid`'s start, as it reports it, or undefined where it can't be read. */
+  windowsStartTime(pid: number): string | undefined;
+}
+
+function readProcStat(pid: number): string | undefined {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+    return readFileSync(`/proc/${pid}/stat`, "utf8");
   } catch {
-    return "";
+    return undefined;
   }
 }
 
+/** Windows' start time for `pid`. Not yet read: gives undefined. */
+function readWindowsStartTime(_pid: number): string | undefined {
+  return undefined;
+}
+
+/** The reader for the machine this runs on. */
+export const systemReader: ProcessReader = {
+  platform: process.platform === "win32" ? "win32" : "linux",
+  procStat: readProcStat,
+  windowsStartTime: readWindowsStartTime,
+};
+
+/** The start time /proc gives `pid`, in clock ticks since boot, or "" where there's no /proc or no such process. */
+function startTime(pid: number, reader: ProcessReader = systemReader): string {
+  const stat = reader.procStat(pid);
+  if (stat === undefined) return "";
+  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+}
+
 /** Whether a process with `pid` is running: it exists and isn't a zombie waiting to be reaped. */
-export function running(pid: number): boolean {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+export function running(pid: number, reader: ProcessReader = systemReader): boolean {
+  const stat = reader.procStat(pid);
+  if (stat !== undefined) {
     const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
     return state !== "Z" && state !== "X";
-  } catch {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code === "EPERM";
-    }
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -63,7 +93,7 @@ const exited = (child: ChildProcess) => child.exitCode !== null || child.signalC
  * Keeps `child`, a process the running scenario started, so it's ended with the scenario, and lists it in the run's
  * directory when `env` names one, so the run ends it should the scenario not.
  */
-export function keepProcess(child: ChildProcess, env: NodeJS.ProcessEnv = process.env): void {
+export function keepProcess(child: ChildProcess, env: NodeJS.ProcessEnv = process.env, reader: ProcessReader = systemReader): void {
   const pid = child.pid;
   if (pid === undefined || exited(child)) return;
   kept.add(child);
@@ -71,7 +101,7 @@ export function keepProcess(child: ChildProcess, env: NodeJS.ProcessEnv = proces
   const listed = dir ? join(dir, String(pid)) : undefined;
   if (listed) {
     try {
-      writeFileSync(listed, startTime(pid));
+      writeFileSync(listed, startTime(pid, reader));
     } catch {
       // The run's directory is gone, so the run has ended. The scenario still ends the process.
     }
@@ -125,7 +155,9 @@ export async function endScenarioProcesses(o = { graceMs: STOP_GRACE_MS, killMs:
  * Kills every process still listed in the run's directory `dir` that is still the process listed, waits up to `waitMs`
  * for each to be gone, and removes the directory. Gives the process ids of any still running when it gave up.
  */
-export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Promise<number[]> {
+export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?: ProcessReader } = {}): Promise<number[]> {
+  const reader = o.reader ?? systemReader;
+  const waitMs = o.waitMs ?? KILL_MS;
   let listed: string[] = [];
   try {
     listed = readdirSync(dir).filter((f) => /^\d+$/.test(f));
@@ -141,7 +173,7 @@ export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Pro
     } catch {
       continue;
     }
-    if (!running(pid) || startTime(pid) !== started) continue;
+    if (!running(pid, reader) || startTime(pid, reader) !== started) continue;
     try {
       process.kill(pid, "SIGKILL");
       ours.push(pid);
@@ -149,12 +181,25 @@ export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Pro
       // gone already
     }
   }
-  const end = Date.now() + o.waitMs;
-  let left = ours.filter(running);
+  const end = Date.now() + waitMs;
+  let left = ours.filter((pid) => running(pid, reader));
   while (left.length > 0 && Date.now() < end) {
     await sleep(50);
-    left = left.filter(running);
+    left = left.filter((pid) => running(pid, reader));
   }
   rmSync(dir, { recursive: true, force: true });
   return left;
+}
+
+/**
+ * The run-end sweep `npm run bdd` runs once cucumber-js has ended: endRunProcesses on `dir`, writing what it has to say
+ * about the processes it left running to `write`.
+ */
+export async function sweepRunProcesses(
+  dir: string,
+  o: { waitMs?: number; reader?: ProcessReader; write?: (text: string) => void } = {},
+): Promise<void> {
+  const write = o.write ?? ((text: string) => void process.stderr.write(text));
+  const left = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader });
+  if (left.length > 0) write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
 }

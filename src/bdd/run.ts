@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
-import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
+import { RUN_PROCESSES, sweepRunProcesses } from "./scenario-processes.ts";
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
 const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
@@ -82,8 +82,7 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     if (guard.pid === undefined) rmSync(registry, { recursive: true, force: true });
     guard.stdin?.end();
     for (const [s, h] of handlers) process.off(s, h);
-    const left = await endRunProcesses(listed);
-    if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
+    await sweepRunProcesses(listed);
   }
 }
 
