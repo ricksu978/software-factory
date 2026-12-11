@@ -3,8 +3,8 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
   Since PBI 364, a stage after sign-off can ask to change a locked feature file. The item then moves from
   InProgress to FeatureChangeRequest, where it waits on the Product Owner to approve the change or ask for changes
   (PBI 365). With this item it waits on a person as an item in SignOff does (spec §5), with one difference: it is
-  never abandoned for waiting. It holds no WIP slot, so another item can start in its place. It counts toward
-  review capacity, so no new work starts while too many items wait on a person. The factory comments a reminder on
+  never abandoned for waiting. It holds no WIP slot, so another item can start in its place. It counts as waiting
+  on a person, and toward review capacity only while its PR is open (PBI 711). The factory comments a reminder on
   the PBI 2 days and 4 days after the item moved to FeatureChangeRequest, once each. No reminder says the item will
   be abandoned, because however long it waits, it stays in FeatureChangeRequest until the owner decides, or until
   a person merges or closes its PR, removes its label or closes the item. The clock starts when the item moved to
@@ -31,10 +31,10 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       And item "482" is "FeatureChangeRequest"
       And Floor shows "1 waiting."
 
-  Rule: An item in FeatureChangeRequest counts toward review capacity
+  Rule: An item in FeatureChangeRequest counts as waiting, and with no open PR it neither keeps a slot nor fills review capacity
 
     @ac-1 @db
-    Scenario: With review capacity reached by an item in FeatureChangeRequest and two others, no queued item starts
+    Scenario: An item in review keeps the only slot, so no queued item starts, while the items in FeatureChangeRequest and SignOff only count as waiting
       Given a factory with WIP 1 and a review capacity of 3
       And item "482" moved to FeatureChangeRequest 1 hour ago
       And item "S" waits for an unanswered sign-off
@@ -46,7 +46,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       And Floor shows "3 waiting."
 
     @ac-1 @db
-    Scenario: Each item in FeatureChangeRequest counts once toward review capacity
+    Scenario: Each item in FeatureChangeRequest counts once as waiting, and neither keeps a queued item from starting
       Given a factory with WIP 1 and a review capacity of 3
       And item "482" moved to FeatureChangeRequest 1 hour ago
       And item "483" moved to FeatureChangeRequest 2 hours ago
@@ -56,7 +56,7 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
       And Floor shows "2 waiting."
 
     @ac-1 @db
-    Scenario: An item whose request the owner has decided no longer counts, while one still waiting does
+    Scenario: An item whose request the owner has decided no longer counts as waiting, while one still waiting does
       Given a factory with WIP 1 and a review capacity of 3
       And item "482" moved to FeatureChangeRequest 3 hours ago, then the Product Owner approved the change and it is "Queued"
       And item "483" moved to FeatureChangeRequest 1 hour ago
