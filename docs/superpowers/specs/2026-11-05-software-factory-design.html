@@ -3622,6 +3622,8 @@ Feature: Export invoices to CSV
 
     and the scenario's later steps call that port.
 
+    The step reads the output of a process that exited only once all of it has arrived, since the exit can reach the step first (PBI 511).
+
     A step that starts a server in its own process does the same when the listen fails because the port is taken,
 
     and the server's start rejects then instead of ending the process.
