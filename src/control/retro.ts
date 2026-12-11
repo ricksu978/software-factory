@@ -24,6 +24,11 @@
 // as a call, and the Retro is tried again. A Retro that has made MAX_TRIES calls that failed or couldn't be read, a
 // usage limit's not counted, is given up: it stays unrecorded, is never due again, and the worker's log says so. A
 // given-up Retro doesn't wait, so the item's next close, after a reopen, queues a new one.
+//
+// PBI 710: only an item that ran a stage gets a Retro. One whose runs hold readiness checks and no stage attempt, no
+// stage_run row, has nothing to look back on: it still closes at its final stage, but no Retro is queued for it. A Retro
+// queued for such an item before this rule is settled by the next sweep with no agent call: recorded as done with no
+// body and marked filed, so nothing is filed or commented on, and the item page shows its Retro as none.
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
@@ -87,15 +92,24 @@ export function retryDelayMs(tries: number): number {
   return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, tries - 1));
 }
 
+/** A SQL condition, true when the item whose id `itemRef` names ran at least one stage attempt in any run (PBI 710). */
+export const ranAStageSql = (itemRef: string) =>
+  `exists (select 1 from stage_run s join run u on u.id = s.run_id where u.item_id = ${itemRef})`;
+
+/** Whether the item ran at least one stage attempt, a stage_run row, in any of its runs (PBI 710). */
+export async function ranAStage(c: pg.Pool | pg.PoolClient, itemId: string): Promise<boolean> {
+  return (await c.query<{ ran: boolean }>(`select ${ranAStageSql("$1")} as ran`, [itemId])).rows[0].ran;
+}
+
 /**
- * Stores the item's final stage and, unless `retro` is false, queues its Retro due at `at`, on the caller's
- * transaction. An item that already has a final stage is left as it is, so a close handled twice queues one Retro.
+ * Stores the item's final stage and, unless `retro` is false or the item ran no stage (PBI 710), queues its Retro due
+ * at `at`, on the caller's transaction. An item that already has a final stage is left as it is, so a close handled twice queues one Retro.
  * True when this call closed it.
  */
 export async function recordClose(c: pg.PoolClient, itemId: string, final: FinalStage, at: Date | null, retro = true): Promise<boolean> {
   const r = await c.query("update item set final_stage = $2 where id = $1 and final_stage is null", [itemId, final]);
   if (r.rowCount === 0) return false;
-  if (retro) {
+  if (retro && (await ranAStage(c, itemId))) {
     await c.query(
       "insert into retro (item_id, queued_at, due_at) values ($1, coalesce($2, now()), coalesce($2, now())) on conflict do nothing",
       [itemId, at],
@@ -124,20 +138,29 @@ export async function settleFinalStage(
   if (from !== to) await c.query("update item set final_stage = $2 where id = $1", [itemId, final]);
 }
 
-type Due = { id: string; item_id: string; title: string; tries: number; misses: number };
+type Due = { id: string; item_id: string; title: string; tries: number; misses: number; ran: boolean };
 
 /** Runs every queued Retro due at `now()`. A failed or unreadable call or a usage limit leaves it queued for later. */
 export async function runDueRetros(d: Pick<RetroDeps, "pool" | "agent" | "model" | "now" | "records">): Promise<void> {
   // A missed call is one that failed or couldn't be read. A usage limit isn't the Retro's fault, and doesn't count.
   const due = (await d.pool.query<Due>(
     `select r.id, r.item_id, i.title, r.tries,
-       (select count(*)::int from retro_call k where k.retro_id = r.id and k.outcome in ('failed', 'unreadable')) as misses
+       (select count(*)::int from retro_call k where k.retro_id = r.id and k.outcome in ('failed', 'unreadable')) as misses,
+       ${ranAStageSql("r.item_id")} as ran
      from retro r join item i on i.id = r.item_id
      where r.recorded_at is null and r.given_up_at is null and r.due_at <= $1 order by r.due_at, r.queued_at`, [d.now()],
   )).rows;
   for (const r of due) {
     // Each Retro reads the clock for itself, since the calls before it in this sweep may have taken minutes.
     const now = d.now();
+    if (!r.ran) {
+      // PBI 710: queued before only items that ran a stage got one. Nothing to look back on, so no call: it is recorded
+      // as done with no body, and filed, so the filing sweep files and comments nothing.
+      await d.pool.query(
+        "update retro set recorded_at = $2, filed_at = $2 where id = $1 and recorded_at is null and given_up_at is null", [r.id, now],
+      );
+      continue;
+    }
     // Claimed by moving its due time past the call, so no other sweep runs it meanwhile.
     const claimed = await d.pool.query(
       "update retro set due_at = $3 where id = $1 and recorded_at is null and given_up_at is null and due_at <= $2",
@@ -204,10 +227,10 @@ export async function finalStageOf(c: pg.Pool | pg.PoolClient, itemId: string): 
   return (await c.query<{ final_stage: FinalStage | null }>("select final_stage from item where id = $1", [itemId])).rows[0]?.final_stage ?? null;
 }
 
-/** The Retros recorded for the item, oldest first. */
+/** The Retros recorded for the item, oldest first. One settled with no call (PBI 710) holds nothing, and isn't one. */
 export async function retrosOf(c: pg.Pool | pg.PoolClient, itemId: string): Promise<Retro[]> {
   return (await c.query<{ body: Retro }>(
-    "select body from retro where item_id = $1 and recorded_at is not null order by recorded_at, queued_at", [itemId],
+    "select body from retro where item_id = $1 and recorded_at is not null and body is not null order by recorded_at, queued_at", [itemId],
   )).rows.map((r) => r.body);
 }
 
