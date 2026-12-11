@@ -1109,6 +1109,13 @@ A task that touches one of them follows this section and does not restate it.
       so only the scenarios listed after the last summary but one,
       the outer run's, are named (PBI 567).
       A log with one cucumber run names all it lists, as before.
+      When the log ends partway through a run, before its summary prints,
+      that unfinished run counts as the last and its listed scenarios are named.
+      When GitHub cut the job off, its log holding `##[error]The operation was canceled.`
+      or the line saying the job exceeded the maximum execution time,
+      and no scenario is listed after the last summary,
+      that summary may be a nested run's printed before the outer run ended,
+      so no cucumber scenario is named rather than the nested run's.
       It drops GitHub's timestamps and the reporters' colours first.
       A failed `run:` line's reason names the tests on a line of its own before the output,
       `exit N. Failing tests: "a", "b".`,
