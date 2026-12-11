@@ -965,33 +965,77 @@ stateDiagram-v2
 
     <li><b>Waiting on people.</b>
 
-    An item that waits for a person holds no slot,
+    An item that waits on a question or sign-off holds no slot,
 
     so the WIP number alone doesn't bound the work landing on people.
 
-    In every concurrency mode the scheduler starts no new item while the items waiting on a person reach <code>review_capacity</code>,
+    In every concurrency mode <code>review_capacity</code>,
 
-    default 3.
+    default 3,
 
-    Those are items whose question or sign-off is still unanswered,
+    caps the factory's own open PRs (PBI 711).
 
-    items in FeatureChangeRequest (PBI 366),
+    An open factory PR is the PR recorded on an item's open run that hasn't merged,
 
-    plus factory PRs waiting on a reviewer.
+    while the item is still live.
 
-    An item whose answer has arrived can always resume,
+    A pull request a person opened is on no run,
 
-    so answering never stalls the line.
+    so it never counts,
 
-    A priority-1 item,
+    and nor does an item in SignOff whose question is unanswered.
 
-    its own priority or one it inherits,
+    Each item with an open factory PR keeps one WIP slot until its PR closes,
 
-    gets past this brake too,
+    whether a cell works on it right now or not,
 
-    so what matters most is never kept waiting by it,
+    so the slot goes to no other item while the PR waits on a reviewer or on CI.
 
-    as #305 and #317 were on 2026-11-15 (PBI 320).
+    Once that item can be claimed,
+
+    it takes its slot on the next tick.
+
+    With more open factory PRs than slots,
+
+    the slots go first to the PR items with work to do now or waiting only on CI,
+
+    then to those waiting on a person,
+
+    each in claim order with the final-stage group left out.
+
+    An item a PR item depends on is PR work too:
+
+    it takes a slot in that order while it can be claimed,
+
+    and is claimed at review capacity.
+
+    A PR item that depends on an item the factory holds keeps no slot of its own meanwhile,
+
+    so neither waits on the other.
+
+    While the open factory PRs are below <code>review_capacity</code>,
+
+    the slots not kept for PR items take work as usual,
+
+    new items included.
+
+    While they're at or over it,
+
+    only PR work goes on.
+
+    No other item is claimed,
+
+    whether its run has started or not,
+
+    a priority-1 item included.
+
+    A cell working on any other item is told on its lease renewal to finish its stage and end its claim at the next stage boundary,
+
+    as under a drain.
+
+    A standing break's bug item is the one exception (PBI 562):
+
+    it is claimed ahead of the slots kept for PR work.
 
     Floor shows the count beside the WIP number.
 
@@ -1073,9 +1117,7 @@ stateDiagram-v2
 
     and marks each waiting bug item as coming first as a bug item (PBI 491).
 
-    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over,
-
-    and the next item in line is claimed instead,
+    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
 
     until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
 
@@ -1084,6 +1126,10 @@ stateDiagram-v2
     since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
+
+    An item with an open factory PR keeps its slot while it's passed over,
+
+    so its slot goes to no other item (PBI 711).
 
     An item that a final-stage item depends on,
 
@@ -3211,9 +3257,9 @@ Feature: Export invoices to CSV
 
     with one difference: it is never abandoned for waiting (PBI 366).
 
-    It holds no WIP slot,
+    It holds no WIP slot unless its PR is open,
 
-    and it counts toward <code>review_capacity</code> (§5).
+    and only an open PR counts toward <code>review_capacity</code> (§5, PBI 711).
 
     The factory comments a reminder on the PBI 2 days and 4 days after the item moved to FeatureChangeRequest,
 
