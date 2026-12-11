@@ -49,7 +49,7 @@ function ctx(world: object): Ctx {
 
 const pool = () => need().pool;
 
-Before({ tags: "@pbi-453", ...long }, async function () {
+Before({ tags: "@pbi-453 or @pbi-710", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   // The control plane's own backlog source has a fixed address, so the database is cleared for it, as PBI 89's own
@@ -60,7 +60,7 @@ Before({ tags: "@pbi-453", ...long }, async function () {
   await startControlPlane(this);
 });
 
-After({ tags: "@pbi-453", ...long }, async function () {
+After({ tags: "@pbi-453 or @pbi-710", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -147,14 +147,14 @@ function page(world: object): El {
 const headings = (root: El) => JSON.stringify(all(root).filter((e) => level(e) > 0).map(text));
 
 /** The item page's Retro section. */
-function retro(world: object): El {
+export function retro(world: object): El {
   const root = page(world);
   const s = after(root, "Retro");
   assert.ok(s, `the item page has no "Retro" heading: its headings are ${headings(root)}`);
   return s;
 }
 
-const short = (e: El) => JSON.stringify(text(e).slice(0, 1200));
+export const short = (e: El) => JSON.stringify(text(e).slice(0, 1200));
 
 /** The part of the Retro section under its "What went well" or "What can be improved" heading. */
 function under(world: object, name: string): El {
