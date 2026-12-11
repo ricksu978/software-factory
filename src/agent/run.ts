@@ -60,8 +60,49 @@ const PM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--dir", "--cwd", "--filter"
 /** Shell words that start a loop or a test of a condition: a command holding one is the agent's own wait, not a run. */
 const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi", "elif", "else"]);
 
-/** A command with its quoted strings emptied and its fd redirections such as `2>&1` and `&>` taken out. */
-const bare = (command: string) => command
+/**
+ * A shell run with `-c` and the quoted string it runs, its options before: `bash -lc "..."`, `/bin/sh -c '...'`,
+ * `bash -o pipefail -c "..."`, `bash -euo pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster
+ * such as `-l` or `+e`, one ending in `o` or `O`, such as `-o`, `+O` or `-euo`, with the option name it takes, a long option such as `--login`, or
+ * `--rcfile` or `--init-file` with the file it takes.
+ */
+const WRAPPER = /(?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh\s+(?:(?:[-+][A-Za-z]*[oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
+const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
+
+/**
+ * PBI 509: a command with each `bash -c`, `sh -c` or `zsh -c` call in it, outside quotes, put as its quoted string in
+ * parentheses, so `bash -c "npm run bdd &"` reads as `( npm run bdd & )`: the program and any `&` or `nohup` the shell
+ * runs are the command's own. A shell call inside the quoted string is unwrapped too.
+ */
+export function unwrapShells(command: string): string {
+  let out = "";
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i]!;
+    if (i === 0 || /[\s;&|(]/.test(command[i - 1]!)) {
+      WRAPPER.lastIndex = i;
+      const m = WRAPPER.exec(command);
+      if (m) {
+        // Taken before the call inside, which moves WRAPPER's lastIndex.
+        i = WRAPPER.lastIndex;
+        const q = m[1]!;
+        const inner = q.startsWith("'") ? q.slice(1, -1) : q.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
+        out += `( ${unwrapShells(inner)} )`;
+        continue;
+      }
+    }
+    let end = i + 1;
+    if (ch === "'") { const j = command.indexOf("'", i + 1); end = j < 0 ? command.length : j + 1; }
+    else if (ch === '"') { DOUBLE_QUOTED.lastIndex = i; DOUBLE_QUOTED.exec(command); end = DOUBLE_QUOTED.lastIndex; }
+    else if (ch === "\\") end = i + 2;
+    out += command.slice(i, end);
+    i = end;
+  }
+  return out;
+}
+
+/** A command with its shell calls unwrapped, its quoted strings emptied and its fd redirections such as `2>&1` and `&>` taken out. */
+const bare = (command: string) => unwrapShells(command)
   .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''")
   .replace(/\d*>&\d*-?|&>>?|>&/g, " > ");
 
@@ -115,7 +156,8 @@ function runsTests(words: string[]): boolean {
 /**
  * PBI 437: whether a command is a test run, by the program each of its simple commands runs, such as `npm test`,
  * `npm run bdd`, `npx cucumber-js` or `pytest`. A command holding a loop, such as the agent's own `until grep ...` wait
- * on a log, is the agent's, as is one that only names a test file, such as `tail -f /tmp/test.log`.
+ * on a log, is the agent's, as is one that only names a test file, such as `tail -f /tmp/test.log`. PBI 509: a run inside
+ * `bash -c`, `sh -c` or `zsh -c` is read by its quoted command's program, so `bash -c "npm run bdd"` is a test run.
  */
 export function isTestRun(command: string): boolean {
   const segs = segments(command);

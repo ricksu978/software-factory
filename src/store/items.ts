@@ -248,9 +248,12 @@ const PR_ORDER = orderBy(false);
 // $1 is the items passed over while CI on their stage's commit still runs (PBI 515), which the claim's order skips.
 // $2 is `bugOnly` (PBI 562): while main is red, only the bug item of a break that still stands is claimable.
 // $3 is `only` (PBI 711): null, or the only items that may be claimed, as the scheduler claims a PR item into its kept slot.
+// $4 is `startNowOnly` (PBI 712): only an item marked Start now is claimable, for a cell over the WIP limit. Start now
+// never gets an item past a hold, a blocker, CI it waits on or a red main.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
        and ($3::uuid[] is null or i.id = any($3::uuid[]))
+       and (not $4 or ${START_NOW})
        and (i.state = 'Queued' or ${ANSWERED})
      ${ORDER}`;
 
@@ -444,15 +447,18 @@ function decMid(a: string, b: string): string {
 export async function nextUp(
   c: pg.Pool | pg.PoolClient, limit: number, opts: ClaimFilter = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $4`,
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $5`,
     [...claimParams(opts), limit])).rows;
 }
 
-/** Which items a claim may pick: main-red bug-only claims, the items it passes over, and the only ones it may pick. */
-export type ClaimFilter = { bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string> };
+/**
+ * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, and
+ * Start now claims over the WIP limit (PBI 712).
+ */
+export type ClaimFilter = { bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean };
 
 const claimParams = (o: ClaimFilter) =>
-  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only]];
+  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false];
 
 /**
  * PBI 711: an item with an open factory PR. Its open run records the PR the factory opened for it, which hasn't merged,
@@ -524,7 +530,7 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
  * With `only`, only those items can be claimed (PBI 711). With `bugOnly`, only the bug item of a standing break is
- * claimed (PBI 562).
+ * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712).
  */
 export async function claimNext(
   c: pg.PoolClient, owner: string, now: Date, opts: ClaimFilter = {},

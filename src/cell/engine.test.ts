@@ -3766,3 +3766,80 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
     assert.ok(!messages.some((m) => m.includes("The agent rewrote")), "no attempt says the agent rewrote the person's commit");
   });
 });
+
+// PBI 807: Open PR pushes its head before the Definition of Done check, and a `ci:` line is judged by CI on that head.
+describe("Open PR's Definition of Done on CI (PBI 807)", () => {
+  const CI_DOD = "- [ ] Tests pass. `run: echo ran >> ran.log` `ci: ci`\n";
+  const atOpenPr = (o: { prNumber?: number | null; ci: (sha: string) => "pending" | "success" | "failure"; ciWait?: (head: string) => CellContext["ciWait"] }) => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: o.prNumber ?? null } });
+    h.deps.policies.dod = policy("dod", CI_DOD);
+    const conclusion = (sha: string) => o.ci(sha);
+    h.deps.api.checks = async (sha) => {
+      h.calls.push({ route: "/checks", body: { sha, origin: git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH) } });
+      const c = conclusion(sha);
+      return c === "failure" ? { status: "failure", failedChecks: [{ name: "ci", url: "https://ci/9", log: "boom" }] } : { status: c, failedChecks: [] };
+    };
+    h.deps.api.ciChecks = async (sha) => {
+      const pushed = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH) === sha;
+      return pushed ? [{ name: "ci", conclusion: conclusion(sha), url: "https://ci/9", failingTests: [], completedAt: new Date(0).toISOString() }] : null;
+    };
+    if (o.ciWait) h.deps.ctx.ciWait = o.ciWait(git(h.dir, "rev-parse", "HEAD"));
+    return h;
+  };
+  const stored = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/policy-results" && c.body.stageId === "open-pr").map((c) => c.body);
+  const ran = (h: ReturnType<typeof harness>) => existsSync(join(h.dir, "ran.log"));
+
+  for (const prNumber of [null, 7]) {
+    test(`with ${prNumber === null ? "no PR" : "the PR open"}, open-pr pushes its head first and judges a ci: line by its check there, running no command`, async () => {
+      const h = atOpenPr({ prNumber, ci: () => "success" });
+      assert.equal(await h.run(), "done");
+      const [dod] = stored(h);
+      assert.ok(dod, "open-pr checked no Definition of Done");
+      assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), dod.checkedSha);
+      const firstRead = h.calls.find((c) => c.route === "/checks")!;
+      assert.equal(firstRead.body.origin, dod.checkedSha, "CI was read before the head was pushed");
+      assert.ok(h.calls.indexOf(firstRead) < h.calls.findIndex((c) => c.route === "/policy-results" && c.body.stageId === "open-pr"));
+      assert.deepEqual(dod.verdicts.map((v: any) => [v.status, v.reason]), [["passed", 'CI check "ci" passed: https://ci/9']]);
+      assert.ok(!ran(h), "the line's command ran in the cell");
+    });
+  }
+
+  test("CI still running on the pushed head ends the claim before the Definition of Done check, charging nothing", async () => {
+    const h = atOpenPr({ ci: () => "pending" });
+    assert.equal(await h.run(), "stopped");
+    const head = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
+    const last = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").at(-1)!.body;
+    assert.equal(last.status, "stopped");
+    assert.equal(last.ciPending.sha, head);
+    assert.deepEqual(stored(h), []);
+    assert.ok(!h.routes().includes("/repo/openOrUpdatePr"), "a PR was opened before the Definition of Done held");
+    assert.ok(!ran(h));
+  });
+
+  test("the next claim, with the PR open, runs open-pr again from that CI read, and a failed check fails its line with its name and URL", async () => {
+    const h = atOpenPr({ prNumber: 7, ci: () => "failure", ciWait: (sha) => ({ stageId: "open-pr", sha, since: new Date().toISOString() }) });
+    await h.run();
+    const [dod] = stored(h);
+    assert.ok(dod, "open-pr checked no Definition of Done after the wait");
+    assert.deepEqual(dod.verdicts.map((v: any) => [v.status, v.reason]), [["failed", 'CI check "ci" failed: https://ci/9']]);
+    assert.ok(!ran(h), "the line's command ran in the cell");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!.body;
+    assert.match(failed.message, /^Definition of Done line 1 failed: .*CI check "ci" failed: https:\/\/ci\/9/);
+    assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
+  });
+
+  test("a line with only a run: command still runs it at open-pr", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: echo ran >> ran.log`\n");
+    assert.equal(await h.run(), "done");
+    assert.ok(ran(h), "the line's command didn't run");
+    assert.deepEqual(stored(h)[0].verdicts.map((v: any) => v.reason), ["exit 0"]);
+  });
+
+  test("a next claim whose CI on the waited head still runs 60 minutes after open-pr began waiting asks the pending-CI question", async () => {
+    const h = atOpenPr({ ci: () => "pending", ciWait: (sha) => ({ stageId: "open-pr", sha, since: new Date(Date.now() - 60 * 60_000).toISOString() }) });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
+  });
+});

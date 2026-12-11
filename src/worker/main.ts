@@ -158,6 +158,27 @@ export const LOCK_RETRY_MS = 15_000;
 export const LOCK_CHECK_MS = 5_000;
 
 /**
+ * How a worker heard that its lock connection closed (PBI 571): an error on the connection, a query on it that failed
+ * included; the connection's end; or Postgres no longer listing its session as holding the worker lock (PBI 435).
+ */
+export type LockNews = "error" | "end" | "pg_locks";
+/** Each way of hearing of a lost lock in words, as a run of `npm run bdd:repeat` reports it. */
+export const HEARD_BY: Record<LockNews, string> = {
+  error: "an error on its lock connection",
+  end: "the end of its lock connection",
+  pg_locks: "Postgres no longer listing its lock session as holding the worker lock",
+};
+
+/** The error a worker's `done` rejects with once its lock connection has closed, naming how it heard. */
+export class LostLock extends Error {
+  readonly heardBy: LockNews;
+  constructor(message: string, heardBy: LockNews) {
+    super(message);
+    this.heardBy = heardBy;
+  }
+}
+
+/**
  * The worker lock in pg_locks: a bigint advisory key has its high half in classid, its low half in objid and objsubid 1.
  * Advisory locks are per database but pg_locks lists the whole server's, so the row must be this database's.
  */
@@ -177,20 +198,20 @@ async function anyQueued(pool: pg.Pool): Promise<boolean> {
 /**
  * Opens the worker's lock connection, a client of its own with its pool's settings, outside the pool, so the pool never
  * hands it out or drops it. `onClose` is called once if the connection errors or ends before close() is called, or if
- * holds() finds Postgres no longer lists its session as holding the lock. The scheduler's claims run on it too (PBI
+ * holds() finds Postgres no longer lists its session as holding the lock, with why and the way it heard. The scheduler's claims run on it too (PBI
  * 582). Exported for its tests.
  */
-export async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string) => void) {
+export async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why: string, by: LockNews) => void) {
   const client = new pg.Client({ ...(pool.options as pg.ClientConfig), keepAlive: true, query_timeout: LOCK_CHECK_MS * 2 });
   let closing = false;
   let closed = false;
-  const lost = (why: string) => {
+  const lost = (why: string, by: LockNews) => {
     if (closing || closed) return;
     closed = true;
-    onClose(why);
+    onClose(why, by);
   };
-  client.on("error", (e) => lost(e.message));
-  client.on("end", () => lost("the connection ended"));
+  client.on("error", (e) => lost(e.message, "error"));
+  client.on("end", () => lost("the connection ended", "end"));
   await client.connect();
   // A claim's transaction and the check's query take turns on the connection, so the check's query never lands inside
   // a claim, where a failed statement would make it fail too.
@@ -235,7 +256,7 @@ export async function lockConnection(pool: pg.Pool, clock: Clock, onClose: (why:
         clock.clearTimeout(timer);
       }
       if (held === null) return true;
-      if (!held) lost("Postgres no longer lists its lock session as holding the worker lock");
+      if (!held) lost("Postgres no longer lists its lock session as holding the worker lock", "pg_locks");
       return held;
     },
     /**
@@ -333,9 +354,9 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     log.error(e.message);
     void halt().then(() => settle.reject(e), () => settle.reject(e));
   };
-  const lost = (why: string) => fail(state === "holding"
-    ? new Error(`the worker lost the worker lock: its lock connection closed (${why}), so it stops ticking and exits`)
-    : new Error(`the worker's lock connection closed while it stood by (${why}), so it exits`));
+  const lost = (why: string, by: LockNews) => fail(state === "holding"
+    ? new LostLock(`the worker lost the worker lock: its lock connection closed (${why}), so it stops ticking and exits`, by)
+    : new LostLock(`the worker's lock connection closed while it stood by (${why}), so it exits`, by));
   lock = await lockConnection(d.pool, clock, lost);
   const held = lock;
   // PBI 435: each step of a takeover is logged with the time on the worker's clock.
@@ -381,7 +402,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   const checkLater = () => {
     check = clock.setTimeout(() => held.check().then(() => {
       if (state === "holding") checkLater();
-    }, (e: Error) => lost(e.message)), LOCK_CHECK_MS);
+    }, (e: Error) => lost(e.message, "error")), LOCK_CHECK_MS);
   };
   const tryAgain = () => {
     retry = clock.setTimeout(() => {
@@ -391,7 +412,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
         try {
           got = await held.tryLock();
         } catch (e) {
-          return lost(e instanceof Error ? e.message : String(e));
+          return lost(e instanceof Error ? e.message : String(e), "error");
         }
         if (state !== "standby") return;
         if (!got) {

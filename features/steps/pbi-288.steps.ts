@@ -55,7 +55,7 @@ type Cookie = { name: string; value: string; attrs: Record<string, string | true
 export type Seen = { url: URL; method: string; status: number; headers: Headers; setCookies: Cookie[]; body: string };
 type Check = { status: number; body: string };
 
-type Bff = { child: ChildProcess; out: string; exit?: { code: number | null; signal: string | null } };
+type Bff = { child: ChildProcess; out: string; exit?: { code: number | null; signal: string | null }; closed?: boolean };
 
 export type Ctx = {
   provider?: Provider;
@@ -205,6 +205,8 @@ function spawnBff(c: Ctx, env: Record<string, string>): Bff {
   child.stdout!.setEncoding("utf8").on("data", (d: string) => (b.out += d));
   child.stderr!.setEncoding("utf8").on("data", (d: string) => (b.out += d));
   child.once("exit", (code, signal) => (b.exit = { code, signal }));
+  // "close" comes once the BFF has exited and its output has all arrived, which can be after "exit" (PBI 511).
+  child.once("close", () => (b.closed = true));
   c.bff = b;
   return b;
 }
@@ -257,6 +259,7 @@ export async function startBff(c: Ctx, pick: () => Promise<number> = freePort): 
       return {
         output: () => b.out,
         exited: () => b.exit !== undefined,
+        outputComplete: () => b.closed === true,
         listeningOn: () => {
           const m = listening.exec(b.out);
           return m ? Number(m[1]) : undefined;

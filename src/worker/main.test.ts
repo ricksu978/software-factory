@@ -11,7 +11,7 @@ import { createPool, withTx } from "../store/db.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type Worker, type WorkerDeps } from "./main.ts";
+import { HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
@@ -101,7 +101,9 @@ describe("the worker lock", dbTest, () => {
     const w = await start(one.d);
     await until("the worker ticks", () => ticks(w) > 0);
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("lost")]);
-    await assert.rejects(w.done, /lost the worker lock/);
+    // A tick's own pg_locks check can beat the connection's news, as Postgres may drop the lock from pg_locks first.
+    await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message)
+      && (e.heardBy === "error" || e.heardBy === "end" || e.heardBy === "pg_locks"));
     const n = ticks(w);
     await sleep(200);
     assert.equal(ticks(w), n);
@@ -186,7 +188,7 @@ describe("the worker lock", dbTest, () => {
       await db.pool.query("select pg_terminate_backend($1)", [deaf]);
       await until("Postgres frees the lock", async () => (await lockPids("deaf")).length === 0);
       await clock.advance(1_000);
-      await assert.rejects(w.done, /lost the worker lock/);
+      await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message) && e.heardBy === "pg_locks");
       const beats = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows.map((r) => r.ticked_at.toISOString());
       assert.ok(!beats.includes("2026-01-01T09:00:01.000Z"), "the worker ran the tick after its lock session ended");
       assert.ok(one.lines.some((l) => /Postgres no longer lists its lock session as holding the worker lock/.test(l)), one.lines.join("\n"));
@@ -217,11 +219,43 @@ describe("the worker lock", dbTest, () => {
     try {
       hang = true;
       void clock.advance(5_000);
-      await assert.rejects(w.done, /lost the worker lock: its lock connection closed \(Query read timeout\)/);
+      await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) =>
+        /lost the worker lock: its lock connection closed \(Query read timeout\)/.test(e.message) && e.heardBy === "error");
     } finally {
       proto.query = q;
       hang = false;
     }
+  });
+
+  // PBI 571: a run of bdd:repeat says how the first worker heard of its lost lock, so the worker's error names the way.
+  test("a worker that hears of its lost lock only by its connection's end names that way", async () => {
+    const one = deps("ended");
+    const proto = pg.Client.prototype as unknown as { emit: (this: pg.Client, e: string | symbol, ...a: unknown[]) => boolean };
+    const emit = proto.emit;
+    let quiet: number | undefined;
+    proto.emit = function (e, ...a) {
+      const pid = (this as unknown as { processID?: number }).processID;
+      if (pid !== undefined && pid === quiet && e === "error") return true;
+      return emit.call(this, e, ...a);
+    };
+    try {
+      // No tick is due after the first, so no tick's pg_locks check can beat the connection's end to the worker.
+      const w = await start({ ...one.d, tickMs: 60_000 });
+      await until("the worker ticks", () => ticks(w) > 0);
+      [quiet] = await lockPids("ended");
+      await db.pool.query("select pg_terminate_backend($1)", [quiet]);
+      await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message) && e.heardBy === "end");
+    } finally {
+      proto.emit = emit;
+    }
+  });
+
+  test("each way of hearing of a lost lock has its words", () => {
+    assert.deepEqual(HEARD_BY, {
+      error: "an error on its lock connection",
+      end: "the end of its lock connection",
+      pg_locks: "Postgres no longer listing its lock session as holding the worker lock",
+    });
   });
 
   test("each take and launch is logged with the time on the worker's clock", async () => {

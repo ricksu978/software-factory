@@ -413,14 +413,16 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
 /**
  * PBI 711: the open factory PRs are at or over review_capacity, and the item is neither PR work (prWork: it has an
  * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
- * brake (PBI 562).
+ * brake (PBI 562), nor an item marked Start now, which is claimed past review_capacity (PBI 712).
  */
 async function reviewCappedFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
   const work = await prWork(c);
   if (work.some((w) => w.id === itemId)) return false;
   return (await c.query<{ capped: boolean }>(
     `select $2::int >= (select review_capacity from wip_policy limit 1)
-       and not exists (select from main_break where cleared_at is null and bug_item_id = $1) as capped`,
+       and not exists (select from main_break where cleared_at is null and bug_item_id = $1)
+       and not exists (select from override where scope = 'item' and kind = 'start_now' and target_id = $1
+         and cleared_at is null and (expires_at is null or expires_at > now())) as capped`,
     [itemId, work.filter((w) => w.pr).length],
   )).rows[0].capped;
 }
