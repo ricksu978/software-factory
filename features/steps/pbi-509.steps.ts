@@ -14,7 +14,7 @@
 // on that suite's log, as PBI 437's agent does, and the stage goes on when the cell aborts the call.
 //
 // A scenario with no "the cell runs Green" or "the cell runs Red" step runs the cell in its "calls Bash" step.
-import { Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
+import { Before, Given, Then, When } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -45,8 +45,6 @@ type Ctx = {
   own: { command: string; background: boolean }[];
   /** The refusal the Given's earlier, unwrapped call heard, and its command. */
   first: { command: string; heard: string } | null;
-  /** The type of the step running now, as cucumber-js gives it: "Context", "Action" or "Outcome". */
-  stepType: string | null;
 };
 
 function x(world: object): Ctx {
@@ -84,12 +82,8 @@ Before({ tags: "@pbi-509" }, function ({ pickle }) {
   }
   (this as { pbi509?: Ctx }).pbi509 = {
     runsLater: pickle.steps.some((s) => /^the cell runs (Green|Red)$/.test(s.text)),
-    input: null, decision: null, heard: null, handed: [], own: [], first: null, stepType: null,
+    input: null, decision: null, heard: null, handed: [], own: [], first: null,
   };
-});
-
-BeforeStep({ tags: "@pbi-509" }, function ({ pickleStep }) {
-  x(this).stepType = pickleStep.type ?? null;
 });
 
 /** The agent's Bash call, made through the cell's hook. It says whether the agent then waits on a suite's log. */
@@ -194,10 +188,7 @@ function ran(world: object, suite: string): string | null {
 // ---- Then ----
 
 Then("the cell refuses the call", function () {
-  const me = made(this);
-  // As an Action, after the call, it names what happens; the Thens after it read what came of it.
-  if (me.stepType === "Action") return;
-  refused(me);
+  refused(made(this));
 });
 
 Then("the cell does not refuse the call", function () {
