@@ -77,6 +77,43 @@ describe("failingTests", () => {
     assert.deepEqual(failingTests(log), ["parses the config", "Two steps match the total"]);
   });
 
+  // PBI 567: a scenario that runs cucumber inside it prints the inner run's blocks before the outer run prints its own.
+  test("names only the outer cucumber run's scenarios when nested runs listed others before it", () => {
+    const log = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "Ambiguous scenarios:", "  1) Two steps match # features/a.feature:4", "", "2 scenarios (1 ambiguous, 1 passed)",
+      "Failed scenarios:", "  1) The board loads # features/b.feature:2", "Pending scenarios:", "  1) A discount is shown # features/c.feature:5",
+      "", "40 scenarios (1 failed, 1 pending, 38 passed)"].join("\n");
+    assert.deepEqual(failingTests(log), ["The board loads", "A discount is shown"]);
+  });
+
+  test("names no scenario when the outer cucumber run lists none, though a nested run did", () => {
+    const log = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "", "40 scenarios (40 passed)"].join("\n");
+    assert.deepEqual(failingTests(log), []);
+  });
+
+  test("names no nested run's scenario when GitHub cut the log off before the outer cucumber run's summary", () => {
+    const log = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "##[error]The operation was canceled."].map((l) => `2026-12-01T09:00:01.0000001Z ${l}`).join("\n");
+    assert.deepEqual(failingTests(log), []);
+    const timedOut = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "##[error]The job running on runner GitHub Actions 3 has exceeded the maximum execution time of 30 minutes."].join("\n");
+    assert.deepEqual(failingTests(timedOut), []);
+  });
+
+  test("names the outer cucumber run's scenarios it listed before GitHub cut the log off", () => {
+    const log = ["Failed scenarios:", "  1) Counts to three # features/practice/counting.feature:3", "", "1 scenario (1 failed)",
+      "Failed scenarios:", "  1) The board loads # features/b.feature:2", "##[error]The operation was canceled."].join("\n");
+    assert.deepEqual(failingTests(log), ["The board loads"]);
+  });
+
+  test("keeps node's failures, in the log's order, beside the outer cucumber run's scenarios", () => {
+    const log = ["✖ failing tests:", "", "✖ parses the config (1.2ms)", "", "Failed scenarios:", "  1) Inner # features/a.feature:1",
+      "", "1 scenario (1 failed)", "not ok 1 - writes the summary", "Failed scenarios:", "  1) Outer # features/b.feature:2",
+      "", "40 scenarios (1 failed, 39 passed)"].map((l) => `2026-12-01T09:00:01.0000001Z ${l}`).join("\n");
+    assert.deepEqual(failingTests(log), ["parses the config", "Outer", "writes the summary"]);
+  });
+
   test("names nothing for a log that names no test, or no log", () => {
     assert.deepEqual(failingTests("src/main.ts(3,1): error TS1005: ';' expected."), []);
     assert.deepEqual(failingTests(null), []);

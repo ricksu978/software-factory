@@ -4268,7 +4268,12 @@ Feature: Export invoices to CSV
 
     so the same log names the same tests whoever reads it.
 
-    It names node's failing tests and each scenario cucumber lists as failed, ambiguous, undefined or pending.
+    It names node's failing tests and each scenario the outermost cucumber run lists as failed, ambiguous, undefined or pending.
+    A cucumber run started inside the log, as PBI 376's <code>bdd:repeat</code> scenarios start one, prints lists of its own, and those name no failing test.
+
+    A run whose log ends before its summary still counts as the last one.
+    When GitHub cancelled the job or it timed out, and no scenario follows the last summary,
+    that summary may be a nested run's, so no scenario is named from it.
 
     A failed line's reason names those tests,
 
