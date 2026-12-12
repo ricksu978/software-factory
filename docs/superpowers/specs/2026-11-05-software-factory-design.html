@@ -5588,6 +5588,10 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     not by a word in a file name, so the agent's own wait on a log stays with the agent.
 
+    A run wrapped in <code>bash -c</code>, <code>sh -c</code> or <code>zsh -c</code> counts by the program of its quoted command, as the same run unwrapped does,
+
+    so a wrapped run sent to the background with <code>&amp;</code> or <code>nohup</code>, outside or inside the quotes, is refused too, and a wrapped <code>tail -f</code> stays with the agent (PBI 509).
+
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
     so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.
