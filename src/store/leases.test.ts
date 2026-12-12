@@ -152,6 +152,42 @@ describe("leases", dbTest, () => {
     ]);
   });
 
+  test("expireLeases sends an item to Failed through cell_died the third time in a row its lease runs out at one stage", async () => {
+    const id = await item("Queued");
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'green') returning id", [id])).rows[0].id;
+    const states: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const at = new Date(t0.getTime() + i * 3_600_000);
+      await db.pool.query("update item set state = 'InProgress', lease_expires = $2 where id = $1", [id, at]);
+      if (i !== 1) await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', $2, 'started')", [run, i + 1]);
+      await withTx(db.pool, (c) => expireLeases(c, new Date(at.getTime() + 1_000)));
+      states.push((await row(id)).state);
+    }
+    assert.deepEqual(states, ["Queued", "Queued", "Failed"]);
+    const moves = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition' order by at, id", [id])).rows;
+    assert.deepEqual(moves.at(-1).payload, { from: "InProgress", to: "Failed", event: "cell_died", stageId: "green", deaths: 3 });
+  });
+
+  test("expireLeases counts a death at another stage, or after a passed or failed attempt, from 1 again", async () => {
+    const id = await item("Queued");
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'red') returning id", [id])).rows[0].id;
+    const die = async (stage: string, i: number) => {
+      const at = new Date(t0.getTime() + i * 3_600_000);
+      await db.pool.query("update item set state = 'InProgress', lease_expires = $2 where id = $1", [id, at]);
+      await db.pool.query("update run set next_stage = $2 where id = $1", [run, stage]);
+      await withTx(db.pool, (c) => expireLeases(c, new Date(at.getTime() + 1_000)));
+      return (await row(id)).state;
+    };
+    assert.equal(await die("red", 0), "Queued");
+    assert.equal(await die("red", 1), "Queued");
+    assert.equal(await die("green", 2), "Queued");
+    assert.equal(await die("green", 3), "Queued");
+    await db.pool.query("update run set cell_deaths = 0, cell_death_stage = null where id = $1", [run]);
+    assert.equal(await die("green", 4), "Queued");
+    assert.equal(await die("green", 5), "Queued");
+    assert.equal(await die("green", 6), "Failed");
+  });
+
   test("closeStartedAttempts leaves the attempts of an ended run, and of other items, started", async () => {
     const id = await item("InProgress");
     const other = await item("InProgress");

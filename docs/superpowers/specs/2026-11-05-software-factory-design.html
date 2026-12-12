@@ -889,6 +889,26 @@ stateDiagram-v2
 
     such an attempt uses up none of the stage's retries (PBI 239).
 
+    So a cell that dies at one stage each time,
+
+    such as one that keeps running out of memory,
+
+    can't send its item round for ever:
+
+    the third time in a row its lease runs out at the same stage,
+
+    the item goes to Failed through <code>cell_died</code>,
+
+    whose payload names the stage,
+
+    instead of back to Queued.
+
+    A claim a restart or a drain ended doesn't count toward the three,
+
+    a death at another stage counts from 1 again,
+
+    and so does an attempt that ends passed or failed (PBI 549).
+
     After a failed attempt with retries left,
 
     the item waits in Queued at the same stage,
@@ -6190,7 +6210,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       CI failed on its merge to main (<code>dod_failed</code>),
 
-      or a stage ran out of retries (<code>retries_exhausted</code>).
+      a stage ran out of retries (<code>retries_exhausted</code>),
+
+      or its cell died three times in a row at the stage it names (<code>cell_died</code>, PBI 549).
 
       An item leaves the list once it leaves Failed,
 

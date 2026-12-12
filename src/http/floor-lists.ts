@@ -66,6 +66,8 @@ export type FailedRow = Issue & {
   failed_at: Date | null;
   /** The event it went to Failed on: `retries_exhausted`, `dod_failed`, or another. */
   event: string | null;
+  /** PBI 549: the stage its move to Failed names, the one its cell died at three times in a row, or null. */
+  stage: string | null;
   partOf: PartOf;
 };
 

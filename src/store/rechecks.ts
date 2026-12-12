@@ -10,8 +10,11 @@ export const FAILED_ON_MAIN = `join lateral (select e.at, e.payload->>'event' as
 /** When the item was last re-checked since it last failed, or null, as `rechecked`. */
 export const LAST_RECHECK = "(select max(e.at) from event e where e.item_id = i.id and e.kind = 'recheck' and e.at >= f.at)";
 
-/** PBI 337: a Failed item, with the time and the event of its last move to Failed, null when the log holds none. */
-export type FailedItem = { id: string; external_id: string; title: string; failed_at: Date | null; event: string | null };
+/**
+ * PBI 337: a Failed item, with the time and the event of its last move to Failed, null when the log holds none. `stage`
+ * is the stage that move names, as cell_died does (PBI 549), or null.
+ */
+export type FailedItem = { id: string; external_id: string; title: string; failed_at: Date | null; event: string | null; stage: string | null };
 
 /**
  * Every Failed item, whichever way it failed, for Floor's "Failed" list (PBI 337): its last move to Failed, by a
@@ -20,8 +23,8 @@ export type FailedItem = { id: string; external_id: string; title: string; faile
  */
 export async function failedItems(pool: pg.Pool): Promise<FailedItem[]> {
   return (await pool.query<FailedItem>(
-    `select i.id, i.external_id, i.title, f.at as failed_at, f.event
-     from item i left join lateral (select e.at, e.payload->>'event' as event from event e
+    `select i.id, i.external_id, i.title, f.at as failed_at, f.event, f.stage
+     from item i left join lateral (select e.at, e.payload->>'event' as event, e.payload->>'stageId' as stage from event e
        where e.item_id = i.id and e.kind in ('transition', 'override') and e.payload->>'to' = 'Failed'
        order by e.at desc, e.id desc limit 1) f on true
      where i.state = 'Failed' and not i.issue_closed order by f.at nulls last, i.title`,

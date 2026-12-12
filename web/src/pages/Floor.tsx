@@ -197,7 +197,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <List empty="No item has failed." rows={(f.failed ?? []).map((r) => (
         <li key={r.id}>
           <ItemName r={r} /><PartOfLink p={r.partOf} />{" "}
-          <span className="text-muted-foreground">{failedLine(r.event, r.failed_at ? new Date(r.failed_at) : null, zone)}</span>
+          <span className="text-muted-foreground">{failedLine(r.event, r.failed_at ? new Date(r.failed_at) : null, zone, r.stage ?? null)}</span>
         </li>
       ))} />
       {f.canOperate && (

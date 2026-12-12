@@ -13,7 +13,7 @@ export type ItemEvent =
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
   | "returned" | "split_filed" | "children_done" | "children_not_done" | "rechecked" | "rule_change_approved" | "rules_edited"
   | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"
-  | "ci_pending";
+  | "ci_pending" | "cell_died";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Eligible", "readiness_failed", "NotReady"],
@@ -44,6 +44,8 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["NeedsInput", "timed_out", "Abandoned"],
   ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"],
+  // PBI 549: the item's lease ran out for the third time in a row at one stage, so its cell keeps dying there.
+  ["InProgress", "cell_died", "Failed"],
   ["InProgress", "usage_limited", "Queued"],
   // PBI 423: a stage waiting on CI for its own commit, whose run a later push to the branch cancelled, ends its claim
   // without charging the attempt, and the item goes back to Queued at the same stage.

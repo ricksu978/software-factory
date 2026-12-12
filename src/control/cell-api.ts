@@ -799,6 +799,10 @@ const routes: Record<string, Route> = {
         values,
       );
     }
+    // PBI 549: an attempt that ends passed or failed shows the cell lived to report it, so its deaths in a row start again.
+    if (status === "passed" || status === "failed") {
+      await c.query("update run set cell_deaths = 0, cell_death_stage = null where id = $1", [run.run_id]);
+    }
     // PBI 152: a passed self-review's scenario notes stay with the run, so an open-pr in a later claim still has them.
     if (status === "passed" && stageId === "self-review") {
       const notes = Array.isArray(body.scenarioNotes) ? body.scenarioNotes.filter((n): n is string => typeof n === "string") : [];

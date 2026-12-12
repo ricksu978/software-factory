@@ -505,6 +505,17 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(statuses.rows.map((r) => r.status), ["passed"]);
   });
 
+  test("a passed or failed attempt sets the run's count of cell deaths back to 0, and a started or stopped one leaves it", async () => {
+    const cell = await claimed("green");
+    const deaths = async () => (await db.pool.query("select cell_deaths, cell_death_stage from run where id = $1", [cell.runId])).rows[0];
+    const steps: [number, string, number][] = [[1, "started", 2], [1, "stopped", 2], [2, "started", 2], [2, "failed", 0], [3, "started", 2], [3, "passed", 0]];
+    for (const [attempt, status, left] of steps) {
+      await db.pool.query("update run set cell_deaths = 2, cell_death_stage = 'green' where id = $1", [cell.runId]);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt, status })).status, 200);
+      assert.equal((await deaths()).cell_deaths, left, `after a ${status} attempt`);
+    }
+  });
+
   test("a stopped attempt reported while a restart is being prepared ends the claim and keeps the stage", async () => {
     const cell = await claimed("green");
     await db.pool.query("insert into override (scope, kind, reason) values ('factory', 'restart', 'upgrading Docker')");

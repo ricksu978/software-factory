@@ -86,6 +86,11 @@ describe("failedLine (PBI 337)", () => {
   test("a merge that failed CI on main says so", () => {
     assert.equal(failedLine("dod_failed", at, "UTC"), "Failed at 2026-11-26 09:00: CI failed on its merge to main (dod_failed).");
   });
+  test("a cell that died three times in a row at one stage names the stage (PBI 549)", () => {
+    assert.equal(failedLine("cell_died", at, "UTC", "green"),
+      "Failed at 2026-11-26 09:00: its cell died three times in a row at the stage green (cell_died).");
+    assert.equal(failedLine("cell_died", at, "UTC", null), "Failed at 2026-11-26 09:00: its cell died three times in a row at one stage (cell_died).");
+  });
   test("any other way names its event, and an unknown time or event is left out", () => {
     assert.equal(failedLine("moved", at, "UTC"), "Failed at 2026-11-26 09:00 after the event moved.");
     assert.equal(failedLine(null, null, "UTC"), "Failed.");

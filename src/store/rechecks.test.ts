@@ -57,6 +57,17 @@ describe("Failed items the factory re-checks (PBI 369)", dbTest, () => {
     assert.equal(onMain?.event, "dod_failed");
   });
 
+  // PBI 549: an item whose cell died three times in a row at one stage names that stage.
+  test("a Failed item's row carries the stage its move to Failed names, and null when the move names none", async () => {
+    const died = await item("12", "Failed", []);
+    await db.pool.query("insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 't', $2, 'transition', $3)",
+      [at("05:00"), died, JSON.stringify({ to: "Failed", event: "cell_died", stageId: "green", deaths: 3 })]);
+    const retries = await item("13", "Failed", [["05:00", "Failed", "retries_exhausted"]]);
+    const rows = await failedItems(db.pool);
+    assert.equal(rows.find((r) => r.id === died)?.stage, "green");
+    assert.equal(rows.find((r) => r.id === retries)?.stage, null);
+  });
+
   // PBI 474: a Failed item whose issue a poll read as closed is out of Floor's "Failed" list and "Waiting on you".
   test("an item whose issue is closed is left out of the Failed list, and of failed on main when asked for open issues only", async () => {
     const closed = await item("10", "Failed", [["05:00", "Failed", "dod_failed"]]);

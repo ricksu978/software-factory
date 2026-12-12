@@ -103,9 +103,9 @@ export type WaitingOnYouRow = Named & OpenPr & {
 
 /**
  * PBI 337: a row of "Failed". `failed_at` is its last move to Failed, as an ISO time, and `event` the event it moved on:
- * `retries_exhausted`, `dod_failed`, or another.
+ * `retries_exhausted`, `dod_failed`, or another. `stage` is the stage that move names, as `cell_died` does (PBI 549).
  */
-export type FailedRow = Named & { failed_at: string | null; event: string | null; partOf: PartOf };
+export type FailedRow = Named & { failed_at: string | null; event: string | null; stage?: string | null; partOf: PartOf };
 
 /** PBI 430: a row of "Production Line", with In flight's columns for an InProgress item and null ones for a queued item. */
 export type ProductionLineRow = Named & OpenPr & {

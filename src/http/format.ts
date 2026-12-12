@@ -70,19 +70,21 @@ export function featuresMissingLine(branch: string, files: string[]): string {
   return `Its feature files are no longer on ${branch}: ${named}. The item stays Accepted until CI passes on a ${branch} commit that has them again.`;
 }
 
-/** PBI 337: what each way an item fails says on Floor's "Failed" list. */
-const FAILED_WHY: Record<string, string> = {
-  retries_exhausted: "a stage ran out of retries",
-  dod_failed: "CI failed on its merge to main",
+/** PBI 337: what each way an item fails says on Floor's "Failed" list, given the stage its move names, if any. */
+const FAILED_WHY: Record<string, (stage: string | null) => string> = {
+  retries_exhausted: () => "a stage ran out of retries",
+  dod_failed: () => "CI failed on its merge to main",
+  // PBI 549: the item's lease ran out the third time in a row at one stage.
+  cell_died: (stage) => `its cell died three times in a row at ${stage ? `the stage ${stage}` : "one stage"}`,
 };
 
 /**
  * A row of Floor's "Failed" list (PBI 337): when the item last went to Failed, in the viewer's zone, and why, with the
- * event's own name beside the words. An event without words is named as it is.
+ * event's own name beside the words. An event without words is named as it is. `stage` is the stage the move names.
  */
-export function failedLine(event: string | null, at: Date | null, zone: string): string {
+export function failedLine(event: string | null, at: Date | null, zone: string, stage: string | null = null): string {
   const when = at ? ` at ${localTime(at, zone)}` : "";
   if (event === null) return `Failed${when}.`;
-  const why = FAILED_WHY[event];
+  const why = FAILED_WHY[event]?.(stage);
   return why ? `Failed${when}: ${why} (${event}).` : `Failed${when} after the event ${event}.`;
 }
