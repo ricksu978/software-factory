@@ -8536,7 +8536,10 @@ from spec §6 rows 1 to 7:
     - each policy file used,
       marked repo or default,
       with every criterion's result and reason from `policy_result`.
-      Each policy line shows its newest result.
+      Each policy line shows its newest result,
+      up to the last line the file's newest line-judging check gave,
+      so a line the file no longer has leaves the page,
+      and a check that judged no line leaves each line's newest result (PBI 478).
       The index-0 rows,
       a readiness flag or an engine rule,
       show only from the file's newest check,
