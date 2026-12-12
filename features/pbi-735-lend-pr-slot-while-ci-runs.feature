@@ -116,7 +116,7 @@ Feature: A slot kept for a PR is lent to other work while CI on the PR runs, and
         | passed |
         | failed |
 
-    @ac-3
+    @ac-3 @regression
     Scenario: When CI finishes and a slot is free, the PR item takes the free slot and the item in the lent slot isn't told to hand back
       Given the factory has current WIP 2 and a review capacity of 3
       And item "A" has an open factory PR whose head is "c0ffee1", and is Queued at pr-review
