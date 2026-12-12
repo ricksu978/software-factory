@@ -67,6 +67,17 @@ test("cellSelection fails an item whose every new-behaviour scenario bdd.run lea
   assert.equal(redGate(new Map(), "@pbi-482", [], 2).findings[0], "no scenario carrying @pbi-482 runs in the cell: bdd.run's tag filter leaves out all 2");
 });
 
+test("cellSelection counts every scenario of the item, as Red does, when bdd.run selects none of them", () => {
+  const listed = results([
+    ["Every existing test passes", ["@pbi-482", "@ac-1", "@regression", "@local"], "green"],
+    ["The export opens in Excel", ["@pbi-482", "@ac-1", "@local"], "green"],
+    ["The export prints cleanly", ["@pbi-482", "@ac-2", "@local"], "green"],
+  ]);
+  const findings = cellSelection(listed, new Map(), 2, "@pbi-482");
+  assert.equal(findings[0], redGate(new Map(), "@pbi-482", [], 3).findings[0]);
+  assert.equal(findings[0], "no scenario carrying @pbi-482 runs in the cell: bdd.run's tag filter leaves out all 3");
+});
+
 test("cellSelection names a criterion whose only scenarios bdd.run leaves out, and no other", () => {
   const listed = results([
     ["Totals add up", ["@pbi-482", "@ac-1"], "green"],

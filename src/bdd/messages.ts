@@ -138,7 +138,9 @@ export function cellSelection(listed: Results, selected: Results, criteriaCount:
   const findings: string[] = [];
   const isNew = (r: ScenarioResult) => !r.tags.includes(REGRESSION_TAG);
   const fresh = mine.filter(isNew).length;
-  if (fresh > 0 && !chosen.some(isNew)) findings.push(leftOutAll(pbiTag, fresh));
+  // With nothing of the item selected, count every scenario it has, as Red's `listed` does. With only @regression
+  // ones selected, the new-behaviour ones are the ones left out.
+  if (fresh > 0 && !chosen.some(isNew)) findings.push(leftOutAll(pbiTag, chosen.length ? fresh : mine.length));
   for (let n = 1; n <= criteriaCount; n++) {
     const ac = `@ac-${n}`;
     const carrying = mine.filter((r) => r.tags.includes(ac)).length;
