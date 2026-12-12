@@ -8,6 +8,7 @@ import { format } from "node:util";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { createPool, withTx } from "../store/db.ts";
+import { writeOutboxRows } from "../store/outbox.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
@@ -555,4 +556,39 @@ describe("the worker's default policies", dbTest, () => {
       }
     });
   }
+
+  // PBI 525: an /approve the worker applies from the outbox starts a scheduling pass at once, well before the next tick.
+  test("an /approve applied from the outbox runs a scheduling pass at once, apart from the periodic tick", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user", worker_heartbeat cascade');
+    const board = fakeBacklog();
+    const id = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [{ id, adapter: board.adapter }], repoHost: fakeRepoHost(), launcher: { start: async () => "cell", stop: async () => {} },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 600_000, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const beats = async () => (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows[0]?.ticked_at.getTime();
+      await until("the first tick runs", async () => (w.runs.get("scheduler tick") ?? 0) > 0 && (await beats()) !== undefined);
+      const first = await beats();
+      const ext = await board.seed({ repo: "acme/app" });
+      const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, $2, 't', 'SignOff') returning id", [id, ext])).rows[0].id;
+      await db.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true)`);
+      await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'sign-off', 'abc')", [itemId]);
+      await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [itemId]);
+      await sleep(5);
+      await withTx(db.pool, async (c) => {
+        const e = (await c.query<{ id: string }>(
+          "insert into event (actor, actor_id, kind, payload) values ('system', 'github', 'webhook', $1) returning id",
+          [{ event: { kind: "comment", externalId: ext, repo: "acme/app", login: "pat", body: "/approve", commentId: "c1" } }],
+        )).rows[0].id;
+        await writeOutboxRows(c, "comment_commands", e, [itemId]);
+      });
+      await until("the /approve's scheduling pass runs", async () => ((await beats()) ?? 0) > (first ?? 0), 5_000);
+      assert.equal(w.runs.get("scheduler tick"), 1, "the periodic tick ran again");
+    } finally {
+      await w.stop();
+    }
+  });
 });

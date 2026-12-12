@@ -472,7 +472,14 @@ function jobs(
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
   // against the current default Definition of Ready (PBI 452).
   const defaults = d.cellImage && mainDefaults(d.cellImage);
-  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
+  // One scheduling pass at a time: the periodic tick's, or one an /approve starts from the outbox (PBI 525).
+  let passing: Promise<unknown> = Promise.resolve();
+  const serial = (fn: () => Promise<void>): Promise<void> => {
+    const p = passing.then(fn);
+    passing = p.catch(() => {});
+    return p;
+  };
+  const schedulerPass = async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
     try {
@@ -491,9 +498,12 @@ function jobs(
         log.error("The worker heartbeat couldn't be written:", e);
       }
     }
+  };
+  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", () => serial(async () => {
+    await schedulerPass();
     if (!ticked) log.log("The worker ran its first scheduler tick.");
     ticked = true;
-  }, runs, log);
+  }), runs, log);
   const loops: Stop[] = [schedulerTick];
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
@@ -507,7 +517,7 @@ function jobs(
       if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
     }, runs, log));
   }
-  loops.push(every(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
+  loops.push(every(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost, schedulePass: () => serial(schedulerPass) }), runs, log));
   // Each rule an item says it changes is held to the factory's spec and policy files on that same fetched main (PBI 395).
   const factoryRepo = d.cellImage && factoryRepoAt(d.cellImage);
   // Each board files its splits as child issues on itself (PBI 144). One board's polls run one at a time, so a recheck

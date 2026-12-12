@@ -39,4 +39,13 @@ describe("the decision a claim carries (PBI 500)", () => {
     assert.deepEqual(decisionOf([row("answer", "first", 1), row("answer", "second", 2)]), { kind: "answer", text: "second" });
     assert.equal(decisionOf([]), null);
   });
+
+  test("PBI 525: a sign-off question records the owner's whole reply, and the claim carries the note without its command", () => {
+    assert.deepEqual(decisionOf([row("changes", "/changes Cover refunds\ntoo", 1)]), { kind: "changes", text: "Cover refunds\ntoo" });
+    assert.deepEqual(decisionOf([row("approve", "/approve", 1)]), { kind: "approve", text: "" });
+    // A dashboard note has no command, and is carried as it is.
+    assert.deepEqual(decisionOf([row("changes", "Cover refunds", 1)]), { kind: "changes", text: "Cover refunds" });
+    // An answer is the answer: one that starts with a word like /changes keeps it.
+    assert.deepEqual(decisionOf([row("answer", "/changes are fine", 1)]), { kind: "answer", text: "/changes are fine" });
+  });
 });

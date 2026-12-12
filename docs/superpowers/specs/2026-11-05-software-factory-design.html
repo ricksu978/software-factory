@@ -947,6 +947,26 @@ stateDiagram-v2
 
     or <code>/changes</code> followed by a note.
 
+    The sign-off question records the owner's whole reply word for word,
+
+    the command included,
+
+    with the time the comment was posted as when it was answered.
+
+    A reply with empty text isn't taken as the answer:
+
+    the factory logs an error,
+
+    and the question stays open.
+
+    An <code>/approve</code> starts a scheduling pass of its own,
+
+    so a free cell claims the item for Red within seconds instead of waiting for the next periodic pass.
+
+    With no cell free the item waits in SignOff,
+
+    and the first pass after a cell frees up claims it.
+
     The sign-off view lists each acceptance criterion beside the scenarios tagged with it and flags any criterion with none.
 
     Above the buttons it also shows a Scope section with the issue's body as written on GitHub,

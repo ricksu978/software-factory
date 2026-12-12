@@ -233,6 +233,12 @@ describe("parseGitHubWebhook", () => {
     assert.deepEqual(parseGitHubWebhook(h("issue_comment"), { ...body, action: "edited" }), { kind: "ignored" });
   });
 
+  test("PBI 525: an issue_comment carries the time it was posted, from the comment's created_at", () => {
+    const body = { action: "created", repository, issue: { number: 11 }, comment: { id: 99, body: "/approve", created_at: "2026-12-12T10:00:00Z", user: { login: "pat", type: "User" } } };
+    assert.deepEqual(parseGitHubWebhook(h("issue_comment"), body),
+      { kind: "comment", externalId: "11", repo: repository.full_name, login: "pat", body: "/approve", commentId: "99", postedAt: "2026-12-12T10:00:00Z" });
+  });
+
   test("a pull_request_review submitted maps to review with the state lowercased and the author's login", () => {
     const body = { action: "submitted", repository, pull_request: { number: 5 }, review: { state: "CHANGES_REQUESTED", body: "Split it", submitted_at: "2026-11-06T01:00:00Z", user: { login: "dev", type: "User" } } };
     assert.deepEqual(parseGitHubWebhook(h("pull_request_review"), body), { kind: "review", prNumber: 5, repo: "o/r", state: "changes_requested", submittedAt: "2026-11-06T01:00:00Z", author: "dev", body: "Split it" });

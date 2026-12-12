@@ -230,6 +230,53 @@ describe("workOutbox", dbTest, () => {
     assert.deepEqual(await outbox(), []);
   });
 
+  /** Item 1 in SignOff on "acme/app", with an open sign-off question, and a comment command row for `body`. */
+  async function signOffComment(body: string): Promise<string> {
+    const id = await item("1", "SignOff");
+    await board.seed({ externalId: "1", title: "item 1", repo: "acme/app" });
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true)`);
+    await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'specify', 'abc')", [id]);
+    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [id]);
+    await withTx(db.pool, async (c) => {
+      const e = (await c.query<{ id: string }>(
+        "insert into event (actor, actor_id, kind, payload) values ('system', 'github', 'webhook', $1) returning id",
+        [{ event: { kind: "comment", externalId: "1", repo: "acme/app", login: "pat", body, commentId: "c1", postedAt: "2026-12-12T10:00:00.000Z" } }],
+      )).rows[0].id;
+      await writeOutboxRows(c, "comment_commands", e, [id]);
+    });
+    return id;
+  }
+
+  test("PBI 525: an applied /approve starts one scheduling pass once its row is done, and the answer keeps the reply and its posted time", async () => {
+    const id = await signOffComment("/approve Looks good");
+    const seen: number[] = [];
+    await workOutbox({ ...deps(), schedulePass: async () => { seen.push((await outbox()).length); } });
+    // The pass runs after the rows are handled, so it doesn't hold the outbox row's transaction open.
+    assert.deepEqual(seen, [0]);
+    const q = (await db.pool.query("select answer, answered_at from question where item_id = $1", [id])).rows[0];
+    assert.deepEqual(q, { answer: "/approve Looks good", answered_at: new Date("2026-12-12T10:00:00.000Z") });
+  });
+
+  test("PBI 525: a /changes, or an /approve that isn't applied, starts no scheduling pass", async () => {
+    await signOffComment("/changes Cover refunds");
+    let passes = 0;
+    await workOutbox({ ...deps(), schedulePass: async () => { passes++; } });
+    await db.pool.query(`truncate item, "user" cascade`);
+    await signOffComment("/approve");
+    await db.pool.query("update question set closed_at = now()");
+    await workOutbox({ ...deps(), schedulePass: async () => { passes++; } });
+    assert.equal(passes, 0);
+  });
+
+  test("PBI 525: a scheduling pass that fails is logged, and the decision stands with its row removed", async () => {
+    const id = await signOffComment("/approve");
+    const errors = mock.method(console, "error", () => {});
+    await workOutbox({ ...deps(), schedulePass: async () => { throw new Error("no cell"); } });
+    assert.ok(errors.mock.calls.some((c) => /scheduling pass/.test(String(c.arguments[0]))), "the failed pass isn't logged");
+    assert.deepEqual(await outbox(), []);
+    assert.equal((await db.pool.query("select decision from question where item_id = $1", [id])).rows[0].decision, "approve");
+  });
+
   test("a comment command handled late leaves a question asked after the comment was posted alone", async () => {
     const id = await item("1", "SignOff");
     await board.seed({ externalId: "1", title: "item 1", repo: "acme/app" });

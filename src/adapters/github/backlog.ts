@@ -88,7 +88,8 @@ export function parseGitHubWebhook(headers: Record<string, string>, body: unknow
     if (event === "issues" && b.issue?.number) return { kind: "item_changed", externalId: str(b.issue.number) };
     if (event === "issue_comment" && b.action === "created" && b.issue?.number && b.comment && repo) {
       if (bot(b.comment.user)) return { kind: "ignored" };
-      return { kind: "comment", externalId: str(b.issue.number), repo, login: str(b.comment.user?.login), body: str(b.comment.body), commentId: str(b.comment.id) };
+      return { kind: "comment", externalId: str(b.issue.number), repo, login: str(b.comment.user?.login), body: str(b.comment.body), commentId: str(b.comment.id),
+        ...(b.comment.created_at ? { postedAt: str(b.comment.created_at) } : {}) };
     }
     if (event === "pull_request" && b.action === "closed" && b.pull_request?.number && repo) {
       // `by` lets the webhook tell the factory's own close, which already moved the item, from anyone else's,

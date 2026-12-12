@@ -15,7 +15,16 @@ export type DecisionKind = "approve" | "changes" | "answer";
  * `askedBy`, when given, is the latest time the question may have been asked: a comment command run late from a
  * retried outbox row passes its webhook event's time, so it never answers a question asked after it was posted.
  */
-export type Decision = { itemId: string; userId: string; kind: DecisionKind; text: string; via: "dashboard" | "comment"; askedBy?: Date };
+export type Decision = {
+  itemId: string; userId: string; kind: DecisionKind; text: string; via: "dashboard" | "comment"; askedBy?: Date;
+  /**
+   * PBI 525: what the question records as its answer, when not `text`: a sign-off comment's whole reply, its command
+   * included, word for word. `text` stays the note alone, which the decision event and its announcement carry.
+   */
+  answer?: string;
+  /** PBI 525: when the answer was given, as a comment's posted time. The time it's applied, without one. */
+  answeredAt?: Date;
+};
 export type Outcome = "applied" | "ignored" | "forbidden";
 
 /** Reads only a leading /approve, /changes or /answer, with the rest of the comment as its text. */
@@ -63,7 +72,10 @@ export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   if (d.askedBy && question.asked_at.getTime() > d.askedBy.getTime()) return "ignored";
   if (item.state !== waiting && !(item.state === "Abandoned" && (await revivable(c, d.itemId)))) return "ignored";
 
-  await c.query("update question set answer = $2, decision = $3, answered_by = $4, answered_at = now() where id = $1", [question.id, d.text, d.kind, d.userId]);
+  await c.query(
+    "update question set answer = $2, decision = $3, answered_by = $4, answered_at = coalesce($5, now()) where id = $1",
+    [question.id, d.answer ?? d.text, d.kind, d.userId, d.answeredAt ?? null],
+  );
   const run = "(select id from run where item_id = $1 and ended_at is null order by started_at desc limit 1)";
   if (d.kind === "approve") {
     await c.query(`update run set next_stage = 'red', features_lock_sha = scenarios_sha, signed_off_by = $2, signed_off_at = now() where id = ${run}`, [d.itemId, d.userId]);
@@ -115,18 +127,31 @@ const refusal: Record<DecisionKind, string> = {
  * applied one goes through `decide` alone, so its announcement comes from the decision's outbox row. The worker runs
  * it from the comment's outbox row (PBI 219), passing the webhook event's time as `postedAt`, so a command handled
  * late, as from a retried row, applies only to a question asked by the time it was posted.
+ *
+ * PBI 525: a sign-off question records the owner's whole reply, "/approve" or "/changes" with its reason, word for
+ * word, and the comment's own posted time (`e.postedAt`, GitHub's `created_at`) as when it was answered. A reply with
+ * empty text on an item with an open question isn't taken as an answer: it's logged as an error, and the question
+ * stays open.
  */
 export async function applyComment(
   deps: { pool: pg.Pool; adapter: BacklogAdapter; sourceId: string; /** PBI 365: commits an approved feature change to the run's branch. */ repoHost?: Pick<RepoHost, "commitFiles"> },
-  e: { externalId: string; repo: string; login: string; body: string; commentId: string },
+  e: { externalId: string; repo: string; login: string; body: string; commentId: string; postedAt?: string },
   postedAt?: Date,
 ): Promise<Outcome> {
   const command = parseCommand(e.body);
-  if (!command) return "ignored";
+  const empty = e.body.trim() === "";
+  if (!command && !empty) return "ignored";
   const item = (await deps.pool.query<{ id: string; state: ItemState }>("select id, state from item where source_id = $1 and external_id = $2", [deps.sourceId, e.externalId])).rows[0];
   if (!item) return "ignored";
   const fi = await deps.adapter.getItem(e.externalId);
   if (!fi?.repo || fi.repo.toLowerCase() !== e.repo.toLowerCase()) return "ignored";
+  if (!command) {
+    await refuseEmpty(deps.pool, item.id, e);
+    return "ignored";
+  }
+  const posted = e.postedAt ? new Date(e.postedAt) : undefined;
+  const answeredAt = posted && !Number.isNaN(posted.getTime()) ? posted : undefined;
+  const answer = command.kind === "answer" ? command.text : e.body;
   const user = (await deps.pool.query<{ id: string }>(`select id from "user" where lower(github_login) = lower($1)`, [e.login])).rows[0];
   // PBI 365: the /approve and /changes that sign off scenarios answer a feature change request too.
   const featureChange = item.state === "FeatureChangeRequest" && command.kind !== "answer";
@@ -134,9 +159,25 @@ export async function applyComment(
     ? "forbidden"
     : featureChange
       ? await decideFeatureChange(deps, { itemId: item.id, userId: user.id, kind: command.kind as "approve" | "changes", text: command.text, via: "comment", askedBy: postedAt })
-      : await withTx(deps.pool, (c) => decide(c, { itemId: item.id, userId: user.id, kind: command.kind, text: command.text, via: "comment", askedBy: postedAt }));
+      : await withTx(deps.pool, (c) => decide(c, { itemId: item.id, userId: user.id, kind: command.kind, text: command.text, via: "comment", askedBy: postedAt, answer, answeredAt }));
   if (outcome === "forbidden") await deps.adapter.comment(e.externalId, `@${e.login} ${featureChange ? featureChangeRefusal : refusal[command.kind]}`, `refused:${e.commentId}`);
   return outcome;
+}
+
+/**
+ * PBI 525: logs a reply with empty text on the item's issue as an error when the item has an open question, which it
+ * leaves open. A reply with no command on an item with nothing to answer is just a comment.
+ */
+async function refuseEmpty(pool: pg.Pool, itemId: string, e: { externalId: string; login: string; commentId: string }): Promise<void> {
+  const open = (await pool.query<{ kind: "sign_off" | "needs_input" }>(
+    "select kind from question where item_id = $1 and answer is null and closed_at is null order by asked_at desc limit 1", [itemId],
+  )).rows[0];
+  if (!open) return;
+  const question = open.kind === "sign_off" ? "sign-off question" : "question";
+  console.error(
+    `An answer with empty text arrived for item ${itemId} (#${e.externalId})'s ${question}, from ${e.login} in comment ${e.commentId}. ` +
+    `The factory didn't record it as the answer, and the ${question} stays open.`,
+  );
 }
 
 /** The finding a turned-down feature change request hands the stage that asked, the Product Owner's note whole. */

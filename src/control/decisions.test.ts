@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, mock, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { announcement, applyComment, decideFeatureChange, parseCommand, turnedDownFinding } from "./decisions.ts";
@@ -57,8 +57,10 @@ describe("decisions", dbTest, () => {
     }
     return { ext, id };
   }
-  const comment = (ext: string, login: string, body: string, commentId = "c1", repo = "octo/repo") =>
-    applyComment({ pool: db.pool, adapter: fake.adapter, sourceId }, { externalId: ext, repo, login, body, commentId });
+  const comment = (ext: string, login: string, body: string, commentId = "c1", repo = "octo/repo", postedAt?: string) =>
+    applyComment({ pool: db.pool, adapter: fake.adapter, sourceId }, { externalId: ext, repo, login, body, commentId, ...(postedAt ? { postedAt } : {}) });
+  const question = async (id: string) => (await db.pool.query<{ answer: string | null; answered_at: Date | null; decision: string | null; closed_at: Date | null }>(
+    "select answer, answered_at, decision, closed_at from question where item_id = $1", [id])).rows[0];
   const state = async (id: string) => (await db.pool.query("select i.state, r.next_stage, r.features_lock_sha from item i join run r on r.item_id = i.id where i.id = $1", [id])).rows[0];
 
   test("/changes from a product owner sends the run back to specify and logs a human event", async () => {
@@ -224,6 +226,68 @@ describe("decisions", dbTest, () => {
       await assert.rejects(decideFeatureChange({ pool: db.pool }, { itemId: id, userId: pia, kind: "approve", text: "", via: "dashboard" }), /repo host/);
       assert.equal((await runOf(id)).state, "FeatureChangeRequest");
     });
+  });
+
+  test("PBI 525: an /approve records the reply verbatim, with the time the comment was posted", async () => {
+    await person("pat", "viewer", true);
+    const { ext, id } = await waiting("SignOff", "sign_off", "sign-off");
+    assert.equal(await comment(ext, "pat", "/approve", "c1", "octo/repo", "2026-12-12T10:00:00.000Z"), "applied");
+    const q = await question(id);
+    assert.equal(q.answer, "/approve");
+    assert.equal(q.decision, "approve");
+    assert.equal(q.answered_at?.toISOString(), "2026-12-12T10:00:00.000Z");
+    // The decision event and its announcement keep the note alone, as before.
+    const ev = (await db.pool.query("select payload from event where item_id = $1 and kind = 'decision'", [id])).rows[0];
+    assert.equal(ev.payload.text, "");
+  });
+
+  test("PBI 525: a /changes over several lines records the whole reply, line breaks and all", async () => {
+    await person("pat", "viewer", true);
+    const { ext, id } = await waiting("SignOff", "sign_off", "sign-off");
+    const body = "/changes Cover refunds too.\n\nAlso cover partial refunds.\n";
+    assert.equal(await comment(ext, "pat", body, "c1", "octo/repo", "2026-12-12T10:00:00.000Z"), "applied");
+    assert.equal((await question(id)).answer, body);
+  });
+
+  test("PBI 525: a comment with no posted time records the time it was handled", async () => {
+    await person("pat", "viewer", true);
+    const { ext, id } = await waiting("SignOff", "sign_off", "sign-off");
+    const before = Date.now();
+    assert.equal(await comment(ext, "pat", "/approve Ship it"), "applied");
+    const q = await question(id);
+    assert.equal(q.answer, "/approve Ship it");
+    assert.ok(q.answered_at && q.answered_at.getTime() >= before - 1000);
+  });
+
+  test("PBI 525: an empty reply isn't taken as the answer, and is logged as an error naming the item's sign-off question", async () => {
+    await person("pat", "viewer", true);
+    const { ext, id } = await waiting("SignOff", "sign_off", "sign-off");
+    const errors = mock.method(console, "error", () => {});
+    try {
+      assert.equal(await comment(ext, "pat", "", "c1", "octo/repo", "2026-12-12T10:00:00.000Z"), "ignored");
+      assert.equal(await comment(ext, "pat", "  \n", "c2"), "ignored");
+      const lines = errors.mock.calls.map((c) => c.arguments.join(" "));
+      assert.equal(lines.length, 2, lines.join("\n"));
+      assert.match(lines[0], /empty/);
+      assert.match(lines[0], /sign-off question/);
+      assert.ok(lines[0].includes(id) && lines[0].includes(`#${ext}`), lines[0]);
+    } finally {
+      errors.mock.restore();
+    }
+    assert.deepEqual(await question(id), { answer: null, answered_at: null, decision: null, closed_at: null });
+    assert.deepEqual(await fake.comments(ext), []);
+  });
+
+  test("PBI 525: an empty comment on an item with no open question is ignored without an error", async () => {
+    const { ext } = await waiting("InProgress", "sign_off", "green");
+    await db.pool.query("update question set closed_at = now()");
+    const errors = mock.method(console, "error", () => {});
+    try {
+      assert.equal(await comment(ext, "pat", ""), "ignored");
+      assert.equal(errors.mock.callCount(), 0);
+    } finally {
+      errors.mock.restore();
+    }
   });
 
   test("an item with no open question of that kind is ignored", async () => {
