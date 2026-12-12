@@ -293,7 +293,10 @@ When("its diff against its merge base with main is read, every commit included",
   const main = ["origin/main", "main"].find((ref) => spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: repo }).status === 0);
   assert.ok(main, "the checkout has neither origin/main nor main");
   const base = git(["merge-base", main, "HEAD"]).trim();
-  ctx(this).diff = git(["diff", "--no-renames", "--name-status", base, "HEAD"]).split("\n").filter(Boolean);
+  // Only this item's own commits, those whose message names it, so the check still reads #798's diff once it has
+  // merged: on main and on every later item's branch no commit names it, and their src/ changes aren't its own.
+  const own = git(["log", "--no-merges", "--format=%H", "-E", "--grep=(#|@pbi-)798([^0-9]|$)", `${base}..HEAD`]).split("\n").filter(Boolean);
+  ctx(this).diff = own.flatMap((sha) => git(["diff-tree", "--no-commit-id", "--name-status", "--no-renames", "-r", sha]).split("\n").filter(Boolean));
 });
 
 Then("it adds, edits, deletes or renames no file under `src\\/`", function () {
