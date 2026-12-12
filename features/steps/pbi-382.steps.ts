@@ -43,8 +43,12 @@ type Ask = { prompt: string; lines: number[]; /** Definition of Done results the
 type PolicyCall = { file: string; stageId: string; checkedSha: string; verdicts: { index: number; criterion: string; status: string; reason: string }[] };
 
 type Ctx = {
-  /** Exit codes of line 1's and line 2's commands, by command. */
+  /** Exit codes of line 1's and line 2's commands, by command, and of any command another item's steps fake (PBI 408). */
   codes: Record<string, number>;
+  /** Every command the cell's shell was handed, in order. */
+  shellLog: string[];
+  /** The answer, by status and reason, for a line no other step scripts, or null for "passed" with "judged". */
+  otherwise: { status: Status; reason: string } | null;
   first: Answer[];
   second: Answer[];
   /** The answer for an ask about one line alone, by line. */
@@ -64,6 +68,10 @@ type Ctx = {
 const COMMANDS: Record<number, string> = { 1: "npm test", 2: "npm run lint" };
 const STATUS = /\b(passed|failed|person)\b/gi;
 
+function fresh(): Ctx {
+  return { codes: {}, shellLog: [], otherwise: null, first: [], second: [], alone: new Map(), both: null, asks: [], atPr: false, ran: false, allPass: false, greenReports: 0 };
+}
+
 function mine(world: object): Ctx {
   const w = world as { pbi382?: Ctx };
   assert.ok(w.pbi382, "this isn't a PBI 382 scenario");
@@ -77,7 +85,7 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-382" }, function () {
-  (this as { pbi382?: Ctx }).pbi382 = { codes: {}, first: [], second: [], alone: new Map(), both: null, asks: [], atPr: false, ran: false, allPass: false, greenReports: 0 };
+  (this as { pbi382?: Ctx }).pbi382 = fresh();
 });
 
 /** The lines an agent call asks the judge about, or null when it isn't an ask to the judge. */
@@ -93,7 +101,7 @@ function reply(m: Ctx, lines: number[], k: number): Answer[] {
   if (m.both && sorted.join(",") === "3,4") return m.both;
   if (k === 0 && m.first.length) return m.first;
   if (k === 1 && m.second.length) return m.second;
-  return sorted.map((index) => ({ index, status: "passed", reason: "judged" }));
+  return sorted.map((index) => ({ index, status: m.otherwise?.status ?? "passed", reason: m.otherwise?.reason ?? "judged" }));
 }
 
 function policyCalls(c: CellCtx): PolicyCall[] {
@@ -108,7 +116,8 @@ function install(world: object): void {
   // gives the text in "text".
   if (c.dodRows?.every((r) => r.text !== undefined)) c.dod = c.dodRows.map((r) => `- [ ] ${r.text}`).join("\n") + "\n";
   const shell: Shell = async (command, cwd, limitMs) => {
-    const own = Object.values(COMMANDS).includes(command.trim());
+    m.shellLog.push(command);
+    const own = Object.values(COMMANDS).includes(command.trim()) || command.trim() in m.codes;
     if (!own) return sh(command, cwd, limitMs);
     const code = m.codes[command.trim()] ?? 0;
     const out = `${command.trim()} ${code ? "failed" : "passed"}`;
@@ -231,6 +240,27 @@ const saysJudged = (text: string) => /\bjudged\b/i.test(text) && /\bnot run\b|\b
 
 export const pbi382 = {
   active: (world: object) => (world as { pbi382?: Ctx }).pbi382 !== undefined,
+  /** PBI 408 runs its scenarios through this file's harness: this starts its context, as a @pbi-382 scenario's Before does. */
+  start(world: object) {
+    (world as { pbi382?: Ctx }).pbi382 ??= fresh();
+  },
+  /** The fake shell answers `command` with `code`, as it does line 1's and line 2's commands. */
+  commandCode(world: object, command: string, code: number) {
+    mine(world).codes[command.trim()] = code;
+  },
+  /** The judge answers any line no other step scripts with `status` and `reason`. */
+  answerOtherwise(world: object, status: string, reason: string) {
+    const a = answer(0, status, reason);
+    mine(world).otherwise = { status: a.status, reason: a.reason };
+  },
+  /** The asks of the cell's first Definition of Done check. */
+  firstAsks: (world: object) => firstAsks(world),
+  /** Every command the cell's shell was handed. */
+  shellLog(world: object) {
+    const m = mine(world);
+    assert.ok(m.ran, "the cell didn't run");
+    return [...m.shellLog];
+  },
   lineCode(world: object, n: number, code: number) {
     const cmd = COMMANDS[n];
     assert.ok(cmd, `line ${n} has no command`);
