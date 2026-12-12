@@ -44,6 +44,11 @@ export type CellApiDeps = {
   /** True while the kill switch's env flag is on. Defaults to reading FACTORY_KILL=1. */
   killSwitch?: () => boolean;
   now?: () => Date;
+  /**
+   * Waits `ms` before the cell API asks the repo host again whether a just-pushed commit is on the run's branch
+   * (PBI 617). Defaults to a real timer; a test passes one that moves its own clock.
+   */
+  sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
 };
@@ -299,21 +304,43 @@ function shaOf(query: URLSearchParams): string {
   return sha;
 }
 
-/** Why `sha` isn't one of the run's own commits, or null when it is. */
-async function notOwnCommit(deps: CellApiDeps, run: Run, sha: string): Promise<string | null> {
+/**
+ * The waits, in ms, between asks about a commit the run's branch doesn't show yet, 30 seconds in all (PBI 617). GitHub
+ * can take a few seconds to show a commit that was just pushed, and a 400 is never retried.
+ */
+export const ON_BRANCH_WAITS_MS = [1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000];
+
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Why `sha` isn't one of the run's own commits, or null when it is. With `wait`, a sha the branch doesn't show yet is
+ * asked about again after each of ON_BRANCH_WAITS_MS before it's refused (PBI 617). A sha the branch shows is answered at
+ * once. The run's row stays locked while it waits, which holds up the cell's lease renewal by 30 seconds at most, well
+ * inside the renewal's 3 minutes of tolerance.
+ */
+async function notOwnCommit(deps: CellApiDeps, run: Run, sha: string, wait = false): Promise<string | null> {
   const repo = repoOf(run);
   const branch = runBranch({ branch: run.branch, externalId: run.external_id, runNumber: run.run_number });
-  if (!(await deps.repoHost.onBranch(repo, branch, sha))) return `${sha} isn't on ${branch}`;
+  let onBranch = await deps.repoHost.onBranch(repo, branch, sha);
+  for (const ms of wait ? ON_BRANCH_WAITS_MS : []) {
+    if (onBranch) break;
+    await (deps.sleep ?? realSleep)(ms);
+    onBranch = await deps.repoHost.onBranch(repo, branch, sha);
+  }
+  if (!onBranch) return `${sha} isn't on ${branch}`;
   // The branch starts from main, so main's commits are its ancestors too. Only the branch's own commits pass, or a
   // cell could ask about main's green head instead of its own push.
   if (await deps.repoHost.onBranch(repo, BASE, sha)) return `${sha} is on ${BASE}, not only on ${branch}`;
   return null;
 }
 
-/** The `sha` a cell asks about, which must be one of its branch's own commits, with the run's repo. */
-async function ownCommit(deps: CellApiDeps, run: Run, query: URLSearchParams): Promise<{ repo: string; sha: string }> {
+/**
+ * The `sha` a cell asks about, which must be one of its branch's own commits, with the run's repo. With `wait`, a sha
+ * the branch doesn't show yet is asked about again for up to 30 seconds first (PBI 617).
+ */
+async function ownCommit(deps: CellApiDeps, run: Run, query: URLSearchParams, wait = false): Promise<{ repo: string; sha: string }> {
   const sha = shaOf(query);
-  const notOwn = await notOwnCommit(deps, run, sha);
+  const notOwn = await notOwnCommit(deps, run, sha, wait);
   if (notOwn) throw new BadRequest(notOwn);
   return { repo: repoOf(run), sha };
 }
@@ -655,7 +682,8 @@ const routes: Record<string, Route> = {
   },
 
   "GET checks": async (deps, { c, run, query, now }) => {
-    const { repo, sha } = await ownCommit(deps, run, query);
+    // PBI 617: the cell asks about a commit it has just pushed, which GitHub can take a few seconds to show on the branch.
+    const { repo, sha } = await ownCommit(deps, run, query, true);
     const watch = await c.query<{ first_asked_at: Date }>(
       `insert into check_watch (run_id, sha, first_asked_at) values ($1, $2, $3)
        on conflict (run_id, sha) do update set sha = excluded.sha returning first_asked_at`,
