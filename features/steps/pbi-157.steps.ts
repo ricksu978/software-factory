@@ -17,7 +17,8 @@
 //
 // PBI 158's steps run these hooks and workers too, so the hooks run for @pbi-158, and its steps reach this file's context.
 // PBI 435's do as well, so they run for @pbi-435 too, and PBI 582's, for @pbi-582, and for PBI 581's scenarios that run
-// PBI 435's workers in this process, its @ac-1 and @ac-3, and for PBI 798's @ac-3, which run this file's workers.
+// PBI 435's workers in this process, its @ac-1 and @ac-3, and for PBI 798's @ac-3, which run this file's workers, and for
+// PBI 377's scenarios but its @local ones, whose supervised worker runs on this file's single worker's pool, log and clock.
 //
 // Every worker these steps start in this process, PBI 156's single worker too, runs on a fake clock of its own
 // (PBI 396), made by features/support/worker-clocks.ts. A step that waited on the real clock for a tick, a poll or a
@@ -61,7 +62,12 @@ const TAKEOVER_GUARD_MS = 120_000;
 /** How long a step waits for a worker that loses its lock connection to exit. */
 const EXIT_WITHIN_MS = 15_000;
 
-export type Proxy = { port: number; cut(): void; refuse(): void; close(): Promise<void> };
+/**
+ * stall() makes the database stop answering, as a hung server would: the connections stay open, but the bytes each way
+ * are held, and so are those of each connection opened meanwhile, until answer() lets them all through (PBI 377).
+ * accept() undoes refuse(), as a database that comes back up does.
+ */
+export type Proxy = { port: number; cut(): void; refuse(): void; accept(): void; stall(): void; answer(): void; close(): Promise<void> };
 /** What a proxy is handed for each connection it accepts: the bytes each way, and the connection's close. */
 export type Tap = () => { client(b: Buffer): void; server(b: Buffer): void; close(): void };
 /** `at` holds, for each line, the time its worker's clock read as it was logged, when the logger was given that clock (PBI 435). */
@@ -179,6 +185,13 @@ function upstream(url: string): net.NetConnectOpts {
 export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
   const pairs = new Set<[net.Socket, net.Socket]>();
   let refusing = false;
+  let stalled = false;
+  /** The bytes held while stalled, each with the socket it's bound for, in the order they came. */
+  const held: [net.Socket, Buffer][] = [];
+  const forward = (to: net.Socket) => (b: Buffer) => {
+    if (stalled) held.push([to, b]);
+    else if (!to.destroyed) to.write(b);
+  };
   const server = net.createServer((client) => {
     if (refusing) return void client.resetAndDestroy();
     const up = net.connect(upstream(url));
@@ -201,8 +214,8 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
       s.on("error", close);
       s.on("close", close);
     }
-    client.pipe(up);
-    up.pipe(client);
+    client.on("data", forward(up));
+    up.on("data", forward(client));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as net.AddressInfo).port;
@@ -218,8 +231,20 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
     refuse() {
       refusing = true;
     },
+    accept() {
+      refusing = false;
+    },
+    stall() {
+      stalled = true;
+    },
+    answer() {
+      stalled = false;
+      for (const [to, b] of held.splice(0)) if (!to.destroyed) to.write(b);
+    },
     async close() {
       refusing = true;
+      stalled = false;
+      held.length = 0;
       cut();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
@@ -457,7 +482,7 @@ function started(c: Ctx): void {
 
 // ---- Hooks ----
 
-Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3)", ...long }, async function () {
+Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3) or (@pbi-377 and not @local)", ...long }, async function () {
   const c = ctx(this);
   const own = await ownPool("the worker");
   c.single = { ...own, log: logger("the worker") };
@@ -471,7 +496,7 @@ Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@
 
 const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
 
-After({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3)", ...long }, async function () {
+After({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3) or (@pbi-377 and not @local)", ...long }, async function () {
   const c = ctx(this);
   const single = w156(this).worker;
   if (single && c.single) watch(single, c.single);
@@ -668,6 +693,9 @@ When("the worker's lock connection is ended by Postgres on an administrator's or
 });
 
 When("the worker's lock connection is ended by Postgres", long, async function () {
+  // PBI 377's @local scenarios end the lock session of the worker their real `aspire run` started.
+  const p377 = await import("./pbi-377.steps.ts");
+  if (p377.isPbi377Local(this)) return p377.endLockLocal(this);
   await singleLost(this);
   await endLock(this, ctx(this).single!.app, "worker");
 });
