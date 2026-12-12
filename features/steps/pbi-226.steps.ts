@@ -4,8 +4,8 @@
 // A second parent is a second fake issue that PBI 144's judge also finds oversized, with its own coding model reply.
 // The factory "holds" a child in a state by its item row, written straight to the database, with a run carrying the
 // child's PR and that PR in the fake repo host, as the cell and the scheduler would have left them. A Done child's
-// issue is closed, as its merged PR closed it. A person closing an issue closes the fake issue; the fake backlog keeps
-// no close reason, and a person's close goes through no factory write.
+// issue is closed, as its merged PR closed it. A person closing an issue closes the fake issue with the reason they gave,
+// which the fake backlog records (PBI 426), and a person's close goes through no factory write.
 // Since PBI 237 the factory files each child with the opt-in label, so it enters the factory on the next poll. A
 // scenario about a child that never carried the label, or that a person closed before it entered the factory, has the
 // board file that child without labels, as every child was filed before PBI 237 shipped. A Before hook reads which
@@ -14,6 +14,7 @@
 // PBI 444 it checks it.
 import { Before, DataTable, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import type { CloseReason } from "../../src/adapters/types.ts";
 import type { ItemState } from "../../src/core/states.ts";
 import { SPLIT_DONE_HEADING } from "../../src/gate/split-done.ts";
 import { upsertItem } from "../../src/store/items.ts";
@@ -35,14 +36,14 @@ function ctx(world: object): Ctx {
 }
 
 /** The one issue titled `title` the factory filed. */
-function child(c: Ctx144, title: string): string {
+export function child(c: Ctx144, title: string): string {
   polled(c);
   const found = c.filed.filter((i) => i.title === title);
   assert.equal(found.length, 1, `child "${title}" was filed ${found.length} times`);
   return found[0].externalId;
 }
 
-async function row(world: object, externalId: string): Promise<{ id: string; state: ItemState } | null> {
+export async function row(world: object, externalId: string): Promise<{ id: string; state: ItemState } | null> {
   const k = ctx225(world);
   const r = await need().pool.query<{ id: string; state: ItemState }>("select id, state from item where source_id = $1 and external_id = $2", [k.sourceId, externalId]);
   return r.rows[0] ?? null;
@@ -54,7 +55,7 @@ type Pr = { number: number; open: boolean };
  * Has the factory hold child `title` in `state`: the child carries the opt-in label, its item row is in `state`, and
  * its open run carries `pr` when there is one. A merged PR gives the run its merge commit and closes the child's issue.
  */
-async function hold(world: object, title: string, state: ItemState, pr?: Pr): Promise<void> {
+export async function hold(world: object, title: string, state: ItemState, pr?: Pr): Promise<void> {
   const c = ctx144(world);
   const k = ctx225(world);
   assert.ok(k.sourceId, "the factory's database wasn't set up");
@@ -84,7 +85,7 @@ async function hold(world: object, title: string, state: ItemState, pr?: Pr): Pr
   if (merged) await c.fake.adapter.close(ext);
 }
 
-async function secondParent(world: object): Promise<string> {
+export async function secondParent(world: object): Promise<string> {
   const id = ctx(world).secondId;
   assert.ok(id, "there's no second parent issue");
   return id;
@@ -96,12 +97,12 @@ async function heldState(world: object, externalId: string, what: string): Promi
   return r.state;
 }
 
-async function doneComments(c: Ctx144): Promise<string[]> {
+export async function doneComments(c: Ctx144): Promise<string[]> {
   polled(c);
   return (await c.fake.comments(c.parentId!)).filter((b) => b.startsWith(SPLIT_DONE_HEADING));
 }
 
-async function parentClosed(c: Ctx144): Promise<boolean> {
+export async function parentClosed(c: Ctx144): Promise<boolean> {
   polled(c);
   const fi = await c.fake.adapter.getItem(c.parentId!);
   assert.ok(fi, "the parent issue is gone");
@@ -110,7 +111,7 @@ async function parentClosed(c: Ctx144): Promise<boolean> {
 
 const UNLABELLED = [/^child "(.+)" has never carried the label /, /^a person closed child "(.+)" as .+ before it entered the factory$/];
 
-Before({ tags: "@pbi-226" }, function ({ pickle }) {
+Before({ tags: "@pbi-226 or @pbi-426" }, function ({ pickle }) {
   for (const step of pickle.steps) {
     for (const re of UNLABELLED) {
       const m = re.exec(step.text);
@@ -200,15 +201,15 @@ When("the owner adds the label {string} to child {string}", async function (labe
   await replaceItem(c, child(c, title), (fi) => ({ labels: fi.labels.includes(label) ? fi.labels : [...fi.labels, label] }));
 });
 
-async function personCloses(world: object, title: string): Promise<void> {
+export async function personCloses(world: object, title: string, reason: CloseReason = "completed"): Promise<void> {
   const c = ctx144(world);
-  await c.fake.adapter.close(child(c, title));
+  await c.fake.closeAs(child(c, title), reason);
 }
 
 Given("a person closed child {string} as not planned before it entered the factory", long, async function (title: string) {
   const c = ctx144(this);
   assert.equal(await row(this, child(c, title)), null, `the factory holds child "${title}"`);
-  await personCloses(this, title);
+  await personCloses(this, title, "not_planned");
 });
 
 Given("a person closed child {string} as completed before it entered the factory", long, async function (title: string) {

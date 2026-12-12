@@ -1,17 +1,25 @@
 import { CLAIM_MARKER, OPT_IN_LABEL, type ContractTarget } from "./contract.ts";
-import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type DiffRange, type LineComment, type RepoHost, type ReviewComment } from "./types.ts";
+import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CloseReason, type DiffRange, type LineComment, type RepoHost, type ReviewComment } from "./types.ts";
 
 /**
  * An in-memory backlog for tests. Its cursor is a change counter, so listEligible returns only items changed since the
  * last cursor. It has no webhooks, so parseWebhook ignores everything. Each item fileItem files is listed in `filed`,
- * by external id, once, so a test can read what the factory filed (PBI 255).
+ * by external id, once, so a test can read what the factory filed (PBI 255). It records how each issue was closed, as
+ * GitHub does (PBI 426): `close`, the factory's own, closes as completed, and a test closes one as a person would with
+ * `closeAs`, or reopens one with `reopen`.
  */
-export function fakeBacklog(): ContractTarget & { setDependencies(externalId: string, open: string[]): void; filed: string[] } {
+export function fakeBacklog(): ContractTarget & {
+  setDependencies(externalId: string, open: string[]): void;
+  filed: string[];
+  closeAs(externalId: string, reason: CloseReason): Promise<void>;
+  reopen(externalId: string): Promise<void>;
+} {
   const items = new Map<string, FactoryItem & { seq: number }>();
   const filed: string[] = [];
   const filedByKey = new Map<string, string>();
   const comments = new Map<string, { body: string; key: string }[]>();
   const dependencies = new Map<string, string[]>();
+  const closedAs = new Map<string, CloseReason>();
   let seq = 0;
 
   const get = (id: string) => {
@@ -50,7 +58,8 @@ export function fakeBacklog(): ContractTarget & { setDependencies(externalId: st
       async readIssue(id) {
         const item = items.get(id);
         if (!item) throw new Error(`no issue ${id}`);
-        return { closed: item.closed, labels: [...item.labels] };
+        const reason = item.closed ? closedAs.get(id) : undefined;
+        return { closed: item.closed, labels: [...item.labels], ...(reason ? { closedAs: reason } : {}) };
       },
       async openDependencies(id) {
         return [...(dependencies.get(id) ?? [])];
@@ -88,6 +97,7 @@ export function fakeBacklog(): ContractTarget & { setDependencies(externalId: st
         touch(id, (i) => {
           i.closed = true;
         });
+        closedAs.set(id, "completed");
       },
       async fileItem({ title, body, labels, repo }, key) {
         const known = filedByKey.get(key);
@@ -121,6 +131,18 @@ export function fakeBacklog(): ContractTarget & { setDependencies(externalId: st
     },
     setDependencies(id, open) {
       dependencies.set(id, [...open]);
+    },
+    async closeAs(id, reason) {
+      touch(id, (i) => {
+        i.closed = true;
+      });
+      closedAs.set(id, reason);
+    },
+    async reopen(id) {
+      touch(id, (i) => {
+        i.closed = false;
+      });
+      closedAs.delete(id);
     },
   };
 }

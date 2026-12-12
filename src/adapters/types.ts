@@ -20,8 +20,14 @@ export function judgedFields(fi: Pick<FactoryItem, "fields" | "orderOnly">): Rec
   return Object.fromEntries(Object.entries(fi.fields).filter(([k]) => !skip.has(k)));
 }
 
-/** What an item's own issue says about its place in the backlog (PBI 520). */
-export type IssueStanding = { closed: boolean; labels: string[] };
+/** How a closed issue was closed on GitHub: as completed, as not planned, or as a duplicate of another (PBI 426). */
+export type CloseReason = "completed" | "not_planned" | "duplicate";
+
+/**
+ * What an item's own issue says about its place in the backlog (PBI 520), and, once it's closed, how it was closed
+ * where the backlog says (PBI 426).
+ */
+export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason };
 
 export type FactoryWebhookEvent =
   | { kind: "item_changed"; externalId: string }
