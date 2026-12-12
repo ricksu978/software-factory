@@ -35,11 +35,12 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 const LINES = ["Every acceptance criterion can be tested", "The item fits one Sprint"];
 const FLAG = "readiness flag";
 const HEAD = "339a339a339a339a339a339a339a339a339a339a";
-const FILES: Record<string, string> = {
+/** The repo's policy files at a head whose dor.md has `lines`. */
+const filesOf = (lines: string[]): Record<string, string> => ({
   ".factory/config.yml": "bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n",
   ".factory/dod.md": "- [ ] Tests pass\n",
-  ".factory/dor.md": `# Definition of Ready\n\n${LINES.map((l) => `- [ ] ${l}`).join("\n")}\n`,
-};
+  ".factory/dor.md": `# Definition of Ready\n\n${lines.map((l) => `- [ ] ${l}`).join("\n")}\n`,
+});
 
 const pool = () => need().pool;
 const re = (s: string) => new RegExp(`^${s}$`);
@@ -47,22 +48,23 @@ const re = (s: string) => new RegExp(`^${s}$`);
 /** One scripted judge answer: the dor.md lines it failed, with their reasons, and the flags it raised. */
 type Answer = { failed: Map<string, string>; flags: string[] };
 
-type Ctx = { repo?: string };
+/** The item's repo, and the lines its dor.md has at the head the repo host reports now (PBI 478 changes them). */
+type Ctx = { repo?: string; lines?: string[]; heads?: number };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi339?: Ctx };
   w.pbi339 ??= {};
   return w.pbi339;
 }
 
-Before({ tags: "@pbi-339", ...long }, async function () {
+Before({ tags: "@pbi-339 or @pbi-478", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = 1, usage_paused_until = null");
 });
 
-After({ tags: "@pbi-339", ...long }, async function () {
+After({ tags: "@pbi-339 or @pbi-478", ...long }, async function () {
   // PBI 89 and PBI 265 close their control plane only in their own scenarios.
   const c = p89(this);
   await c.close?.();
@@ -78,7 +80,7 @@ Given(re(`item ([0-9]+) "([^"]+)" is on the board for the repo "([^"]+)"`), asyn
   const c = p89(this);
   assert.ok(c.fake && c.host && c.sourceId, "the control plane isn't running");
   await pool().query("insert into repo (host_adapter, url) values ('fake', $1) on conflict (url) do nothing", [`https://github.com/${repo}`]);
-  for (const [path, t] of Object.entries(FILES)) c.host.files.set(`${repo}@${HEAD}:${path}`, t);
+  for (const [path, t] of Object.entries(filesOf(LINES))) c.host.files.set(`${repo}@${HEAD}:${path}`, t);
   c.host.heads.set(repo, HEAD);
   await c.fake.seed({ externalId: n, title, repo, acceptanceCriteria: ["Searching by title finds the item", "An empty search shows every item"] });
   const m = p265(this);
@@ -90,7 +92,23 @@ Given(re(`item ([0-9]+) "([^"]+)" is on the board for the repo "([^"]+)"`), asyn
   )).rows[0].id;
   m.items.set(n, { id, ext: n, rank });
   ctx(this).repo = repo;
+  ctx(this).lines = LINES;
 });
+
+/**
+ * Commits `lines` as the repo's dor.md: the repo host's default branch moves to a new head that holds them beside the
+ * same config.yml and dod.md, so the next readiness check reads them (PBI 478).
+ */
+export function setDor(world: object, lines: string[]): void {
+  const c = p89(world);
+  const x = ctx(world);
+  assert.ok(c.host && x.repo, "no item's repo was set up");
+  x.heads = (x.heads ?? 0) + 1;
+  const head = `${String(x.heads).padStart(4, "0")}`.repeat(10);
+  for (const [path, t] of Object.entries(filesOf(lines))) c.host.files.set(`${x.repo}@${head}:${path}`, t);
+  c.host.heads.set(x.repo, head);
+  x.lines = lines;
+}
 
 // ---- the readiness checks ----
 
@@ -105,7 +123,8 @@ function reply(a: Answer, dor: Policy): string {
 
 /** Runs one readiness check of item `n` at `when` UTC: the poller checks it, and its judge answers `a`. */
 async function check(world: object, n: string, when: string, a: Answer): Promise<void> {
-  for (const line of a.failed.keys()) assert.ok(LINES.includes(line), `"${line}" isn't a line of the repo's dor.md`);
+  const lines = ctx(world).lines ?? LINES;
+  for (const line of a.failed.keys()) assert.ok(lines.includes(line), `"${line}" isn't a line of the repo's dor.md`);
   const at = new Date(`${when.replace(" ", "T")}:00Z`);
   assert.ok(!Number.isNaN(at.getTime()), `"${when}" isn't a time`);
   const c = p89(world);
@@ -130,7 +149,7 @@ async function check(world: object, n: string, when: string, a: Answer): Promise
 
 const passedAll = (): Map<string, string> => new Map();
 const failedOne = (line: string, reason: string) => new Map([[line, reason]]);
-const ITEM = `item ([0-9]+)'s readiness check at "([^"]+)" UTC`;
+export const ITEM = `item ([0-9]+)'s readiness check at "([^"]+)" UTC`;
 
 Given(re(`${ITEM} passed every dor.md line and raised no flag`), long, async function (n: string, when: string) {
   await check(this, n, when, { failed: passedAll(), flags: [] });
@@ -170,7 +189,7 @@ function policySection(world: object, name: string, n: string): El {
 }
 
 /** The rows of the "Policy results" table on item `n`'s page, none when the section has no table. */
-function rows(world: object, name: string, n: string): Row[] {
+export function rows(world: object, name: string, n: string): Row[] {
   const t = all(policySection(world, name, n)).find((e) => e.tag === "table");
   if (!t) return [];
   const head = all(t).find((e) => e.tag === "thead");
@@ -188,7 +207,7 @@ function rows(world: object, name: string, n: string): Row[] {
     .map((cells) => ({ criterion: text(cells[ci] ?? ""), result: text(cells[ri] ?? ""), reason: text(cells[si] ?? "") }));
 }
 
-const shown = (rs: Row[]) => JSON.stringify(rs.map((r) => [r.criterion, r.result, r.reason]));
+export const shown = (rs: Row[]) => JSON.stringify(rs.map((r) => [r.criterion, r.result, r.reason]));
 
 function lineRow(world: object, name: string, n: string, line: string): Row {
   const rs = rows(world, name, n);
@@ -214,7 +233,7 @@ Then(re(`"([^"]+)" on item ([0-9]+)'s item page doesn't show "([^"]+)"`), functi
   assert.ok(!t.includes(what), `"${name}" on item ${n}'s item page shows "${what}": ${JSON.stringify(t.slice(0, 600))}`);
 });
 
-Then(re(`"([^"]+)" on item ([0-9]+)'s item page shows a "([^"]+)" row as "([^"]+)" because "([^"]+)"`),
+Then(re(`"([^"]+)" on item ([0-9]+)'s item page shows an? "([^"]+)" row as "([^"]+)" because "([^"]+)"`),
   function (name: string, n: string, criterion: string, result: string, reason: string) {
     const rs = rows(this, name, n);
     assert.ok(rs.some((r) => r.criterion === criterion && r.result === result && r.reason === reason),
