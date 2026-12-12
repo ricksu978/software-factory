@@ -3531,9 +3531,17 @@ Feature: Export invoices to CSV
 
     and a takeover scenario no longer waits 15 real seconds.
 
-    A Then that gives the workers some seconds still counts real ones,
+    A Then that gives the workers some seconds moves their clocks on no further than those seconds,
 
     so it fails when the behaviour doesn't happen.
+
+    A takeover Then counts its seconds on the workers' clocks alone and keeps a real deadline of 2 minutes only against a run that hangs (PBI 798).
+
+    A real deadline of the same seconds ran out first on a loaded machine, before the standby's retry came due.
+
+    When the takeover Then gives up, its message says whether a session other than the standby's still held the worker lock in Postgres,
+
+    and whether the standby asked Postgres for the lock again once standing by.
 
     <span class="tag call">My call</span></li>
 
@@ -7971,6 +7979,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and nor is a git failure that isn't the network's,
 
     such as a rejected push.
+
+    Because the 400 for a commit that isn't on the run's branch is never retried,
+
+    the cell API asks again before it gives one on <code>/checks</code> (PBI 617).
+
+    GitHub can take a few seconds to show a commit that was just pushed,
+
+    so when it says the branch doesn't hold the commit,
+
+    the cell API waits and asks again,
+
+    after 1,
+
+    2,
+
+    3 and 4 seconds and then 5 seconds four times,
+
+    30 seconds in all.
+
+    A commit that shows up in that time is answered with its checks,
+
+    and one that never does gets the 400 naming the commit and the branch.
+
+    A commit the branch already holds is answered at once.
 
     A call still failing after its tries ends the attempt as any other error does,
 

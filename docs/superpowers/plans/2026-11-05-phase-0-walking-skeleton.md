@@ -5146,6 +5146,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and so does one it places on main,
     since the branch starts from main and main's commits are its ancestors too.
     So a cell can't ask about main's green head.
+    Before that 400,
+    `/checks` asks `RepoHost.onBranch` again after each wait in `ON_BRANCH_WAITS_MS`,
+    1, 2, 3 and 4 seconds and then 5 seconds four times,
+    30 seconds in all,
+    since GitHub can take a few seconds to show a commit that was just pushed and a 400 is never retried (PBI 617).
+    A sha the branch shows by then is answered with its checks,
+    and a sha the branch already shows is answered at once.
+    The waits go through `CellApiDeps.sleep`,
+    so a test moves its own clock in place of waiting.
+    The run's row stays locked while it waits,
+    which holds up a lease renewal by 30 seconds at most.
+    The other routes that take the `/checks` rule ask once.
   - `POST /rerun-checks` takes `{ sha, checks: string[] }` and re-runs the named checks that failed on that commit through `RepoHost.rerunChecksOnSha`,
     answering `{ ok: true, rerun, refused }`,
     the checks re-run and each refused check with why (PBI 233).
@@ -5671,6 +5683,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `src/bdd/standby-ticks.ts` writes that list, and `src/bdd/standby-ticks.test.ts` covers it.
   PBI 581's steps also keep the second worker's scheduler from claiming an item by holding it once it's queued,
   and in a run of `bdd:repeat` they read that item from `PBI581_KEEP_FROM_CLAIMING`.
+  PBI 798 has PBI 157's takeover Then count its seconds on the workers' fake clocks alone, as PBI 435's does.
+  Its real deadline, `TAKEOVER_GUARD_MS` in `features/steps/pbi-157.steps.ts`, is 2 minutes from the lock loss and only ends a run that hangs.
+  Before, the Then gave up after the same 30 seconds on the real clock too.
+  The steps before it spend real time from those seconds, and on a loaded machine they could run out before the standby's retry came due.
+  Each of PBI 157's workers counts its asks for the worker lock at its own proxy, so an ask that never reaches Postgres isn't counted.
+  When the Then gives up, its message reads `pg_locks` and that count.
+  It says the worker lock was still held in Postgres, naming the sessions other than the standby's that held it, or that it was free.
+  It says the standby made no retry of the worker lock, or that it retried it and took it, or that it retried it and never took it.
+  PBI 798's @ac-2 scenario runs the takeover scenario 20 times through `bdd:repeat` as a scenario CI selects, beside the rest of the suite.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.

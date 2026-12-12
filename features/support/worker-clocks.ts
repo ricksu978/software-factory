@@ -72,3 +72,14 @@ export async function passWithin(world: object, realMs: number, ok: () => boolea
 export async function passUntil(world: object, what: string, ok: () => boolean | Promise<boolean>, realMs = 30_000, fakeMs = Infinity): Promise<void> {
   assert.ok(await passWithin(world, realMs, ok, fakeMs), `timed out waiting until ${what}`);
 }
+
+/**
+ * Calls `fn` once the scenario's fake clocks have moved `ms` on, on the first of them, as a timer a worker set would
+ * fire. Returns a function that clears it, or undefined when the scenario has no fake clock.
+ */
+export function clockTimeout(world: object, fn: () => unknown, ms: number): (() => void) | undefined {
+  const c = clocks.get(world)?.[0];
+  if (!c) return undefined;
+  const handle = c.setTimeout(fn, ms);
+  return () => c.clearTimeout(handle);
+}
