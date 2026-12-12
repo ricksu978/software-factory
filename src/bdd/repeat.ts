@@ -29,11 +29,25 @@ export function exactName(name: string): string {
   return `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
 }
 
+/**
+ * The start of a line a run prints for its report (PBI 571). A passed run's output isn't printed, so its notes are said
+ * under its line, the prefix dropped. A failed run's notes are in the output printed with it.
+ */
+export const NOTE = "bdd:repeat note: ";
+
+/**
+ * The notes in a run's output, in order, each without its prefix. A note can follow other output on its line, as
+ * cucumber-js's progress dots, which end no line.
+ */
+export function notes(output: string): string[] {
+  return output.split("\n").filter((l) => l.includes(NOTE)).map((l) => l.slice(l.indexOf(NOTE) + NOTE.length).trimEnd());
+}
+
 const list = (ns: number[]) => (ns.length === 1 ? String(ns[0]) : `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}`);
 
 /**
  * Runs `run` for runs 1 to `times`, one after another, each whatever the last one did. A failed run is named as
- * "run <i> of <n> failed" with its output. The last line says how many passed. True only when every run passed.
+ * "run <i> of <n> failed" with its output, a passed one with its notes. The last line says how many passed. True only when every run passed.
  */
 export async function repeat(times: number, run: (i: number) => Promise<RunResult>, say: (line: string) => void): Promise<boolean> {
   const failed: number[] = [];
@@ -43,6 +57,7 @@ export async function repeat(times: number, run: (i: number) => Promise<RunResul
     const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
     if (r.passed) {
       say(`run ${i} of ${times} passed (${took})`);
+      for (const n of notes(r.output)) say(n);
       continue;
     }
     failed.push(i);

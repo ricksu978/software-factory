@@ -3473,6 +3473,16 @@ Feature: Export invoices to CSV
 
     so it still fails when the behaviour doesn't happen (PBI 376).
 
+    A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
+
+    A passed run's output isn't printed, so its notes follow its line (PBI 571).
+
+    Under the fault that keeps the first worker working after it loses its lock connection,
+
+    each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
+
+    So a run that passes under that fault shows which way the news got past it.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Moving time on instead of waiting it out.</b>
@@ -3544,6 +3554,14 @@ Feature: Export invoices to CSV
     whether its lock session still holds the worker lock,
 
     and exits at once when it doesn't.
+
+    The error it stops with names how it heard of its lost lock:
+
+    an error on its lock connection, a failed query on it included,
+
+    the end of its lock connection,
+
+    or Postgres no longer listing its lock session as holding the worker lock (PBI 571).
 
     It claims no item a standby may already be taking over.
 
@@ -4258,7 +4276,12 @@ Feature: Export invoices to CSV
 
     so the same log names the same tests whoever reads it.
 
-    It names node's failing tests and each scenario cucumber lists as failed, ambiguous, undefined or pending.
+    It names node's failing tests and each scenario the outermost cucumber run lists as failed, ambiguous, undefined or pending.
+    A cucumber run started inside the log, as PBI 376's <code>bdd:repeat</code> scenarios start one, prints lists of its own, and those name no failing test.
+
+    A run whose log ends before its summary still counts as the last one.
+    When GitHub cancelled the job or it timed out, and no scenario follows the last summary,
+    that summary may be a nested run's, so no scenario is named from it.
 
     A failed line's reason names those tests,
 
@@ -5552,6 +5575,10 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     A command counts as a test run by the program it runs, such as <code>npm test</code>, <code>npm run bdd</code> or <code>pytest</code>,
 
     not by a word in a file name, so the agent's own wait on a log stays with the agent.
+
+    A run wrapped in <code>bash -c</code>, <code>sh -c</code> or <code>zsh -c</code> counts by the program of its quoted command, as the same run unwrapped does,
+
+    so a wrapped run sent to the background with <code>&amp;</code> or <code>nohup</code>, outside or inside the quotes, is refused too, and a wrapped <code>tail -f</code> stays with the agent (PBI 509).
 
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 

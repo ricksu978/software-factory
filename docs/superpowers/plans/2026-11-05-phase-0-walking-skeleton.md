@@ -1107,6 +1107,18 @@ A task that touches one of them follows this section and does not restate it.
       the `<name>` of each `N) <name> # <path>:<line>` entry under its "Failed scenarios:", "Ambiguous scenarios:", "Undefined scenarios:" and "Pending scenarios:" blocks,
       skipping the indented step and error lines under each,
       up to the first line that isn't indented, such as the `N scenarios (...)` summary.
+      Each cucumber run ends with that summary,
+      and a scenario that runs cucumber inside it prints the inner run's blocks and summary before the outer run's,
+      so only the scenarios listed after the last summary but one,
+      the outer run's, are named (PBI 567).
+      A log with one cucumber run names all it lists, as before.
+      When the log ends partway through a run, before its summary prints,
+      that unfinished run counts as the last and its listed scenarios are named.
+      When GitHub cut the job off, its log holding `##[error]The operation was canceled.`
+      or the line saying the job exceeded the maximum execution time,
+      and no scenario is listed after the last summary,
+      that summary may be a nested run's printed before the outer run ended,
+      so no cucumber scenario is named rather than the nested run's.
       It drops GitHub's timestamps and the reporters' colours first.
       A failed `run:` line's reason names the tests on a line of its own before the output,
       `exit N. Failing tests: "a", "b".`,
@@ -1590,6 +1602,31 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so every tick of the standby failed on pinning it.
   `rehome` now holds each copy it moves,
   and the scheduler never claims a held item.
+  PBI 571 lets a run leave notes for its report:
+  each line of a run's output that holds `bdd:repeat note: ` gives the rest of the line as a note,
+  and a passed run's notes follow its "run <i> of <n> passed" line,
+  since its output isn't printed.
+  `notes()` in `src/bdd/repeat.ts` reads them, and `src/bdd/repeat.test.ts` covers it.
+  The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
+  whose `heardBy` names how it heard of its lost lock:
+  `error` for an error on its lock connection or a failed query on it,
+  `end` for the connection's end,
+  and `pg_locks` for Postgres no longer listing its lock session as holding the worker lock.
+  `HEARD_BY` holds each way in words.
+  Under PBI 376's "first-keeps-working" fault,
+  PBI 376's steps note in each inner run how the first worker heard of its lost lock, or that it never heard,
+  before they undo the fault.
+  PBI 571's own fault, read from `PBI571_NEWS_THROUGH`, lets one of the three ways through,
+  so its scenarios can make a run under the fault pass and read the way in its report.
+  With the fault holding in CI,
+  PBI 376's first-keeps-working scenario is no longer tagged `@local`,
+  and `FAULTS` in PBI 376's steps lists it again,
+  so its runs start ahead with the "never" and "late" faults' runs.
+  The scripts started ahead run one after another,
+  so the later ones start while the same cucumber-js worker runs other scenarios.
+  Some of those change `process.env` while they run,
+  as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
+  So every script started ahead takes the environment as it was when the first of them started.
 
 - [ ] **Step 1:
   Write `package.json`** with `"type": "module"`,
@@ -4742,6 +4779,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     with a reason that tells the agent the cell runs it and hands it the run's result once it has ended.
     `isTestRun` knows a test run by the program it runs,
     not by a word anywhere in the command:
+    since PBI 509 it first puts each `bash -c`, `sh -c`, `zsh -c` (or `dash`, `ksh`) call outside quotes,
+    its shell named by a path such as `/bin/sh` or given options such as `-l` in `bash -lc`,
+    as its quoted string in parentheses (`unwrapShells`, recursively),
+    so the quoted command's program, and any `&` or `nohup` in it, are read as the command's own;
     it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
     skips leading variable assignments and words such as `nohup`, `env` or `time`,
     and `timeout` together with its options and duration, as in `timeout 900 npm run bdd`,
