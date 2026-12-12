@@ -8,7 +8,9 @@ Feature: A Split parent is closed as Done once every child the factory filed for
   it, then closes the parent issue as completed. A parent with any child that is Failed, Abandoned,
   or closed without being Done stays Split, open, and gets no such comment. PBI 451 changed one case: a
   child a person closes while the factory holds it closes as Not Done, and once every child has closed
-  the parent closes too, as Partially Done when some are Done.
+  the parent closes too, as Partially Done when some are Done. PBI 426 changed another: a child whose
+  issue a person closed as completed counts as Done, whatever state the factory holds it in, so only a
+  child closed as not planned or as a duplicate, or still open, holds the parent at Split.
   Each scenario about a parent that stays Split also polls a second Split parent whose children are
   all Done, which must move to Done in the same poll. That shows the poll told the two apart.
   Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run
@@ -164,10 +166,10 @@ Feature: A Split parent is closed as Done once every child the factory filed for
       Examples:
         | how                                                                                                   |
         | a person closed child "Payment receipts" as not planned before it entered the factory                 |
-        | a person closed child "Payment receipts" as completed before it entered the factory                   |
+        | a person closed child "Payment receipts" as a duplicate before it entered the factory                 |
 
     @ac-2 @db
-    Scenario: A parent whose child a person closed while the factory held it closes as Partially Done (PBI 451)
+    Scenario: A parent whose child a person closed as completed while the factory held it closes as Done (PBI 426)
       Given a person closed child "Payment receipts" as completed while the factory held it in state "InProgress"
       When the factory polls the backlog once more
       Then the factory holds the second parent issue in state "Done"
