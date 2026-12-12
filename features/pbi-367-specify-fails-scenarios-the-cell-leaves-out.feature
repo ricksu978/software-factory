@@ -67,14 +67,14 @@ Feature: Specify fails a feature whose scenarios the cell's bdd.run filter leave
       And the scenarios aren't posted for sign-off
 
     @ac-2
-    Scenario: A criterion left out under the repo's own filter is named
+    Scenario: A criterion left out under the repo's own filter is named, and a @local one it runs is not
       Given the repo's bdd.run leaves out scenarios tagged @slow instead
       And item 482 has 2 acceptance criteria
       And Specify writes these scenarios:
-        | scenario                  | tags          |
-        | Totals add up             | @ac-1         |
-        | The export opens in Excel | @ac-2 @local  |
-        | A year of history exports | @ac-2 @slow   |
+        | scenario                    | tags         |
+        | The export opens in Excel   | @ac-1 @local |
+        | A year of history exports   | @ac-2 @slow  |
+        | A decade of history exports | @ac-2 @slow  |
       When Specify judges its attempt for item 482
       Then Specify's attempt fails with a finding naming "@ac-2"
       And Specify reports no finding naming "@ac-1"
