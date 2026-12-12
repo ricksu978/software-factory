@@ -6,6 +6,7 @@ import { runToken } from "../control/cell-api.ts";
 import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
+import { expireLeases } from "../store/items.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
@@ -706,6 +707,17 @@ describe("scheduler", dbTest, () => {
     // The board comment quotes the question again, from the transition's payload (PBI 219).
     const ev = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'reopened_signoff'", [id])).rows[0];
     assert.equal(ev.payload.question, "q");
+  });
+
+  test("re-queueing an item that went to Failed through cell_died counts its cell's deaths from 0 again (PBI 549)", async () => {
+    const id = await item("1", "Failed");
+    const runId = await openRun(id, "next_stage = 'green', cell_deaths = 3, cell_death_stage = 'green'");
+    await override("requeue", id);
+    await run();
+    assert.deepEqual((await db.pool.query("select cell_deaths, cell_death_stage from run where id = $1", [runId])).rows[0], { cell_deaths: 0, cell_death_stage: null });
+    await db.pool.query("update item set state = 'InProgress', lease_expires = $2 where id = $1", [id, NOW]);
+    await withTx(db.pool, (c) => expireLeases(c, new Date(NOW.getTime() + 1_000)));
+    assert.equal((await state(id)).state, "Queued");
   });
 
   test("re-queueing an item withdrawn from NotReady sends it back to Eligible, not Queued (PBI 168)", async () => {

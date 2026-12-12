@@ -221,6 +221,9 @@ async function requeue(d: TickDeps, itemId: string) {
     await c.query("update item set held = false where id = $1", [itemId]);
     await clearItemOverrides(c, itemId);
     if (!row || (row.state !== "Failed" && row.state !== "Abandoned")) return;
+    // A requeue is a fresh start, so the open run's count of cell deaths starts again from 0 (PBI 549). Without this, an
+    // item that went to Failed through cell_died would go straight back to Failed the next time its cell died.
+    await c.query("update run set cell_deaths = 0, cell_death_stage = null where item_id = $1 and ended_at is null", [itemId]);
     // PBI 440: the merged work is already on main, so the item is Accepted on its run and waits on main. It's Done once
     // CI passes on a main commit that contains the merge and still holds the run's feature files (settleBranches).
     if (row.state === "Failed" && row.run_id && mergeSha) {
