@@ -15,8 +15,8 @@
 //   after" it has the priority it's given and the board place right after it.
 // - "The cell started for item X" is the cell the scheduler started for X, named on X's open run (`run.execution_name`).
 //   Its renewal goes through the real cell API. A renewal that tells the cell to end its claim at the next stage
-//   boundary is the one a drain gives (PBI 379): `stop: false` with `restarting: true`. When no cell was started for X,
-//   nothing renews, and "that renewal" is missing for the Thens to find.
+//   boundary is the one a drain gives (PBI 379): `stop: false` with `restarting: true`. The step asserts a cell was
+//   started for X and that its renewal was answered with a 200.
 // - A cell that runs a stage is the real cell engine with PBI 18's scripted agent, through PBI 301's runAsCell, whose
 //   lease, stage and release calls go to the real cell API as the cell the scheduler started. It checks its lease at
 //   the stage boundary, and ends its claim there when the lease answer says so. Its PR call goes to a fake and opens
@@ -41,8 +41,8 @@ const pool = () => need().pool;
 type Answer = { status: number; body: Record<string, any> };
 
 type Ctx = {
-  /** The last renewal a step made, or the item no cell was started for, so nothing renewed. */
-  renewal?: { cell: string; answer: Answer } | { item: string; missing: true };
+  /** The last renewal a step made. */
+  renewal?: { cell: string; answer: Answer };
   /** The cell the last runAsCell ran as, and the item it ran for. */
   ran?: { cell: string; item: string };
 };
@@ -146,16 +146,15 @@ async function startedCell(world: object, name: string): Promise<string> {
 }
 
 When(re(`the cell started for item "([^"]+)" renews its lease`), long, async function (name: string) {
-  const cell = await cellFor(this, name);
-  // With no cell started for the item, nothing renews: the Thens find no renewal, and say so.
-  ctx(this).renewal = cell ? { cell, answer: await renew(this, cell) } : { item: name, missing: true };
+  const cell = await startedCell(this, name);
+  const answer = await renew(this, cell);
+  assert.equal(answer.status, 200, `${cell}'s renewal wasn't answered: ${JSON.stringify(answer)}`);
+  ctx(this).renewal = { cell, answer };
 });
 
 function thatRenewal(world: object): { cell: string; answer: Answer } {
   const r = ctx(world).renewal;
   assert.ok(r, "no cell renewed its lease");
-  assert.ok(!("missing" in r), `nothing renewed: no cell was started for item "${"item" in r ? r.item : ""}"`);
-  assert.equal(r.answer.status, 200, `${r.cell}'s renewal wasn't answered: ${JSON.stringify(r.answer)}`);
   return r;
 }
 
