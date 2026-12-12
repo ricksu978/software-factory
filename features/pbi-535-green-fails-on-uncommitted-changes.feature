@@ -29,9 +29,8 @@ Feature: Green fails when it leaves uncommitted changes in the working tree
       And the green attempt doesn't end as passed
 
     @ac-1
-    Scenario: A Green that commits nothing but leaves a tracked file modified fails
-      Given Green's agent makes no commit
-      And Green's agent edits the tracked file "src/totals.ts" and doesn't commit the edit
+    Scenario: A tracked file deleted but not committed fails Green
+      Given Green's agent then deletes the tracked file "src/legacy-totals.ts" and doesn't commit the deletion
       When the cell runs green once
       Then the green attempt ends as failed
 
