@@ -383,17 +383,34 @@ A task that touches one of them follows this section and does not restate it.
    `tick` first claims a standing break's bug item into a free slot (PBI 255).
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
    the `ready` ones first
-   (Queued, or SignOff or NeedsInput with an answer: work to do now or waiting only on CI),
+   (Queued, or SignOff or NeedsInput with an answer: work to do now),
+   then the PR items waiting on CI at pr-review (`lending`: Queued at pr-review with its claim ended on CI still running, PBI 515),
    then those waiting on a person (InReview, FeatureChangeRequest, an unanswered question),
    each in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
-   A slot kept for an InReview item or one waiting on CI stays empty.
+   A slot kept for an InReview item stays empty.
+   PBI 735: a slot kept for a PR item waiting on CI at pr-review is lent.
+   One waiting on CI at address keeps its slot empty.
+   After the free slots,
+   each lent slot takes the next item in claim order through `claimNext`'s `lentBy`,
+   which records the lender on the item (`item.lent_by`, migration 031) for that claim's lease generation alone,
+   so the loan ends with the claim.
+   At or over `review_capacity` a lent slot still takes work,
+   but `claimNext`'s `noOpenPr` passes over an item whose run resumes at open-pr.
+   Once the tick's claims are done,
+   `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now that CI on its PR finished,
+   while no slot is free.
+   A lease renewal then answers `restarting: true` to that borrower's cell,
+   and its release records `reason: "loan_recalled"` on its `lease_expired`.
+   The lender, a PR item, takes the slot on the next tick, ahead of every other Queued item save a standing break's bug item.
    Below `review_capacity` open factory PRs the slots left take other work as usual.
    At or over it,
    nothing but PR work is claimed,
    a priority-1 item included,
    and a lease renewal answers `restarting: true` to every cell whose item isn't PR work or a standing break's bug item,
    so the cell ends its claim at the next stage boundary as under a drain.
+   A cell in a slot lent by a PR item that's still idle is the exception until its run's next stage is open-pr,
+   so it hands back after self-review and opens no PR (PBI 735).
    Its release records `reason: "review_capacity"` on its `lease_expired`.
    An answered SignOff or NeedsInput item is claimable below the cap,
    and an address run is a PR item's,
@@ -6168,6 +6185,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so adding or removing it doesn't re-gate the item.
   - `claimNext(c, owner, now, { only })` claims only from `only`,
     which `tick` uses to claim a PR item into the slot it keeps (PBI 711).
+    With `lentBy`,
+    the claim takes that PR item's slot on loan and records it,
+    and with `noOpenPr` it passes over an item whose run resumes at open-pr (PBI 735).
     With `startNowOnly`,
     only an item with an active `start_now` override counts (PBI 712).
 
@@ -6511,6 +6531,16 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       so answering never deadlocks.
     The lease answer at review capacity has its tests in `src/control/lease-answer.test.ts`,
     and PBI 711's scenarios cover the rest.
+  - **Lent slots (PBI 735).**
+    `src/store/loans.test.ts` covers the loan a claim records and `noOpenPr`.
+    With `tick`:
+    - A PR item waiting on CI lends its slot,
+      and once CI finishes with no slot free the tick recalls the loan.
+    - A free slot beside the lent one takes the first claim,
+      which holds no loan.
+    - At review capacity a lent slot passes over an item resuming at open-pr.
+    `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
+    and PBI 735's scenarios cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,

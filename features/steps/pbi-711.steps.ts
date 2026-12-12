@@ -1,4 +1,5 @@
-// Step definitions for features/pbi-711-review-capacity-caps-open-factory-prs.feature.
+// Step definitions for features/pbi-711-review-capacity-caps-open-factory-prs.feature. Its hooks also run for #735's
+// scenarios, which build on this harness (features/steps/pbi-735.steps.ts).
 //
 // Every scenario runs PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host, as PBI
 // 265's, PBI 320's and PBI 515's scheduler scenarios do, and reuses their items, priorities, board order, final-stage
@@ -69,7 +70,7 @@ function nameOf(world: object, id: string): string {
   return Object.entries(p17(world).items).find(([, v]) => v === id)?.[0] ?? id;
 }
 
-Before({ tags: "@pbi-711", ...long }, async function () {
+Before({ tags: "@pbi-711 or @pbi-735", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -82,7 +83,7 @@ Before({ tags: "@pbi-711", ...long }, async function () {
   };
 });
 
-After({ tags: "@pbi-711", ...long }, async function () {
+After({ tags: "@pbi-711 or @pbi-735", ...long }, async function () {
   // PBI 379's "green passes and cell ... ends its claim at the stage boundary" runs PBI 301's cell engine.
   mock.timers.reset();
   for (const root of p301(this).roots) rmSync(root, { recursive: true, force: true });
@@ -138,12 +139,6 @@ Given(re(`items ${LIST} each have an open factory PR and are Queued to address r
   for (const name of names(list)) await finalStage(this, name, "Queued to address requested changes");
 });
 
-// The items come first, in claim order. The steps after say where each one's run is, and open its PR there.
-Given(re(`items ${LIST} each have an open factory PR, in that claim order`), long, async function (list: string) {
-  await repo(this);
-  for (const name of names(list)) await newItem(this, name, "Queued");
-});
-
 /** Gives an item already set up, Queued with no run, its open run at `stage` and its open factory PR. */
 async function prRunAt(world: object, name: string, stage: string, passed: string[]) {
   const id = itemOf(world, name).id;
@@ -168,11 +163,6 @@ async function endedOnCi(world: object, name: string, stage: string, sha: string
     payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: stage, attempt: 1, sha, since: since.toISOString() },
   }));
 }
-
-Given(re(`item "([^"]+)"'s PR head is "([^"]+)", and item "([^"]+)" is Queued at (pr-review)`), long, async function (name: string, sha: string, again: string, stage: string) {
-  assert.equal(again, name, "the step names two items");
-  await endedOnCi(this, name, stage, sha);
-});
 
 Given(re(`items ${LIST} are Queued to address requested changes`), long, async function (list: string) {
   for (const name of names(list)) await prRunAt(this, name, "address", SO_FAR);

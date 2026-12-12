@@ -17,6 +17,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
 import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, transitionItem } from "../store/items.ts";
+import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -385,7 +386,8 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
   /**
    * PBI 711: the open factory PRs are at review_capacity and the cell's item isn't PR work, an item with an open
    * factory PR or one such an item depends on, nor a standing break's bug item. It ends the cell's claim at the next
-   * stage boundary, as a drain does.
+   * stage boundary, as a drain does. PBI 735: an item in a slot lent by a PR item waiting on CI is exempt until its next
+   * stage would be open-pr, and one whose loan the scheduler recalled hands back below review_capacity too.
    */
   reviewCapped?: boolean };
 
@@ -428,13 +430,30 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
   // stopped at Open PR, address or PR review and pushed its work in progress. An operator's stop on its run keeps the claim, as above.
   const red = !stop_run && (await redFor(c, run.item_id));
   // PBI 711: at review capacity, a cell whose item has no open factory PR ends its claim at a stage boundary too.
-  const capped = boundary && !restart && !drain && !red && (await reviewCappedFor(c, run.item_id));
-  if (!restart && !(boundary && drain) && !red && !capped) return false;
+  // PBI 735: so does one whose lent slot the scheduler took back.
+  const back = boundary && !restart && !drain && !red ? await handBackFor(c, run.item_id) : null;
+  if (!restart && !(boundary && drain) && !red && !back) return false;
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : "review_capacity", ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : back, ...(drain ? { drain: true } : {}) });
   return true;
+}
+
+/**
+ * Why the item's cell hands back its claim at its next stage boundary, if it does. PBI 735: `loan_recalled` when the
+ * slot it holds on loan was taken back for its lender. PBI 711: `review_capacity` when reviewCappedFor holds, save for
+ * an item in a slot lent by a PR item that's still idle, which carries on until its next stage would be open-pr.
+ */
+async function handBackFor(c: pg.PoolClient, itemId: string): Promise<"loan_recalled" | "review_capacity" | null> {
+  const loan = await loanOf(c, itemId);
+  if (loan?.recalled) return "loan_recalled";
+  const work = await prWork(c);
+  if (!(await reviewCappedFor(c, itemId, work))) return null;
+  if (!loan || !work.some((w) => w.id === loan.lender && w.pr && w.keeps)) return "review_capacity";
+  const next = (await c.query<{ next_stage: string | null }>(
+    "select next_stage from run where item_id = $1 and ended_at is null order by started_at desc limit 1", [itemId])).rows[0]?.next_stage;
+  return next === "open-pr" ? "review_capacity" : null;
 }
 
 /**
@@ -442,8 +461,8 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
  * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
  * brake (PBI 562), nor an item marked Start now, which is claimed past review_capacity (PBI 712).
  */
-async function reviewCappedFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
-  const work = await prWork(c);
+async function reviewCappedFor(c: pg.PoolClient, itemId: string, work?: Awaited<ReturnType<typeof prWork>>): Promise<boolean> {
+  work ??= await prWork(c);
   if (work.some((w) => w.id === itemId)) return false;
   return (await c.query<{ capped: boolean }>(
     `select $2::int >= (select review_capacity from wip_policy limit 1)
@@ -480,7 +499,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
   const mainRed = await redFor(c, run.item_id);
   const atCiStage = mainRed && (await c.query(
     "select 1 from stage_run where run_id = $1 and stage_id in ('open-pr', 'address', 'pr-review') and status = 'started' limit 1", [run.run_id])).rowCount === 1;
-  const reviewCapped = await reviewCappedFor(c, run.item_id);
+  const reviewCapped = (await handBackFor(c, run.item_id)) !== null;
   return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage, reviewCapped };
 }
 

@@ -18,6 +18,9 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
   the slots go to the PR items in claim order. When a PR merges, its slot is free for other work on the next tick.
   These scenarios replace the scenarios of PBI 515 and PBI 320 in which the only free slot goes to the next item
   in line while an item's open PR waits on a reviewer or on CI.
+  PBI 735 changed what a kept slot does while CI on its PR runs: it's lent to the next item in claim order, and taken
+  back at that item's next stage boundary once CI finishes. Its scenarios replaced the ones here in which the slot of a
+  PR item waiting on CI stayed empty.
   A "new" item is one whose run has never started. Every scenario needs Postgres, which each test starts for
   itself, so cells and CI both run them. The board, GitHub and the cells are fakes.
 
@@ -144,45 +147,7 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       And items "P4", "P5", "P6" and "P7" are "Queued"
       And items "Y", "R" and "N" are "Queued"
 
-    @ac-6
-    Scenario: With seven open factory PRs, the PR item first in claim order keeps its slot while CI on its PR runs
-      Given the factory has current WIP 3 and a review capacity of 2
-      And items "P1", "P2", "P3", "P4", "P5", "P6" and "P7" each have an open factory PR, in that claim order
-      And item "P1"'s PR head is "c0ffee1", and item "P1" is Queued at pr-review
-      And the check "ci" is still running on "c0ffee1"
-      And items "P2", "P3", "P4", "P5", "P6" and "P7" are Queued to address requested changes
-      When the scheduler ticks once
-      Then items "P2" and "P3" are "InProgress"
-      And exactly two cells have started, one for each of "P2" and "P3"
-      And items "P1", "P4", "P5", "P6" and "P7" are "Queued"
-      When CI on "c0ffee1" finishes with the check "ci" passed
-      And the scheduler ticks once
-      Then item "P1" is "InProgress"
-      And items "P4", "P5", "P6" and "P7" are "Queued"
-
-  Rule: The slot of an item whose claim ended while CI on its PR runs goes to no other item, and the item is claimed on the tick after CI finishes
-
-    @ac-5
-    Scenario: The slot freed by a claim that ended on running CI stays with that item
-      Given the factory has current WIP 1 and a review capacity of 3
-      And item "P" has an open factory PR and is InProgress at pr-review in a cell, holding the only WIP slot
-      And item "B" is new and Queued, and next in line
-      When item "P"'s cell ends its claim because CI on its PR's head "c0ffee1" is still running
-      And the scheduler ticks once
-      Then item "P" is "Queued" at pr-review
-      And item "B" is "Queued"
-      And no cell has started
-
-    @ac-5
-    Scenario: While CI on a PR item's head runs, a free slot is still kept for it
-      Given the factory has current WIP 2 and a review capacity of 3
-      And item "A" is running in cell "cell-a" with a live lease
-      And item "P" has an open factory PR whose head is "c0ffee1", and is Queued at pr-review
-      And the check "ci" is still running on "c0ffee1"
-      And item "B" is new and Queued, has priority 1, and is first on the board
-      When the scheduler ticks once
-      Then no cell has started
-      And items "P" and "B" are "Queued"
+  Rule: Once CI on a PR item's head finishes, the item is claimed on the next tick, ahead of the rest
 
     @ac-5
     Scenario Outline: When CI on the PR item's head finishes with the check <result>, the next tick claims that item ahead of the rest
@@ -190,8 +155,6 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       And item "P" has an open factory PR whose head is "c0ffee1", is Queued at pr-review, and has priority 5
       And the check "ci" is still running on "c0ffee1"
       And item "B" is new and Queued, has priority 1, and is first on the board
-      When the scheduler ticks once
-      Then no cell has started
       When CI on "c0ffee1" finishes with the check "ci" <result>
       And the scheduler ticks once
       Then item "P" is "InProgress"
