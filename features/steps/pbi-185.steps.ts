@@ -24,11 +24,11 @@ const STOP = "pbi-185: the scenario stops the cell once Red is judged";
 
 type Verdict = "red" | "green";
 /** One scenario as the runner sees it: a pickle, so a Scenario Outline's row is one of these. */
-type Planned = { name: string; tags: string[]; verdict: Verdict; missing: boolean };
+export type Planned = { name: string; tags: string[]; verdict: Verdict; missing: boolean };
 type Gate = { ok: boolean; findings: string[] };
 type Call = { route: string; body: Record<string, any> };
 
-type Ctx = {
+export type Ctx = {
   item: number;
   root: string | null;
   scenarios: Planned[];
@@ -40,11 +40,15 @@ type Ctx = {
   error: unknown;
   startHead: string | null;
   answered: boolean;
+  /** PBI 367: the scenarios each later Specify attempt writes instead, in order: the retry's first. */
+  rewrites: Planned[][];
+  /** PBI 367: every brief the agent was given, with the stage it was given at. */
+  prompts: { stage: string; prompt: string }[];
 };
 
-function mine(world: object): Ctx {
+export function mine(world: object): Ctx {
   const w = world as { pbi185?: Ctx };
-  w.pbi185 ??= { item: 482, root: null, scenarios: [], filter: "not @local", criteria: 0, calls: [], error: null, startHead: null, answered: false };
+  w.pbi185 ??= { item: 482, root: null, scenarios: [], filter: "not @local", criteria: 0, calls: [], error: null, startHead: null, answered: false, rewrites: [], prompts: [] };
   return w.pbi185;
 }
 
@@ -183,13 +187,15 @@ function root(c: Ctx): string {
 }
 
 /** Runs the engine from `nextStage`. It stops the cell once Green starts, since only Red, or Specify, is judged. */
-async function runCell(c: Ctx, nextStage: "red" | "specify", decision: { kind: string; text: string } | null): Promise<string> {
+export async function runCell(c: Ctx, nextStage: "red" | "specify", decision: { kind: string; text: string } | null): Promise<string> {
   root(c);
   const { dir, origin, lockSha } = setUp(c, nextStage === "red");
   writePlan(c);
   c.startHead = git(root(c), "--git-dir", origin, "rev-parse", branchOf(c.item));
   c.calls = [];
+  c.prompts = [];
   c.error = null;
+  let specifies = 0;
   const record = (route: string, body: Record<string, any> = {}) => c.calls.push({ route, body });
   const api = {
     async lease() { record("/lease"); return { stop: false }; },
@@ -207,10 +213,15 @@ async function runCell(c: Ctx, nextStage: "red" | "specify", decision: { kind: s
   let stage = "";
   const agent = async (a: { prompt: string; cwd: string; model: string }) => {
     stage = [...c.calls].reverse().find((x) => x.route === "/stage" && x.body.status === "started")?.body.stageId ?? "";
+    c.prompts.push({ stage, prompt: a.prompt });
     let text = "done";
     if (stage === "open-pr") text = "## Problem\n\nThe item asked for it."; // PBI 216: the PR body starts with it
     if (stage === "understand") text = Array.from({ length: c.criteria }, (_, i) => `@ac-${i + 1}: criterion ${i + 1}`).join("\n");
     if (stage === "specify") {
+      // PBI 367: a retry writes the scenarios its rewrite holds, and the fake runner then runs those.
+      const rewrite = specifies > 0 ? c.rewrites[specifies - 1] : undefined;
+      specifies++;
+      if (rewrite) { c.scenarios = rewrite; writePlan(c); }
       mkdirSync(join(a.cwd, "features"), { recursive: true });
       writeFileSync(join(a.cwd, featurePath(c.item)), featureText(c));
     }
@@ -269,7 +280,7 @@ After({ tags: "@pbi-185" }, function () {
 
 // ---- Given ----
 
-function scenariosFrom(item: number, table: DataTable, verdict: Verdict = "red"): Planned[] {
+export function scenariosFrom(item: number, table: DataTable, verdict: Verdict = "red"): Planned[] {
   return table.hashes().map((r) => ({ name: r.scenario!, tags: [`@pbi-${item}`, ...tagsOf(r.tags)], verdict, missing: false }));
 }
 
