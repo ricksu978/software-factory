@@ -122,9 +122,10 @@ export async function attempt(what: string, fn: () => Promise<unknown>, log: Pic
 /**
  * Runs `fn` now and then `ms` after each run ends, on `clock`, so two runs never overlap. A failure is logged and the
  * next run goes ahead. Each run is counted in `runs`. Returns the call that stops it, which waits for a run under way,
- * with `first`, the first run, which settles once that run ends.
+ * with `first`, the first run, which settles once that run ends, and `abandon`, which stops it without waiting for a run
+ * under way (PBI 377). A run under way still counts once it ends.
  */
-function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void> } {
+function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void>; abandon(): void } {
   let stopped = false;
   let timer: unknown;
   let current = Promise.resolve();
@@ -142,7 +143,13 @@ function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown
     stopped = true;
     clock.clearTimeout(timer);
     await current;
-  }, { first });
+  }, {
+    first,
+    abandon() {
+      stopped = true;
+      clock.clearTimeout(timer);
+    },
+  });
 }
 
 type Stop = () => Promise<void>;
@@ -328,7 +335,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // runProcess and the caller read done. Marked handled here, so a worker nobody watches can't crash its process.
   done.catch(() => {});
   let state: "standby" | "holding" | "stopped" = "standby";
-  let stopJobs: (Stop & { firstTick: Promise<void> }) | undefined;
+  let stopJobs: (Stop & { firstTick: Promise<void>; abandon(): void }) | undefined;
   let retry: unknown;
   let check: unknown;
   let pending = Promise.resolve();
@@ -348,11 +355,19 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     stopJobs = undefined;
     await lock?.close();
   };
+  // PBI 377: a worker that failed, as one that lost its lock does, exits once its lock connection has closed. It doesn't
+  // wait for a job under way: one stuck on a database that stopped answering would hold the exit back until the database
+  // answered again, and the worker resource starts no new worker until then. Such a job claims nothing once the lock
+  // connection has closed, and isn't run again; halt() still waits for it, behind the exit.
   const fail = (e: Error) => {
     if (state === "stopped") return;
     state = "stopped";
     log.error(e.message);
-    void halt().then(() => settle.reject(e), () => settle.reject(e));
+    clock.clearTimeout(retry);
+    clock.clearTimeout(check);
+    stopJobs?.abandon();
+    void halt().catch(() => {});
+    void (lock?.close() ?? Promise.resolve()).then(() => settle.reject(e), () => settle.reject(e));
   };
   const lost = (why: string, by: LockNews) => fail(state === "holding"
     ? new LostLock(`the worker lost the worker lock: its lock connection closed (${why}), so it stops ticking and exits`, by)
@@ -461,7 +476,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
 function jobs(
   d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>,
   claimTx: NonNullable<TickDeps["claimTx"]>,
-): Stop & { firstTick: Promise<void> } {
+): Stop & { firstTick: Promise<void>; abandon(): void } {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -495,19 +510,27 @@ function jobs(
     ticked = true;
   }, runs, log);
   const loops: Stop[] = [schedulerTick];
+  /** The jobs run by every(), which abandon() stops without waiting for a run under way. */
+  const timed: { abandon(): void }[] = [schedulerTick];
+  let abandoned = false;
+  const timedLoop = (...a: Parameters<typeof every>) => {
+    const loop = every(...a);
+    timed.push(loop);
+    return loop;
+  };
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
     const retro = d.retro;
     const now = () => (d.now ? d.now() : clock.now());
     const filing = d.retroFiling;
-    loops.push(every(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
+    loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
       await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId) });
       // PBI 452: each recorded Retro's improvements become retro PBIs, or comments on open ones that cover them.
       // Each goes on the board that maps the repo it's filed in, so the factory picks it up there.
       if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
     }, runs, log));
   }
-  loops.push(every(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
+  loops.push(timedLoop(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
   // Each rule an item says it changes is held to the factory's spec and policy files on that same fetched main (PBI 395).
   const factoryRepo = d.cellImage && factoryRepoAt(d.cellImage);
   // Each board files its splits as child issues on itself (PBI 144). One board's polls run one at a time, so a recheck
@@ -521,7 +544,7 @@ function jobs(
       ...(factoryRepo ? { factoryRepo } : {}),
     })));
     polls.set(s.id, poll);
-    loops.push(every(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
+    loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
   }
   // PBI 439: a rewrite the owner accepted on the dashboard is checked again at once: its rewrite_accepted event wakes
   // the worker. The tick runs the same recheck too, for an acceptance whose notification was missed. Rechecks run one
@@ -529,8 +552,9 @@ function jobs(
   const RECHECK = "rechecking accepted rewrites";
   let rechecking: Promise<unknown> = Promise.resolve();
   const recheck = () => (rechecking = rechecking.catch(() => undefined).then(() => recheckAccepted(d.pool, polls, log)));
-  loops.push(every(clock, d.tickMs ?? TICK_MS, RECHECK, recheck, runs, log));
+  loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, RECHECK, recheck, runs, log));
   const listening = onRewriteAccepted(d.pool, () => {
+    if (abandoned) return;
     void attempt(RECHECK, recheck, log).then(() => runs.set(RECHECK, (runs.get(RECHECK) ?? 0) + 1));
   }, log).catch((e: Error) => {
     log.error("The worker couldn't listen for accepted rewrites, so they're rechecked on its tick:", e.message);
@@ -554,11 +578,18 @@ function jobs(
   }
   if (d.cellImage) {
     const cellImage = { ...d.cellImage, pool: d.pool, log };
-    loops.push(every(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
+    loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
   }
   return Object.assign(async () => {
     await Promise.all(loops.map((stop) => stop()));
-  }, { firstTick: schedulerTick.first });
+  }, {
+    firstTick: schedulerTick.first,
+    /** Stops each job from running again, without waiting for a run under way (PBI 377). */
+    abandon() {
+      abandoned = true;
+      for (const loop of timed) loop.abandon();
+    },
+  });
 }
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */

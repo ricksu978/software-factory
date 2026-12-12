@@ -74,30 +74,26 @@ export function superviseWorker(d: SuperviseDeps): Supervisor {
     }, wait);
   };
 
-  const begin = async () => {
+  // The start under way is `starting` until its worker is `run`, so stop() always finds the worker it must stop: one
+  // that comes up after `aspire run` ended is stopped by stop() like any other, and logged as exiting cleanly.
+  const begin = () => {
     const startedAt = clock.now().getTime();
-    let r: SupervisedRun;
-    const s = d.start();
-    starting = s.catch(() => undefined);
-    try {
-      r = await s;
-    } catch (e) {
-      starting = undefined;
-      return exited(startedAt, e);
-    }
-    starting = undefined;
-    if (stopping) return void (await r.stop().catch(() => {}));
-    run = r;
-    r.done.then(
-      () => {
-        if (run === r) run = undefined;
-        if (!stopping) log.log("The worker exited cleanly with code 0, so it won't be started again.");
-      },
-      (e: unknown) => {
-        if (run === r) run = undefined;
-        exited(startedAt, e);
-      },
-    );
+    const began = starting = d.start().then((r) => {
+      run = r;
+      r.done.then(
+        () => {
+          if (run === r) run = undefined;
+          if (!stopping) log.log("The worker exited cleanly with code 0, so it won't be started again.");
+        },
+        (e: unknown) => {
+          if (run === r) run = undefined;
+          exited(startedAt, e);
+        },
+      );
+    }, (e: unknown) => exited(startedAt, e)).finally(() => {
+      if (starting === began) starting = undefined;
+    });
+    return began;
   };
 
   void begin();

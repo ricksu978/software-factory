@@ -3647,6 +3647,12 @@ Feature: Export invoices to CSV
 
     When <code>aspire run</code> ends, the supervisor clears any wait, stops the worker, and starts none after.
 
+    A worker still starting then is stopped once it's up.
+
+    A worker that loses the lock exits once its lock connection has closed, without waiting for a job still under way,
+
+    so a tick stuck on a database that stopped answering doesn't hold back its exit, nor the next start.
+
     Each exit, each wait and each start is a line in the worker's console in the Aspire dashboard.
 
     <span class="tag call">My call</span></li>

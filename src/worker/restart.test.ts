@@ -136,6 +136,27 @@ describe("superviseWorker (PBI 377)", () => {
     assert.ok(lines.some((l) => /aspire run/.test(l) && /won't be started again/.test(l)), lines.join("\n"));
   });
 
+  test("stop() while a start is under way stops that worker once it has started, and the log says it exited cleanly", async () => {
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const lines: string[] = [];
+    const line = (...a: unknown[]) => void lines.push(format(...a));
+    const r = fakeRun();
+    let started!: () => void;
+    const sup = superviseWorker({
+      clock,
+      log: { log: line, warn: line, error: line },
+      start: () => new Promise<SupervisedRun>((resolve) => void (started = () => resolve(r))),
+    });
+    let stopped = false;
+    const stopping = sup.stop().then(() => void (stopped = true));
+    await flush();
+    assert.equal(stopped, false, "stop() returned before the worker being started had stopped");
+    started();
+    await stopping;
+    assert.ok(r.stopped);
+    assert.ok(lines.some((l) => /cleanly/.test(l) && /won't be started again/.test(l)), lines.join("\n"));
+  });
+
   test("stop() while waiting to start again clears the wait", async () => {
     const { clock, runs, startsAt, sup } = supervised();
     await flush();

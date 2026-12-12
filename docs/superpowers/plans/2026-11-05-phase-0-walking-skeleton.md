@@ -5578,7 +5578,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `runProcess` exits with code 0 once it has stopped the worker on SIGTERM, on SIGINT,
   or when the supervisor's IPC channel closes.
   When `aspire run` ends, the supervisor clears its wait and stops the worker.
+  A worker still starting as `aspire run` ends is stopped once it's up,
+  and logged as exiting cleanly.
   It logs each exit, wait and start.
+  A worker that lost the lock rejects `Worker.done` once its lock connection has closed.
+  It doesn't wait for a job still under way:
+  a tick stuck on a database that stopped answering would hold the exit back until the database answered.
+  That job isn't run again,
+  and it claims nothing without the lock connection.
   `src/worker/restart.test.ts` covers the waits, the reset and the clean exits.
   A standby whose lock connection closes exits the same way.
   A worker that stops gives the lock back with `pg_advisory_unlock_all()` before it closes its lock connection.

@@ -104,6 +104,8 @@ describe("the worker lock", dbTest, () => {
     // A tick's own pg_locks check can beat the connection's news, as Postgres may drop the lock from pg_locks first.
     await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message)
       && (e.heardBy === "error" || e.heardBy === "end" || e.heardBy === "pg_locks"));
+    // A tick under way as the lock went may still end after done rejects (PBI 377), but no tick starts after it.
+    await sleep(100);
     const n = ticks(w);
     await sleep(200);
     assert.equal(ticks(w), n);
@@ -247,6 +249,31 @@ describe("the worker lock", dbTest, () => {
       await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message) && e.heardBy === "end");
     } finally {
       proto.emit = emit;
+    }
+  });
+
+  // PBI 377: a job stuck on a database that stopped answering doesn't hold back the exit of a worker that lost its lock.
+  test("a worker that loses its lock exits without waiting for a job that hangs", async () => {
+    const one = deps("hung-job");
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => void (release = resolve));
+    // A job whose stop waits until the test releases it, as one stuck on a stalled pool does.
+    const cellEvents = (): AsyncIterable<never> => ({
+      [Symbol.asyncIterator]: () => ({ next: () => released.then(() => ({ done: true as const, value: undefined as never })) }),
+    });
+    try {
+      const w = await start({ ...one.d, cellEvents });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("hung-job")]);
+      const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(5_000).then(() => "still running")]);
+      assert.equal(exited, "rejected");
+      // A tick under way as the lock went may still end after done rejects, but no tick starts after it.
+      await sleep(100);
+      const n = ticks(w);
+      await sleep(200);
+      assert.equal(ticks(w), n, "the worker ticked after its done rejected");
+    } finally {
+      release();
     }
   });
 
