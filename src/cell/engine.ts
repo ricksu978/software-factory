@@ -27,7 +27,7 @@ import type { CarriedPr } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
-import type { Git } from "./git.ts";
+import { PushRejected, type Git } from "./git.ts";
 
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
@@ -2915,7 +2915,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 364: the locked files are restored already, so the rest of the stage's work is pushed, then the attempt ends
     // and the item waits on the owner in FeatureChangeRequest. The run goes no further in this claim.
     if (e instanceof FeatureChange) {
-      await push();
+      // PBI 734: a push the repo host rejects here fails the attempt with git's message, as any stage's push does.
+      try {
+        await push();
+      } catch (rejected) {
+        if (rejected instanceof PushRejected) return finish(rejected);
+        throw rejected;
+      }
       await end("failed");
       await transition({ event: "feature_change_requested", featureChange: e.files });
       return "waiting";
@@ -2924,6 +2930,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       // PBI 382: what the stage failed on goes with the move to Failed, so the board's Failed comment quotes it.
       await transition({ event: "retries_exhausted", question: { kind: "needs_input", body: e.message } });
+      return "failed";
+    }
+    // PBI 734: a push the repo host rejected, as non-fast-forward when someone else pushed to the branch since the cell
+    // cloned it, fails the open attempt with git's line for the refused ref, and the claim ends here on its own terms,
+    // with the failed outcome rather than an error. The item stays where it is until its lease runs out, and the next
+    // claim clones the branch as the host holds it. Nothing is pushed again: the same push would be refused the same way.
+    if (e instanceof PushRejected) {
+      if (current) current.message = e.message;
+      await end("failed");
       return "failed";
     }
     // Any other error ends the open attempt failed with its message, so no attempt is left looking as if it still

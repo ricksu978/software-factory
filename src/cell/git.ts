@@ -23,6 +23,7 @@ export type Git = {
   /**
    * Pushes HEAD to the run's branch, retrying a network fault. `fence.signal` ends the retries and kills a push in
    * flight. `fence.beforeRetry` runs before each retry, so a lease check there keeps a fenced-off cell from pushing.
+   * A push the repo host refuses throws PushRejected, tried once (PBI 734).
    */
   push(fence?: RetryFence): Promise<void>;
   head(): Promise<string>;
@@ -81,6 +82,31 @@ export function gitNetworkFault(e: unknown): boolean {
 }
 
 /**
+ * PBI 734: the repo host refused a push. `line` is the line git printed for the refused ref, `! [rejected]` or
+ * `! [remote rejected]` with git's reason. A `[rejected]` ref whose reason is `fetch first` or `non-fast-forward` was
+ * refused because the branch on the host holds commits the push lacks, as when someone else pushed to it since the
+ * cell cloned it, and the message names it non-fast-forward. Git's own words for that, `fetch first`, don't. A refusal
+ * is never tried again, since the same push would be refused the same way.
+ */
+export class PushRejected extends Error {
+  override name = "PushRejected";
+  readonly line: string;
+  constructor(branch: string, line: string, cause: unknown) {
+    const nonFastForward = /^! \[rejected\].*\((fetch first|non-fast-forward)\)$/.test(line);
+    super(nonFastForward
+      ? `The repo host rejected the push to ${branch} as non-fast-forward: the branch there holds commits this checkout lacks, as when someone else pushed to it since the cell cloned it. Git said: ${line}`
+      : `The repo host rejected the push to ${branch}. Git said: ${line}`, { cause });
+    this.line = line;
+  }
+}
+
+/** The line git printed for a ref the repo host refused, or null when the push failed some other way. */
+function rejectedLine(e: unknown): string | null {
+  const stderr = String((e as { stderr?: unknown } | null)?.stderr ?? "");
+  return stderr.split("\n").map((l) => l.trim()).find((l) => /^! \[(remote )?rejected\]/.test(l)) ?? null;
+}
+
+/**
  * What the cell's git runs on, for tests: the command runner and the clock it waits on between tries (PBI 259).
  * Each defaults to the real one.
  */
@@ -129,7 +155,10 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       return git("rev-parse", "HEAD");
     },
     async push(fence = {}) {
-      await remote(fence, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
+      await remote(fence, "push", "-q", "origin", `HEAD:refs/heads/${branch}`).catch((e: unknown) => {
+        const line = rejectedLine(e);
+        throw line ? new PushRejected(branch, line, e) : e;
+      });
     },
     head: () => git("rev-parse", "HEAD"),
     async branchHead(fence = {}) {

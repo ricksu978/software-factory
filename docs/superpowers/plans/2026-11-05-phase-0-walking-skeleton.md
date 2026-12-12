@@ -1386,6 +1386,13 @@ A task that touches one of them follows this section and does not restate it.
       or a 5xx from GitHub or a proxy.
       A rejected push,
       a 4xx and a missing ref aren't retried.
+      PBI 734: a push whose stderr holds a `! [rejected]` or `! [remote rejected]` line throws `PushRejected`,
+      whose message quotes that line and names the rejection non-fast-forward when git's reason is `fetch first` or `non-fast-forward`.
+      `finish` ends the open attempt failed with that message and returns `failed`,
+      so `src/cell/main.ts` prints the outcome line and exits 0 rather than dying on the error.
+      The item then waits out its lease,
+      and the next claim clones the branch as the repo host holds it.
+      A `PushRejected` from the push after a `FeatureChange` is handed to `finish` the same way.
       A base merge that throws,
       a fetch out of retries included,
       opens an attempt of the run's `nextStage` before `finish` ends it failed,
@@ -6657,7 +6664,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
-  commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string>;
+  commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string>;   // push throws PushRejected when the host refuses it (PBI 734)
   historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites"> };   // how HEAD's history stands to the pushed tip (PBI 741)
 function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent; git: Git; dir: string;
   repoHost: ReturnType<typeof cellRepoHost>; sop: Sop; config: RepoConfig;

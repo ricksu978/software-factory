@@ -3767,6 +3767,39 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
   });
 });
 
+// PBI 734: a push the repo host rejects fails its attempt with git's message, and the run ends on its own terms.
+describe("a push the repo host rejects (PBI 734)", () => {
+  const someoneElsePushes = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "someone-else");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+    git(other, "config", "user.email", "p@example.com");
+    git(other, "config", "user.name", "p");
+    writeFileSync(join(other, "else.txt"), "someone else's change\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "someone else's change");
+    git(other, "push", "-q", "origin", BRANCH);
+    return git(other, "rev-parse", "HEAD");
+  };
+
+  test("Green's push rejected as non-fast-forward fails its attempt with git's line and ends the run failed, not on an error", async () => {
+    let theirs = "";
+    const h = harness({ script: (_a, stage) => {
+      if (stage !== "green" || theirs) return {};
+      theirs = someoneElsePushes(h);
+      writeFileSync(join(h.dir, "app.txt"), "green\n");
+      return {};
+    } });
+    assert.equal(await h.run(), "failed");
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), theirs);
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green");
+    assert.deepEqual(green.map((c) => c.body.status), ["started", "failed"]);
+    const message = String(green[1]!.body.message);
+    assert.match(message, /non-fast-forward/);
+    assert.match(message, /! \[rejected\]\s+HEAD -> \S+ \(fetch first\)/);
+    assert.ok(!h.calls.some((c) => c.route === "/transition"), "a rejected push moves the item nowhere");
+  });
+});
+
 // PBI 807: Open PR pushes its head before the Definition of Done check, and a `ci:` line is judged by CI on that head.
 describe("Open PR's Definition of Done on CI (PBI 807)", () => {
   const CI_DOD = "- [ ] Tests pass. `run: echo ran >> ran.log` `ci: ci`\n";

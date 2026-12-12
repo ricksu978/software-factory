@@ -7964,6 +7964,24 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     such as a rejected push.
 
+    A push the repo host rejects,
+
+    as non-fast-forward when someone else pushed to the run's branch since the cell cloned it,
+
+    is tried once.
+
+    It fails the open attempt,
+
+    whose message holds the line git printed for the rejected ref and names a non-fast-forward rejection as one,
+
+    and the cell ends its claim with the <code>failed</code> outcome line and exit 0,
+
+    not on an unhandled error (PBI 734).
+
+    The item waits out its lease,
+
+    and the next claim clones the branch as the repo host holds it.
+
     A call still failing after its tries ends the attempt as any other error does,
 
     and the attempt's message names the call and says it failed on a network or GitHub error after so many tries.

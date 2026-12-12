@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { gitNetworkFault, shellGit, type GitExec } from "./git.ts";
+import { gitNetworkFault, PushRejected, shellGit, type GitExec } from "./git.ts";
 import { NetworkError } from "./retry.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -294,4 +294,49 @@ test("a push checks the lease before each retry, and a lease check that fails pu
   await assert.rejects(git.push({ beforeRetry: async () => { if (++checks === 2) throw lost; } }), (e: unknown) => e === lost);
   assert.equal(runs.length, 2);
   assert.equal(checks, 2);
+});
+
+// PBI 734: a push the repo host rejects fails with PushRejected, which holds git's line for the rejected ref.
+describe("a push the repo host rejects (PBI 734)", () => {
+  test("a push someone else's commit made non-fast-forward throws PushRejected with git's line, naming it non-fast-forward, tried once", async () => {
+    const { work } = repos();
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const other = join(work, "..", "other");
+    git(join(work, ".."), "clone", "-q", "-b", "feature", join(work, "..", "origin.git"), other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    commit(other, "o.txt", "someone else\n");
+    git(other, "push", "-q", "origin", "feature");
+    commit(work, "w.txt", "the cell's work\n");
+    let pushes = 0;
+    const real: GitExec = (args, opts) => new Promise((resolve, reject) =>
+      execFile("git", args, { cwd: opts.cwd }, (e, stdout, stderr) => (e ? reject(Object.assign(e, { stderr })) : resolve({ stdout, stderr }))));
+    const g = shellGit(work, "feature", { exec: (args, opts) => { if (args[0] === "push") pushes++; return real(args, opts); }, sleep: async () => {} });
+    await assert.rejects(g.push(), (e: unknown) => {
+      assert.ok(e instanceof PushRejected, String(e));
+      assert.match(e.line, /^! \[rejected\]\s+HEAD -> feature \(fetch first\)$/);
+      assert.ok(e.message.includes(e.line), e.message);
+      assert.match(e.message, /\bnon-fast-forward\b/);
+      return true;
+    });
+    assert.equal(pushes, 1);
+  });
+
+  test("a rejection names non-fast-forward for git's fetch first and non-fast-forward, and keeps a hook's reason as git gave it", async () => {
+    const cases: [string, RegExp][] = [
+      [" ! [rejected]        HEAD -> b (fetch first)\nerror: failed to push some refs\nhint: Updates were rejected", /non-fast-forward.*! \[rejected\]\s+HEAD -> b \(fetch first\)/s],
+      [" ! [rejected]        HEAD -> b (non-fast-forward)\nerror: failed to push some refs", /non-fast-forward.*! \[rejected\]\s+HEAD -> b \(non-fast-forward\)/s],
+      [" ! [remote rejected] HEAD -> b (protected branch hook declined)\nerror: failed to push some refs", /^(?!.*non-fast-forward).*! \[remote rejected\] HEAD -> b \(protected branch hook declined\)/s],
+    ];
+    for (const [stderr, message] of cases) {
+      const s = scripted([stderr]);
+      await assert.rejects(s.git.push(), (e: unknown) => e instanceof PushRejected && message.test(e.message));
+      assert.equal(s.runs.filter((a) => a[0] === "push").length, 1);
+    }
+  });
+
+  test("a push that fails without a rejected ref throws git's error as it was", async () => {
+    const s = scripted(["fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 403"]);
+    await assert.rejects(s.git.push(), (e: unknown) => !(e instanceof PushRejected) && /403/.test(String(e)));
+  });
 });
