@@ -384,12 +384,13 @@ A task that touches one of them follows this section and does not restate it.
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
    the `ready` ones first
    (Queued, or SignOff or NeedsInput with an answer: work to do now),
-   then the PR items waiting on CI (`lending`: Queued with its claim ended on CI still running, PBI 515),
+   then the PR items waiting on CI at pr-review (`lending`: Queued at pr-review with its claim ended on CI still running, PBI 515),
    then those waiting on a person (InReview, FeatureChangeRequest, an unanswered question),
    each in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
    A slot kept for an InReview item stays empty.
-   PBI 735: a slot kept for a PR item waiting on CI is lent.
+   PBI 735: a slot kept for a PR item waiting on CI at pr-review is lent.
+   One waiting on CI at address keeps its slot empty.
    After the free slots,
    each lent slot takes the next item in claim order through `claimNext`'s `lentBy`,
    which records the lender on the item (`item.lent_by`, migration 031) for that claim's lease generation alone,

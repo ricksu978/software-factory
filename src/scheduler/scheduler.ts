@@ -775,7 +775,7 @@ async function claimFree(
     "select bug_item_id as id from main_break where cleared_at is null and bug_item_id is not null")).rows.map((r) => r.id);
   if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result)) === "started") free--;
   const tried = new Set([...skip, ...bugs]);
-  const work = free > 0 ? (await prWork(d.pool)).map((w) => ({ ...w, lending: w.pr && skip.has(w.id) })) : [];
+  const work = free > 0 ? await lendingWork(d.pool, skip) : [];
   const share = shareSlots(free, work, policy.review_capacity);
   // A kept slot whose item can't be claimed now, InReview or the like, stays empty. Each item is tried once.
   for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
@@ -803,6 +803,18 @@ async function claimFree(
   if (!counts.start_now || counts.broken) return;
   const once = new Set([...tried, ...share.kept]);
   while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
+}
+
+/**
+ * PBI 735: the PR work, each item marked `lending` when it's a PR item waiting on CI at pr-review: Queued at pr-review
+ * while CI on its PR's head still runs (`skip`). One waiting on CI at another stage, address say, keeps its slot.
+ */
+async function lendingWork(pool: pg.Pool, skip: Set<string>) {
+  const work = await prWork(pool);
+  const waiting = work.filter((w) => w.pr && skip.has(w.id)).map((w) => w.id);
+  const atReview = waiting.length === 0 ? new Set<string>() : new Set((await pool.query<{ item_id: string }>(
+    "select item_id from run where ended_at is null and next_stage = 'pr-review' and item_id = any($1::uuid[])", [waiting])).rows.map((r) => r.item_id));
+  return work.map((w) => ({ ...w, lending: atReview.has(w.id) }));
 }
 
 /**

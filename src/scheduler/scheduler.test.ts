@@ -382,6 +382,15 @@ describe("scheduler", dbTest, () => {
     assert.equal((await loan(first)).loan_recalled, false);
   });
 
+  test("a PR item waiting on CI at address keeps its slot empty, since only a wait at pr-review lends it (PBI 735)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const lender = await prOnCi("1", "c0ffee1");
+    await db.pool.query("update run set next_stage = 'address' where item_id = $1", [lender]);
+    await item("2", "Queued", "backlog_rank = 2");
+    await run();
+    assert.deepEqual(started, []);
+  });
+
   test("at review capacity, a lent slot passes over an item resuming at open-pr for the one behind it (PBI 735)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 1, current_wip = 1");
     await prOnCi("1", "c0ffee1");
