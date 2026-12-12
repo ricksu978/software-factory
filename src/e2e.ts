@@ -183,6 +183,8 @@ export async function startFactory(pool: pg.Pool) {
       writeFileSync(join(a.cwd, "features", `pbi-${ext}.feature`), [`@pbi-${ext}`, `Feature: Item ${ext}`, "",
         ...mine.flatMap((s) => [`  ${s.tags[1]}`, `  Scenario: ${s.name}`, "    When the thing runs", "    Then it works", ""])].join("\n"));
       writeFileSync(join(fixtures, "parse.ndjson"), report(scenarios, () => false));
+      // PBI 367: Specify dry-runs bdd.run to check it selects the new scenarios, as a real runner's would.
+      writeRun();
     } else if (cell.stage === "red") writeRun();
     else if (cell.stage === "green") {
       built.add(ext);

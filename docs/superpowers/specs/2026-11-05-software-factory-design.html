@@ -1945,6 +1945,8 @@ stateDiagram-v2
 
       Every criterion has at least one tagged scenario,
 
+      and at least one the repo's <code>bdd.run</code> selects (PBI 367),
+
       the files parse in the runner,
 
       and the scenarios are posted on the PBI.
@@ -3442,6 +3444,32 @@ Feature: Export invoices to CSV
     Traceability still counts every scenario,
 
     filtered or not.
+
+    Since PBI 367,
+
+    Specify makes Red's check before sign-off,
+
+    from the same dry run,
+
+    while the agent can still change the scenarios.
+
+    It fails its attempt when <code>bdd.run</code> leaves out every scenario of the item that isn't <code>@regression</code>,
+
+    with the finding Red gives,
+
+    "no scenario carrying &lt;tag&gt; runs in the cell: bdd.run's tag filter leaves out all &lt;n&gt;".
+
+    It also fails when <code>bdd.run</code> leaves out every scenario of one criterion,
+
+    with the same finding naming that <code>@ac-N</code>.
+
+    A criterion with one scenario the cell runs passes,
+
+    even if its other scenarios are <code>@local</code>.
+
+    The retry's brief holds these findings,
+
+    so the agent can move a check the cell can make out of <code>@local</code>.
 
     Green treats <code>@regression</code> like any other scenario.</li>
 
