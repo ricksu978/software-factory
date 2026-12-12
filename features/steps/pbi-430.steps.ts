@@ -280,6 +280,15 @@ async function carriesBug(world: object, n: string): Promise<void> {
 export const anHourAgo = (world: object) => new Date(ctx(world).start - 3_600_000);
 
 Given(re(`item ([0-9]+)${TITLE} is in SignOff, waiting on the owner's sign-off(?: of its scenarios)?`), async function (n: string, title?: string) {
+  // PBI 525 states it as a Then, of the item its Background set up: an item already set up is checked, not set up again.
+  if (p265(this).items.has(n)) {
+    const id = idOf(this, n);
+    const state = (await pool().query<{ state: string }>("select state from item where id = $1", [id])).rows[0]?.state;
+    assert.equal(state, "SignOff", `item ${n} is in ${state}`);
+    const open = await pool().query("select from question where item_id = $1 and kind = 'sign_off' and answer is null and closed_at is null", [id]);
+    assert.ok((open.rowCount ?? 0) > 0, `item ${n} has no open sign-off question`);
+    return;
+  }
   await asking(this, n, "sign_off", [anHourAgo(this)], "Sign off the scenarios");
   await titled(this, n, title);
 });

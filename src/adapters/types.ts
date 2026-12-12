@@ -28,7 +28,8 @@ export type FactoryWebhookEvent =
   | { kind: "pr_merged"; prNumber: number; repo: string; mergeSha: string }
   | { kind: "pr_closed"; prNumber: number; repo: string; by: string } // `by`: the login that closed it
   | { kind: "checks_completed"; sha: string; repo: string }
-  | { kind: "comment"; externalId: string; repo: string; login: string; body: string; commentId: string }
+  // `postedAt`: when the comment was posted, GitHub's ISO `created_at`, which a sign-off answer records (PBI 525).
+  | { kind: "comment"; externalId: string; repo: string; login: string; body: string; commentId: string; postedAt?: string }
   | { kind: "review"; prNumber: number; repo: string; state: "changes_requested" | "approved" | "commented"; submittedAt: string; author: string; body: string }
   | { kind: "ignored" };
 

@@ -12,7 +12,13 @@ import type { ItemEvent, ItemState } from "../core/states.ts";
 import { commentIntakeOpen, CONSUMER, type Consumer } from "../store/outbox.ts";
 import { acceptedComment } from "../store/rewrites.ts";
 
-export type OutboxDeps = BoardDeps;
+export type OutboxDeps = BoardDeps & {
+  /**
+   * PBI 525: runs one scheduling pass at once. The worker hands one over, and calls it after a comment's /approve
+   * applies, so a free cell claims the item for Red without waiting for the next periodic tick.
+   */
+  schedulePass?: () => Promise<unknown>;
+};
 
 /** One outbox row, as the worker reads it. */
 export type OutboxRow = { seq: string; consumer: Consumer; eventId: string; itemId: string | null };

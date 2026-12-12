@@ -23,7 +23,7 @@ import { withTx } from "../../src/store/db.ts";
 import { claimNext } from "../../src/store/items.ts";
 import { workOutbox } from "../../src/worker/outbox.ts";
 import { ctx as p89, headers } from "./pbi-89.steps.ts";
-import { fetchPage, inState, itemOf } from "./pbi-265.steps.ts";
+import { ctx as p265, fetchPage, inState, itemOf } from "./pbi-265.steps.ts";
 import { all, parse, text, type El } from "./pbi-279.steps.ts";
 import { anHourAgo, asking, idOf, openRunId, readAnswer, rowFor, titled } from "./pbi-430.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
@@ -86,6 +86,17 @@ Given(re(`item ([0-9]+)${TITLE} is in NeedsInput with (?:a|its) question (?:aske
   });
 
 Given(re(`item ([0-9]+) is in SignOff with its sign-off approved`), long, async function (n: string) {
+  // PBI 525 states it as a Then, of an item its scenario set up and approved: an item already set up is checked.
+  if (p265(this).items.has(n)) {
+    const id = idOf(this, n);
+    const state = (await pool().query<{ state: string }>("select state from item where id = $1", [id])).rows[0]?.state;
+    assert.equal(state, "SignOff", `item ${n} is in ${state}`);
+    const q = (await pool().query<{ decision: string | null; open: boolean }>(
+      `select decision, (answer is null and closed_at is null) as open from question where item_id = $1 and kind = 'sign_off'
+       order by asked_at desc limit 1`, [id])).rows[0];
+    assert.ok(q && !q.open && q.decision === "approve", `item ${n}'s sign-off question ${q ? (q.open ? "is still open" : `was decided ${q.decision}`) : "isn't there"}`);
+    return;
+  }
   await asking(this, n, "sign_off", [anHourAgo(this)], "Sign off the scenarios");
   await decide(this, ownerOf(this), n, "approve", "");
 });
