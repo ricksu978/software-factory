@@ -9,6 +9,7 @@ import type { CellContext, GateRun } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr } from "../core/ci-wait.ts";
+import type { DeniedCall } from "./address-end.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -82,6 +83,12 @@ export type StageReport = {
    * when the gate ran in CI, the attempt's message names the check and its URL for Floor.
    */
   gate?: GateLine[];
+  /** PBI 545: set on an address attempt, whether its agent ended with the address stage's completion result. */
+  finished?: boolean;
+  /** PBI 545: set on an address attempt, each tool call its agent was denied, empty when none was. */
+  deniedTools?: DeniedCall[];
+  /** PBI 545: set on an address attempt that failed because its agent didn't finish: the agent's last message. */
+  failureReason?: string;
 };
 /** PBI 550: one line of Green's gate, the repo's command for it, and its verdict. */
 export type GateLine = { line: "bdd.run" | "commands.test" | "commands.lint"; command: string; status: "passed"; reason: string };
