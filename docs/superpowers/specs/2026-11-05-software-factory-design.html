@@ -5382,6 +5382,10 @@ Feature: Export invoices to CSV
 
     so a newer check that raises none clears them, and each one it raises shows (PBI 339).
 
+    A line the policy file no longer has shows no result once a newer check has judged the file's current lines.
+
+    The newest check that judged a line sets how many lines show, so a check that judged none, such as one that only raised a flag, leaves each line's newest result (PBI 478).
+
     Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed.
 
     The PR body carries the <code>dod.md</code> checklist with the cell's results,
