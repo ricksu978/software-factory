@@ -10,14 +10,16 @@ export type PolicyRow = { file: string; source: string; criterion: string; statu
  * Index 0 holds the verdicts the engine gives itself, such as a readiness flag or an unknown repo, and a check can give
  * several or none. Those show only from the file's newest check, so a newer check that gives none clears them all.
  * A check's rows share one `at`, since each check writes them in one transaction.
+ * Window functions give each line row its file's bound in one read of the item's rows, not a table scan per row.
  */
 export async function itemPolicies(pool: pg.Pool, itemId: string): Promise<PolicyRow[]> {
   return (await pool.query<PolicyRow>(
     `select file, source, criterion, status, reason from (
-       (select distinct on (file, criterion_index) file, source, criterion_index, criterion, status, reason from policy_result p
-        where item_id = $1 and criterion_index <> 0
-          and criterion_index <= (select max(criterion_index) from policy_result q where q.item_id = $1 and q.file = p.file
-            and q.at = (select max(at) from policy_result l where l.item_id = $1 and l.file = p.file and l.criterion_index <> 0))
+       (select distinct on (file, criterion_index) file, source, criterion_index, criterion, status, reason from (
+          select l.*, max(criterion_index) filter (where at = newest) over (partition by file) as last from (
+            select file, source, criterion_index, criterion, status, reason, at, max(at) over (partition by file) as newest
+            from policy_result where item_id = $1 and criterion_index <> 0) l) b
+        where criterion_index <= last
         order by file, criterion_index, at desc)
        union all
        (select file, source, criterion_index, criterion, status, reason from policy_result p
