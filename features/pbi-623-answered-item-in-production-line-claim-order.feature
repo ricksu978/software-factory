@@ -1,4 +1,4 @@
-@pbi-623 @db
+@pbi-623 @db @regression
 Feature: Floor's Production Line shows an item whose sign-off was answered, at its place in the claim order
   Once the owner approves an item's scenarios, or sends them back, or answers an item's question, the item stays in
   SignOff or NeedsInput until a cell claims it and takes the run up again. The factory claims it after the
