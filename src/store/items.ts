@@ -249,10 +249,13 @@ const PR_ORDER = orderBy(false);
 // $3 is `only` (PBI 711): null, or the only items that may be claimed, as the scheduler claims a PR item into its kept slot.
 // $4 is `startNowOnly` (PBI 712): only an item marked Start now is claimable, for a cell over the WIP limit. Start now
 // never gets an item past a hold, a blocker, CI it waits on or a red main.
+// $5 is `noOpenPr` (PBI 735): no item whose run resumes at open-pr, for a slot lent at review capacity.
+// $6 is `noStartNow` (PBI 735): no item marked Start now, for a lent slot, since a Start now item's cell is never told to
+// hand back (PBI 712) and so can't be in a slot whose loan may be recalled.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
        and ($3::uuid[] is null or i.id = any($3::uuid[]))
-       and (not $4 or ${START_NOW})
+       and (not $4 or ${START_NOW}) and (not $6 or not ${START_NOW})
        and (not $5 or not exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'open-pr'))
        and (i.state = 'Queued' or ${ANSWERED})
      ${ORDER}`;
@@ -447,21 +450,21 @@ function decMid(a: string, b: string): string {
 export async function nextUp(
   c: pg.Pool | pg.PoolClient, limit: number, opts: ClaimFilter = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $6`,
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $7`,
     [...claimParams(opts), limit])).rows;
 }
 
 /**
  * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, Start
  * now claims over the WIP limit (PBI 712), and, for a slot lent at review capacity, no item whose run resumes at
- * open-pr (`noOpenPr`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records.
+ * open-pr (`noOpenPr`, PBI 735), and, for any lent slot, no Start now item (`noStartNow`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records.
  */
 export type ClaimFilter = {
-  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; lentBy?: string;
+  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string;
 };
 
 const claimParams = (o: ClaimFilter) =>
-  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false, o.noOpenPr ?? false];
+  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false, o.noOpenPr ?? false, o.noStartNow ?? false];
 
 /**
  * PBI 711: an item with an open factory PR. Its open run records the PR the factory opened for it, which hasn't merged,

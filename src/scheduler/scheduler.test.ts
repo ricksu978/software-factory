@@ -435,6 +435,21 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [behind]);
   });
 
+  test("a Start now item never takes a lent slot: it's claimed over the limit with no loan, and CI finishing recalls nothing of it (PBI 735, PBI 712)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const lender = await prOnCi("1", "c0ffee1");
+    const s = await item("2", "Queued", "backlog_rank = 2");
+    await override("start_now", s);
+    const b = await item("3", "Queued", "backlog_rank = 3");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID).sort(), [s, b].sort());
+    assert.equal((await loan(s)).lent_by, null, "the Start now item holds no loan");
+    assert.equal((await loan(b)).lent_by, lender, "the lent slot goes to the next item in claim order");
+    repoHost.checks.set(`${REPO}@c0ffee1`, "success");
+    await run();
+    assert.equal((await loan(s)).loan_recalled, false, "a Start now item's cell isn't told to hand back");
+  });
+
   test("a merge commit with no checks an hour after the merge fails the item, and a green one makes it Done", async () => {
     const silent = await item("1", "Accepted");
     await openRun(silent, `merge_sha = 'aaa1111', repo_id = '${repoId}'`);

@@ -787,10 +787,11 @@ async function claimFree(
   }
   // PBI 735: the slot kept for a PR item waiting on CI takes the next item in claim order, on loan, after the free
   // slots, so a claim a free slot could take holds no loan. At or over review capacity, no item whose run resumes at
-  // open-pr takes one, so no PR opens from a lent slot.
+  // open-pr takes one, so no PR opens from a lent slot. No Start now item takes one either: its cell is never told to
+  // hand back (PBI 712), so the Start now claims below take it over the limit, with no loan to recall.
   const capped = work.filter((w) => w.pr).length >= policy.review_capacity;
   for (const lender of share.lent) {
-    const outcome = await startOne(d, { skip: others, lentBy: lender, noOpenPr: capped }, result);
+    const outcome = await startOne(d, { skip: others, lentBy: lender, noOpenPr: capped, noStartNow: true }, result);
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
@@ -847,7 +848,7 @@ async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefin
 /** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
  * the one PR item a kept slot may take (PBI 711), Start now claims over the limit (PBI 712), and a claim into a lent
  * slot (PBI 735). */
-type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; noOpenPr?: boolean };
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; noOpenPr?: boolean; noStartNow?: boolean };
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
