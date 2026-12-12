@@ -33,12 +33,12 @@ const T0 = Date.parse("2026-11-21T09:00:00Z");
 /** How long in real time the agent waits on the log before it's taken as having waited out its stage. */
 const WAIT_MS = 5_000;
 
-type Stage = "red" | "green";
+export type Stage = "red" | "green";
 /** One stand-in run: its minutes, what it prints, exactly, and its exit status when it ends by itself. */
-type Plan = { minutes: number; out: string; exit: number };
-type Entry = { cmd: string; event: "started" | "ended"; at: number; pid: number; minutes?: number; stopped?: boolean; limit?: number | null };
+export type Plan = { minutes: number; out: string; exit: number };
+export type Entry = { cmd: string; event: "started" | "ended"; at: number; pid: number; minutes?: number; stopped?: boolean; limit?: number | null };
 
-type Ctx = {
+export type Ctx = {
   /** The stage whose agent starts the run, and the run's command. */
   starter: { stage: Stage; cmd: string } | null;
   plans: Map<string, Plan>;
@@ -46,39 +46,50 @@ type Ctx = {
   bin: string; planFile: string; logFile: string; clockFile: string; outDir: string;
   ran: Stage | null;
   /** How the agent's wait on the log ended: the cell aborted its call, the line came, or it waited out the stage. */
-  wait: { how: "waiting" | "aborted" | "line" | "waitedOut"; endedAt: number | null; callIndex: number } | null;
+  /** "none": the agent started no run of its own to wait on, as PBI 509's agent whose call was refused. */
+  wait: { how: "waiting" | "aborted" | "line" | "waitedOut" | "none"; endedAt: number | null; callIndex: number } | null;
   /** The message the last "gets the message" step read. */
   message: string | null;
   own: ChildProcess[];
+  /**
+   * PBI 509: the agent's own Bash call in place of starting `starter.cmd`, made through the cell's hook. It says whether
+   * the agent then waits on the run's log.
+   */
+  call?: (a: any) => Promise<boolean>;
 };
 
-function mine(world: object): Ctx {
+export function mine(world: object): Ctx {
   const w = world as { pbi437?: Ctx };
   assert.ok(w.pbi437, "this isn't a PBI 437 scenario");
   return w.pbi437;
 }
 
-function cell(world: object): CellCtx {
+export function cell(world: object): CellCtx {
   const w = world as { pbi18?: CellCtx };
   assert.ok(w.pbi18, "no run was set up");
   return w.pbi18;
 }
 
 /** How the log names a command: npm's arguments lose their quotes on the way in. */
-const key = (cmd: string) => cmd.trim().replace(/["']/g, "").replace(/\s+/g, " ");
-const clock = (m: Ctx) => Number(readFileSync(m.clockFile, "utf8"));
+export const key = (cmd: string) => cmd.trim().replace(/["']/g, "").replace(/\s+/g, " ");
+export const clock = (m: Ctx) => Number(readFileSync(m.clockFile, "utf8"));
 const stageOf = (s: string): Stage => (s === "Red" ? "red" : "green");
 
 // ---- the stand-ins ----
 
-// The fake npm, in CommonJS so node runs it from a directory with no package.json. The paths are written in, since a
-// command the cell runs sees only PATH, HOME and CI. PBI437_LIMIT_MS is the limit this file's shell passes on.
+// The fake npm, npx and pytest, in CommonJS so node runs them from a directory with no package.json. The paths are
+// written in, since a command the cell runs sees only PATH, HOME and CI. PBI437_LIMIT_MS is the limit this file's shell
+// passes on. A stand-in is named by its plan's command, the longest that its own command is or starts with, so a plan
+// for "npx vitest" is the one `npx vitest run` follows (PBI 509).
+const STAND_INS = ["npm", "npx", "pytest"];
 function fakeNpm(m: Ctx): string {
   return `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
-const cmd = ["npm", ...process.argv.slice(2)].join(" ").replace(/["']/g, "").replace(/\\s+/g, " ").trim();
-const plan = JSON.parse(fs.readFileSync(${JSON.stringify(m.planFile)}, "utf8"))[cmd] || { minutes: 0, out: "", exit: 0 };
+const full = [path.basename(process.argv[1]), ...process.argv.slice(2)].join(" ").replace(/["']/g, "").replace(/\\s+/g, " ").trim();
+const plans = JSON.parse(fs.readFileSync(${JSON.stringify(m.planFile)}, "utf8"));
+const cmd = Object.keys(plans).filter((k) => full === k || full.startsWith(k + " ")).sort((a, b) => b.length - a.length)[0] || full;
+const plan = plans[cmd] || { minutes: 0, out: "", exit: 0 };
 const clockFile = ${JSON.stringify(m.clockFile)};
 const logFile = ${JSON.stringify(m.logFile)};
 const limit = process.env.PBI437_LIMIT_MS === undefined ? null : Number(process.env.PBI437_LIMIT_MS) / 60000;
@@ -95,7 +106,7 @@ process.stdout.write(plan.out, () => {
 `;
 }
 
-function entries(m: Ctx): Entry[] {
+export function entries(m: Ctx): Entry[] {
   return existsSync(m.logFile) ? readFileSync(m.logFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Entry) : [];
 }
 
@@ -113,7 +124,7 @@ function timedShell(m: Ctx) {
   });
 }
 
-function plan(m: Ctx, cmd: string, p: Partial<Plan> & { minutes: number }): void {
+export function plan(m: Ctx, cmd: string, p: Partial<Plan> & { minutes: number }): void {
   m.plans.set(key(cmd), { out: "", exit: 0, ...p });
 }
 
@@ -132,7 +143,9 @@ function agent(m: Ctx, c: CellCtx) {
     const brief = a.mode !== "judge" && !a.agent && !String(a.prompt).startsWith("# Definition of Done");
     if (!s || m.wait || !brief || c.stage !== s.stage) return r;
     m.wait = { how: "waiting", endedAt: null, callIndex: c.agentCalls.length - 1 };
-    if (typeof a.backgroundRun === "function") a.backgroundRun(s.cmd);
+    if (m.call) {
+      if (!(await m.call(a))) { m.wait = { ...m.wait, how: "none", endedAt: clock(m) }; return r; }
+    } else if (typeof a.backgroundRun === "function") a.backgroundRun(s.cmd);
     else {
       // No hand from the cell: the agent's own shell starts it, and no limit reaches it.
       const env = { ...process.env } as Record<string, string>;
@@ -151,17 +164,24 @@ function agent(m: Ctx, c: CellCtx) {
 }
 
 Before({ tags: "@pbi-437" }, function () {
-  const c = setUp(this, "green", true);
+  setUp437(this);
+});
+
+/** PBI 437's run: the engine harness with the stand-ins first on PATH, the fake clock and the agent that waits on a log. */
+export function setUp437(world: object): Ctx {
+  const c = setUp(world, "green", true);
   const m: Ctx = {
     starter: null, plans: new Map(), timeout: null,
     bin: join(c.root, "pbi437-bin"), planFile: join(c.root, "pbi437-plan.json"), logFile: join(c.root, "pbi437-runs.jsonl"),
     clockFile: join(c.root, "pbi437-clock"), outDir: join(c.root, "pbi437-out"), ran: null, wait: null, message: null, own: [],
   };
-  (this as { pbi437?: Ctx }).pbi437 = m;
+  (world as { pbi437?: Ctx }).pbi437 = m;
   mkdirSync(m.bin);
   mkdirSync(m.outDir);
-  writeFileSync(join(m.bin, "npm"), fakeNpm(m));
-  chmodSync(join(m.bin, "npm"), 0o755);
+  for (const prog of STAND_INS) {
+    writeFileSync(join(m.bin, prog), fakeNpm(m));
+    chmodSync(join(m.bin, prog), 0o755);
+  }
   writeFileSync(m.clockFile, "0");
   // PBI 18's After puts PATH back.
   c.secrets = { ...(c.secrets ?? {}), PATH: process.env.PATH };
@@ -171,7 +191,8 @@ Before({ tags: "@pbi-437" }, function () {
   c.editConfig = (config) => { if (m.timeout !== null) config.commandTimeoutMinutes = m.timeout; };
   c.agent = agent(m, c);
   c.deps = { shell: timedShell(m) };
-});
+  return m;
+}
 
 async function runStage(world: object, stage: Stage): Promise<void> {
   const m = mine(world);
@@ -240,12 +261,12 @@ Given(/^"([^"]+)" runs for (\d+) minutes?$/, function (cmd: string, min: string)
 
 // ---- what reads the run ----
 
-function settled(c: CellCtx): void {
+export function settled(c: CellCtx): void {
   assert.equal(c.error, null, `the cell failed: ${c.error instanceof Error ? c.error.stack : String(c.error)}`);
 }
 
 /** When the stage started, by the run's clock. */
-function startedAt(world: object, stage: Stage): number {
+export function startedAt(world: object, stage: Stage): number {
   const c = cell(world);
   settled(c);
   const s = c.calls.find((x) => x.route === "/stage" && x.body.stageId === stage && x.body.status === "started");
@@ -262,7 +283,7 @@ function wentOnAt(world: object, stage: Stage): number | null {
 }
 
 /** The stage's own calls after its agent's wait, oldest first. */
-function callsAfterWait(world: object, stage: Stage): string[] {
+export function callsAfterWait(world: object, stage: Stage): string[] {
   const m = mine(world);
   const c = cell(world);
   settled(c);
@@ -273,16 +294,16 @@ function callsAfterWait(world: object, stage: Stage): string[] {
 }
 
 /** The result the stage goes on with: its next call's prompt after its agent's wait. */
-function result(world: object, stage: Stage): string {
+export function result(world: object, stage: Stage): string {
   const next = callsAfterWait(world, stage)[0];
   assert.ok(next !== undefined, `${stage} went on with no result: no call of ${stage} came after its agent's wait on the run's log`);
   return next;
 }
 
-const exitedRe = (n: number) => new RegExp(`\\bexit(?:ed| status| code)(?: with)?:? ${n}\\b`, "i");
-const saysExited = (text: string, cmd: string, n: number) => text.includes(cmd) && exitedRe(n).test(text);
+export const exitedRe = (n: number) => new RegExp(`\\bexit(?:ed| status| code)(?: with)?:? ${n}\\b`, "i");
+export const saysExited = (text: string, cmd: string, n: number) => text.includes(cmd) && exitedRe(n).test(text);
 const stopLimitRe = /\bstop(ped|s)?\b[\s\S]*\btime limit\b/i;
-const saysStopped = (text: string, cmd: string, n?: number) =>
+export const saysStopped = (text: string, cmd: string, n?: number) =>
   text.includes(cmd) && stopLimitRe.test(text) && (n === undefined || new RegExp(`\\b${n} minutes?\\b`).test(text));
 
 /** `text` holds `tail`, and no other line the run printed comes after its last showing. */
@@ -294,7 +315,7 @@ function endsWith(m: Ctx, text: string, cmd: string, tail: string): void {
   assert.equal(later, undefined, `the result has "${later}" after "${tail}":\n${text}`);
 }
 
-function runEntry(m: Ctx, cmd: string): { started: Entry; ended: Entry | null } {
+export function runEntry(m: Ctx, cmd: string): { started: Entry; ended: Entry | null } {
   const all = entries(m).filter((e) => e.cmd === key(cmd));
   const started = all.find((e) => e.event === "started");
   assert.ok(started, `"${cmd}" never started`);
