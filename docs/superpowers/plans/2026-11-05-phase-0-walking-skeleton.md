@@ -1607,6 +1607,12 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and a passed run's notes follow its "run <i> of <n> passed" line,
   since its output isn't printed.
   `notes()` in `src/bdd/repeat.ts` reads them, and `src/bdd/repeat.test.ts` covers it.
+  PBI 721 sweeps what each run leaves running, as PBI 468 does for `npm run bdd`:
+  `sweepingRun` in `src/bdd/repeat.ts` names a directory of the run's own in `BDD_RUN_PROCESSES`,
+  where `keepProcess` lists each BFF the run's scenario starts,
+  and once cucumber-js has ended, however it ended, `endRunProcesses` kills every process still listed and waits until each is gone,
+  before the next run starts.
+  A process the run never listed is left running.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:
   `error` for an error on its lock connection or a failed query on it,

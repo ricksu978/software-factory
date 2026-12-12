@@ -2,8 +2,16 @@
 // prove it steady. It exits 0 only when every run passes, and names each run that failed with that run's output.
 // Each run is its own cucumber-js process, run as `npm run bdd` runs it, so each starts its own test database and
 // nothing one run leaves in memory reaches the next.
+//
+// Each run lists the processes its scenario starts, such as a BFF, in a directory of its own named in RUN_PROCESSES, as
+// `npm run bdd` does (PBI 468), and once its cucumber-js has ended, however it ended, a kill included, the processes
+// still listed are killed and gone before the next run starts (PBI 721). So no run finds a BFF of the one before it
+// running, or its port taken.
 import { spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
 
 export type RepeatArgs = { times: number; name: string };
 export type RunResult = { passed: boolean; output: string };
@@ -100,10 +108,24 @@ export function runArgs(name: string): string[] {
   return ["--name", exactName(name), "--force-exit"];
 }
 
-/** One run of the scenario. It passes when cucumber-js exits 0. */
+/**
+ * Runs `fn` with `env` naming a directory of its own in RUN_PROCESSES, where the processes its scenarios start are
+ * listed. Once `fn` has settled, however it settled, kills every process still listed and waits until each is gone.
+ * Gives `fn`'s value and the process ids of any still running when it gave up on them.
+ */
+export async function sweepingRun<T>(env: NodeJS.ProcessEnv, fn: (env: NodeJS.ProcessEnv) => Promise<T>, o?: { waitMs: number }): Promise<{ value: T; left: number[] }> {
+  const listed = mkdtempSync(join(tmpdir(), "bdd-repeat-processes-"));
+  const ran = await fn({ ...env, [RUN_PROCESSES]: listed }).then((value) => ({ value }), (error: unknown) => ({ error }));
+  const left = await endRunProcesses(listed, o);
+  if ("error" in ran) throw ran.error;
+  return { value: ran.value, left };
+}
+
+/** One run of the scenario. It passes when cucumber-js exits 0. No process it started is running once it settles. */
 export async function runScenario(c: Cucumber, name: string): Promise<RunResult> {
-  const r = await cucumber(c, runArgs(name));
-  return { passed: r.code === 0, output: r.output };
+  const { value: r, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name)));
+  const output = left.length > 0 ? `${r.output}\nbdd:repeat: processes ${left.join(", ")} the run started were still running when it gave up on them\n` : r.output;
+  return { passed: r.code === 0, output };
 }
 
 /** The script: exits 0 only when the scenario exists and every run of it passed. */

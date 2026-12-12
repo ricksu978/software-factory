@@ -3477,6 +3477,12 @@ Feature: Export invoices to CSV
 
     A passed run's output isn't printed, so its notes follow its line (PBI 571).
 
+    Each run lists the processes its scenario starts, such as a BFF, as <code>npm run bdd</code> does,
+
+    and once its cucumber-js has ended, whether it passed, failed or was killed, the script kills any still running and waits until each is gone.
+
+    So no run finds a BFF the run before it started still running, or that BFF's port taken (PBI 721).
+
     Under the fault that keeps the first worker working after it loses its lock connection,
 
     each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
