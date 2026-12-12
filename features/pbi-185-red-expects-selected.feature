@@ -7,8 +7,8 @@ Feature: Red expects only the scenarios bdd.run selects, so @local scenarios sto
   was never meant to run it. Item 169 sat in NeedsInput for that reason, and no answer helped.
   With this item, Red expects only the scenarios bdd.run selects. A scenario bdd.run selects but that doesn't
   run still fails Red, and an item none of whose scenarios bdd.run selects still fails Red, since nothing
-  then proves the item red. Specify is unchanged: its check that every acceptance criterion has a scenario
-  still counts @local scenarios.
+  then proves the item red. Item 367 later had Specify make the same check before sign-off, so a criterion
+  covered only by @local scenarios now fails Specify, and the scenario that kept Specify counting them went.
   Unless a scenario says otherwise, the repo's bdd.run leaves out scenarios tagged @local, the way this repo's
   does, and item 482's scenarios carry "@pbi-482".
   None of these scenarios is tagged @local, since Red for this item runs on the factory as it is before the build.
@@ -107,18 +107,6 @@ Feature: Red expects only the scenarios bdd.run selects, so @local scenarios sto
       Then Red fails with a finding that no scenario carrying "@pbi-482" runs in the cell
       And Red reports no "not run in the cell" finding for "The export opens in Excel"
       And Red reports no "not run in the cell" finding for "The export prints cleanly"
-
-  Rule: Specify still counts @local scenarios when it checks every criterion has one
-
-    @ac-4 @regression
-    Scenario: A criterion covered only by a @local scenario passes Specify's check
-      Given item 482 has 2 acceptance criteria
-      And Specify writes these scenarios:
-        | scenario                  | tags          |
-        | Totals add up             | @ac-1         |
-        | The export opens in Excel | @ac-2 @local  |
-      When Specify checks that every acceptance criterion has a scenario
-      Then Specify reports no criterion without a scenario
 
   Rule: Item 169 passes Red once answered, with no new commit
 

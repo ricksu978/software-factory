@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedRun, type Results } from "./messages.ts";
+import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedRun, type Results } from "./messages.ts";
 
 // A real cucumber-js 13.3.0 run, trimmed to the four message kinds classify reads.
 const fixture = readFileSync(new URL("./fixtures/verdicts.ndjson", import.meta.url), "utf8");
@@ -52,6 +52,52 @@ test("traceability lists a criterion only another item's scenario covers", () =>
     ["c", ["@pbi-481", "@ac-2"], "green"],
   ]);
   assert.deepEqual(traceability(r, 3, "@pbi-482"), ["@ac-2"]);
+});
+
+// PBI 367: Specify's check on what bdd.run selects. `listed` is bdd.parse's report, `selected` the dry run of bdd.run's.
+test("cellSelection fails an item whose every new-behaviour scenario bdd.run leaves out, in Red's words", () => {
+  const listed = results([
+    ["Every existing test passes", ["@pbi-482", "@ac-1", "@regression"], "green"],
+    ["The export opens in Excel", ["@pbi-482", "@ac-1", "@local"], "green"],
+    ["The export prints cleanly", ["@pbi-482", "@ac-2", "@local"], "green"],
+  ]);
+  const selected = results([["Every existing test passes", ["@pbi-482", "@ac-1", "@regression"], "green"]]);
+  const findings = cellSelection(listed, selected, 2, "@pbi-482");
+  assert.ok(findings.includes("no scenario carrying @pbi-482 runs in the cell: bdd.run's tag filter leaves out all 2"), JSON.stringify(findings));
+  assert.equal(redGate(new Map(), "@pbi-482", [], 2).findings[0], "no scenario carrying @pbi-482 runs in the cell: bdd.run's tag filter leaves out all 2");
+});
+
+test("cellSelection names a criterion whose only scenarios bdd.run leaves out, and no other", () => {
+  const listed = results([
+    ["Totals add up", ["@pbi-482", "@ac-1"], "green"],
+    ["Totals add up in Excel", ["@pbi-482", "@ac-1", "@local"], "green"],
+    ["Refunds show negative", ["@pbi-482", "@ac-2"], "green"],
+    ["The export opens in Excel", ["@pbi-482", "@ac-3", "@local"], "green"],
+    ["The export prints cleanly", ["@pbi-482", "@ac-3", "@local"], "green"],
+    ["Another item's", ["@pbi-481", "@ac-4", "@local"], "green"],
+  ]);
+  const selected = results([
+    ["Totals add up", ["@pbi-482", "@ac-1"], "green"],
+    ["Refunds show negative", ["@pbi-482", "@ac-2"], "green"],
+  ]);
+  assert.deepEqual(cellSelection(listed, selected, 4, "@pbi-482"), [
+    "no scenario carrying @ac-3 runs in the cell: bdd.run's tag filter leaves out all 2",
+  ]);
+});
+
+test("cellSelection passes a feature with a scenario the cell runs per criterion, and one with no filter", () => {
+  const listed = results([
+    ["Totals add up", ["@pbi-482", "@ac-1"], "green"],
+    ["Refunds show negative", ["@pbi-482", "@ac-2"], "green"],
+    ["The export opens in Excel", ["@pbi-482", "@ac-2", "@local"], "green"],
+  ]);
+  assert.deepEqual(cellSelection(listed, results([...listed.values()].slice(0, 2).map((r) => [r.name, r.tags, r.verdict])), 2, "@pbi-482"), []);
+  assert.deepEqual(cellSelection(listed, listed, 2, "@pbi-482"), []);
+});
+
+test("cellSelection leaves a criterion no scenario carries to traceability", () => {
+  const listed = results([["Totals add up", ["@pbi-482", "@ac-1"], "green"]]);
+  assert.deepEqual(cellSelection(listed, listed, 2, "@pbi-482"), []);
 });
 
 test("red passes for a second item while the first item's scenarios are green", () => {

@@ -378,10 +378,6 @@ When("Red is judged for item {int}", long, async function (item: number) {
   setGate(this, redVerdict(c));
 });
 
-When("Specify checks that every acceptance criterion has a scenario", long, async function () {
-  await runCell(mine(this), "specify", null);
-});
-
 When("the owner answers item {int} once and Red runs again", long, async function (item: number) {
   const c = mine(this);
   assert.equal(c.item, item);
@@ -418,15 +414,6 @@ Then("Red fails with a finding that no scenario carrying {string} runs in the ce
 Then("Red reports no {string} finding for {string}", function (kind: string, name: string) {
   const findings = gate(this).findings.filter((f) => f.includes(kind) && f.includes(name));
   assert.deepEqual(findings, [], `Red reported "${kind}" for "${name}"`);
-});
-
-Then("Specify reports no criterion without a scenario", function () {
-  const c = mine(this);
-  assert.equal(c.error, null, `the cell failed: ${c.error instanceof Error ? c.error.stack : String(c.error)}`);
-  const said = c.calls.flatMap((x) => [String(x.body.message ?? ""), String(x.body.question?.body ?? "")]).filter((t) => /no scenario carries @ac-/.test(t));
-  assert.deepEqual(said, [], "Specify reported a criterion without a scenario");
-  const t = c.calls.filter((x) => x.route === "/transition").at(-1);
-  assert.equal(t?.body.event, "scenarios_written", `Specify didn't post the scenarios for sign-off: ${JSON.stringify(t?.body)}`);
 });
 
 Then("Red passes for item {int}", function (item: number) {
