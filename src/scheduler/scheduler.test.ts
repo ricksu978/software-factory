@@ -397,7 +397,23 @@ describe("scheduler", dbTest, () => {
     assert.equal((await state(b)).state, "Queued");
     repoHost.checks.set(`${REPO}@c0ffee1`, "success");
     await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [a, lender], "the free slot claims the lender");
     assert.equal((await loan(a)).loan_recalled, false, "a slot is free for the lender, so nothing is recalled");
+  });
+
+  test("once CI finishes, a free slot claims the lender while its loan is still out (PBI 735)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 2");
+    const other = await item("0", "Queued", "backlog_rank = 0");
+    const lender = await prOnCi("1", "c0ffee1");
+    const a = await item("2", "Queued", "backlog_rank = 2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [other, a]);
+    assert.equal((await loan(a)).lent_by, lender);
+    await db.pool.query("update item set state = 'Done' where id = $1", [other]);
+    repoHost.checks.set(`${REPO}@c0ffee1`, "success");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [other, a, lender]);
+    assert.equal((await loan(a)).loan_recalled, false);
   });
 
   test("a PR item waiting on CI at address keeps its slot empty, since only a wait at pr-review lends it (PBI 735)", async () => {
