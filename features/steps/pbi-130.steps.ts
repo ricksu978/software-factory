@@ -20,6 +20,7 @@ import {
 import { ctx as pbi12, polled, REPO as REPO12 } from "./pbi-12.steps.ts";
 import { ctx as pbi28 } from "./pbi-28.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
+import { doesNotResumeFrom, pbi535 } from "./pbi-535.steps.ts";
 
 // ---- the PR review after address ----
 
@@ -273,6 +274,8 @@ When("GitHub delivers octo's reply to the webhook as a review that only comments
 });
 
 Then("the item's run doesn't resume from {string}", long, async function (stage: string) {
+  // PBI 535's scenarios share the words, and read where the cell's own run resumes.
+  if (pbi535(this)) return doesNotResumeFrom(this, stage);
   const c = pbi12(this);
   polled(c);
   const r = await need().pool.query<{ next_stage: string | null }>(
