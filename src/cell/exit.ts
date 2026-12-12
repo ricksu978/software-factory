@@ -1,6 +1,6 @@
 // PBI 503: how the cell's process ends once its claim does. Its outcome line is the last thing it prints, and then it
 // exits at once, whatever its run left open in it: a timer, a server, a connection, the agent's Claude Code process,
-// or a process a command started. Its container stays until the scheduler tidies it away (PBI 719).
+// or a process a command started. The factory starts every cell with --rm, so Docker then removes its container.
 import { inspect } from "node:util";
 import { stopLeftovers } from "./engine.ts";
 

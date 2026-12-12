@@ -18,7 +18,7 @@ import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { githubSources, missing, sop, type Source } from "../sources.ts";
-import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
+import { dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
@@ -596,7 +596,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     }
     : undefined;
   return startWorker({
-    pool, sources, repoHost, launcher: dockerLauncher({ image }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.

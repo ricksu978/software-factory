@@ -5758,7 +5758,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     implemented by `dockerLauncher(cfg)` for Phase 0a,
     `containerAppsLauncher(cfg)` for Phase 0b,
     and `fakeLauncher()` for tests.
-    - `dockerLauncher` runs `docker run -d` on `CELL_IMAGE` with one `-e NAME=value` per cell variable,
+    - `dockerLauncher` runs `docker run -d --rm` on `CELL_IMAGE` with one `-e NAME=value` per cell variable,
       `CONTROL_URL` set to `CELL_CONTROL_URL`,
       and the two `cellModelEnv` variables,
       with the gateway at `CELL_CONTROL_URL` + `/internal/model` and the stand-in for the run (Run contract 5).
@@ -5766,14 +5766,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       by value or by name.
       It returns the container id,
       and `stop` runs `docker stop`.
-      It starts no cell with `--rm`, so an exited cell's container stays for the scheduler to read (PBI 719).
-      `exited` runs `docker inspect` and, for an exited cell, `docker logs --timestamps --tail 100`,
-      merging stdout and stderr by timestamp into `{ code, output }`.
-      It returns null while the cell runs or once Docker has no such container.
+      Given `watch`, which the worker sets to `watchCell`, it watches each cell it starts (PBI 719),
+      because `--rm` leaves nothing to read once the cell exits.
+      `watchCell` runs `docker logs --follow --timestamps --tail 100` and `docker wait`,
+      keeps the last 100 lines of each stream,
+      and resolves with `{ code, output }`, the two streams merged by timestamp,
+      or null when `docker wait` fails.
+      `exited` returns what the watch saw, or null while the cell runs.
       Each tick, the scheduler asks `exited` about every InProgress item whose lease ran out,
       before the transaction that expires the leases,
       and then calls `tidy` with the execution names of every InProgress item's open run.
-      `tidy` runs `docker rm` on every other exited cell.
+      `tidy` forgets every other cell's exit and watches each kept cell not yet watched,
+      such as one started before a restart.
       A test with a stubbed `execFile` checks the exact argv:
       the six cell variables,
       the two model variables,
@@ -7307,7 +7311,7 @@ from spec §6 rows 1 to 7:
     the agent's Claude Code process
     or a process a command left running
     no longer keeps a finished cell alive,
-    so its container exits, and the scheduler's `tidy` removes it (PBI 719).
+    so Docker removes its container under `--rm`.
     `finish` waits at most 2 seconds for the line to go out.
     A cell that fails prints why and exits 1 through `fail`, as before.
     Both first send SIGKILL to the process group of every command `sh` ran,

@@ -101,7 +101,7 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   w.step("expiring leases");
   const exits = await deadCells(d);
   result.expired = await withTx(d.pool, (c) => expireLeases(c, d.now, exits));
-  w.step("removing exited cells");
+  w.step("tidying cell watches");
   await tidyCells(d);
   w.step("chasing questions");
   await chaseQuestions(d);
@@ -156,13 +156,14 @@ async function deadCells(d: TickDeps): Promise<Map<string, CellExit>> {
 }
 
 /**
- * PBI 719: removes the exited cells no InProgress item's open run names, once the sweep has read how they ended. A
- * cell of an InProgress item stays, so the sweep can still read it when that item's lease runs out.
+ * PBI 719: has the launcher forget how the cells no InProgress item's open run names ended, once the sweep has read
+ * them, and watch every cell such a run names. A cell of an InProgress item stays watched, so the sweep can still read
+ * how it ended when that item's lease runs out.
  */
 async function tidyCells(d: TickDeps): Promise<void> {
   const tidy = d.launcher.tidy?.bind(d.launcher);
   if (!tidy) return;
-  await isolated("removing exited cells", async () => {
+  await isolated("tidying cell watches", async () => {
     const { rows } = await d.pool.query<{ execution_name: string }>(
       `select r.execution_name from item i join run r on r.item_id = i.id and r.ended_at is null
        where i.state = 'InProgress' and r.execution_name is not null`,

@@ -893,9 +893,13 @@ stateDiagram-v2
 
     and holds the last 100 lines the cell printed, stdout and stderr together, oldest first (PBI 719).
 
-    Docker keeps an exited cell's container for that: the scheduler reads it before it expires the lease,
+    Docker removes a cell's container once it exits, so the factory watches each cell it starts, following its output and waiting for its exit code,
 
-    and then removes every exited cell that no InProgress item's open run names.
+    and the scheduler reads what the watch saw before it expires the lease.
+
+    It forgets the exits of cells no InProgress item's open run names.
+
+    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves only the lease message.
 
     A cell still running when its lease runs out leaves only the lease message,
 
@@ -5568,7 +5572,7 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     whatever its run left open in it: a timer, a server, a connection, the agent's Claude Code process, or a process a command left running.
 
-    A finished cell's container stays, using no CPU, until the scheduler tidies it away (PBI 719).
+    The factory starts every cell with <code>--rm</code>, so Docker then removes its container, and a finished cell stops using CPU.
 
     A cell that fails still exits non-zero (PBI 503).
 
