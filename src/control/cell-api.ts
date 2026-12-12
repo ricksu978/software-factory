@@ -16,7 +16,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, renewLease, transitionItem } from "../store/items.ts";
+import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, transitionItem } from "../store/items.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -44,6 +44,11 @@ export type CellApiDeps = {
   /** True while the kill switch's env flag is on. Defaults to reading FACTORY_KILL=1. */
   killSwitch?: () => boolean;
   now?: () => Date;
+  /**
+   * Waits `ms` before the cell API asks the repo host again whether a just-pushed commit is on the run's branch
+   * (PBI 617). Defaults to a real timer; a test passes one that moves its own clock.
+   */
+  sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
 };
@@ -299,21 +304,43 @@ function shaOf(query: URLSearchParams): string {
   return sha;
 }
 
-/** Why `sha` isn't one of the run's own commits, or null when it is. */
-async function notOwnCommit(deps: CellApiDeps, run: Run, sha: string): Promise<string | null> {
+/**
+ * The waits, in ms, between asks about a commit the run's branch doesn't show yet, 30 seconds in all (PBI 617). GitHub
+ * can take a few seconds to show a commit that was just pushed, and a 400 is never retried.
+ */
+export const ON_BRANCH_WAITS_MS = [1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000];
+
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Why `sha` isn't one of the run's own commits, or null when it is. With `wait`, a sha the branch doesn't show yet is
+ * asked about again after each of ON_BRANCH_WAITS_MS before it's refused (PBI 617). A sha the branch shows is answered at
+ * once. The run's row stays locked while it waits, which holds up the cell's lease renewal by 30 seconds at most, well
+ * inside the renewal's 3 minutes of tolerance.
+ */
+async function notOwnCommit(deps: CellApiDeps, run: Run, sha: string, wait = false): Promise<string | null> {
   const repo = repoOf(run);
   const branch = runBranch({ branch: run.branch, externalId: run.external_id, runNumber: run.run_number });
-  if (!(await deps.repoHost.onBranch(repo, branch, sha))) return `${sha} isn't on ${branch}`;
+  let onBranch = await deps.repoHost.onBranch(repo, branch, sha);
+  for (const ms of wait ? ON_BRANCH_WAITS_MS : []) {
+    if (onBranch) break;
+    await (deps.sleep ?? realSleep)(ms);
+    onBranch = await deps.repoHost.onBranch(repo, branch, sha);
+  }
+  if (!onBranch) return `${sha} isn't on ${branch}`;
   // The branch starts from main, so main's commits are its ancestors too. Only the branch's own commits pass, or a
   // cell could ask about main's green head instead of its own push.
   if (await deps.repoHost.onBranch(repo, BASE, sha)) return `${sha} is on ${BASE}, not only on ${branch}`;
   return null;
 }
 
-/** The `sha` a cell asks about, which must be one of its branch's own commits, with the run's repo. */
-async function ownCommit(deps: CellApiDeps, run: Run, query: URLSearchParams): Promise<{ repo: string; sha: string }> {
+/**
+ * The `sha` a cell asks about, which must be one of its branch's own commits, with the run's repo. With `wait`, a sha
+ * the branch doesn't show yet is asked about again for up to 30 seconds first (PBI 617).
+ */
+async function ownCommit(deps: CellApiDeps, run: Run, query: URLSearchParams, wait = false): Promise<{ repo: string; sha: string }> {
   const sha = shaOf(query);
-  const notOwn = await notOwnCommit(deps, run, sha);
+  const notOwn = await notOwnCommit(deps, run, sha, wait);
   if (notOwn) throw new BadRequest(notOwn);
   return { repo: repoOf(run), sha };
 }
@@ -354,7 +381,13 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
    * attempt being Open PR's, address's or PR review's, each of which waits on CI that runs against the red main, so a
    * break stops it now instead.
    */
-  mainRed?: boolean; atCiStage?: boolean };
+  mainRed?: boolean; atCiStage?: boolean;
+  /**
+   * PBI 711: the open factory PRs are at review_capacity and the cell's item isn't PR work, an item with an open
+   * factory PR or one such an item depends on, nor a standing break's bug item. It ends the cell's claim at the next
+   * stage boundary, as a drain does.
+   */
+  reviewCapped?: boolean };
 
 /**
  * What a lease renewal tells a running cell. `stop` cuts the cell's stage short now: a pause, the kill switch or an
@@ -365,7 +398,7 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
 export function leaseAnswer(set: LeaseOverrides): { stop: boolean; restarting: boolean; mainRed: boolean } {
   const mainRed = set.mainRed === true;
   const stop = set.kill || set.pause || set.stopRun || (mainRed && set.atCiStage === true);
-  return { stop, restarting: (set.restart || set.drain === true || mainRed) && !stop, mainRed: mainRed && !stop };
+  return { stop, restarting: (set.restart || set.drain === true || mainRed || set.reviewCapped === true) && !stop, mainRed: mainRed && !stop };
 }
 
 /**
@@ -394,12 +427,31 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
   // PBI 562: while main is red, a cell other than the bug item's ends its claim at a stage boundary, or once it
   // stopped at Open PR, address or PR review and pushed its work in progress. An operator's stop on its run keeps the claim, as above.
   const red = !stop_run && (await redFor(c, run.item_id));
-  if (!restart && !(boundary && drain) && !red) return false;
+  // PBI 711: at review capacity, a cell whose item has no open factory PR ends its claim at a stage boundary too.
+  const capped = boundary && !restart && !drain && !red && (await reviewCappedFor(c, run.item_id));
+  if (!restart && !(boundary && drain) && !red && !capped) return false;
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : drain && boundary ? "drain" : "main_red", ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : "review_capacity", ...(drain ? { drain: true } : {}) });
   return true;
+}
+
+/**
+ * PBI 711: the open factory PRs are at or over review_capacity, and the item is neither PR work (prWork: it has an
+ * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
+ * brake (PBI 562), nor an item marked Start now, which is claimed past review_capacity (PBI 712).
+ */
+async function reviewCappedFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
+  const work = await prWork(c);
+  if (work.some((w) => w.id === itemId)) return false;
+  return (await c.query<{ capped: boolean }>(
+    `select $2::int >= (select review_capacity from wip_policy limit 1)
+       and not exists (select from main_break where cleared_at is null and bug_item_id = $1)
+       and not exists (select from override where scope = 'item' and kind = 'start_now' and target_id = $1
+         and cleared_at is null and (expires_at is null or expires_at > now())) as capped`,
+    [itemId, work.filter((w) => w.pr).length],
+  )).rows[0].capped;
 }
 
 /** PBI 562: a draining break on main stands and the item isn't the bug item of a standing break. */
@@ -428,7 +480,8 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
   const mainRed = await redFor(c, run.item_id);
   const atCiStage = mainRed && (await c.query(
     "select 1 from stage_run where run_id = $1 and stage_id in ('open-pr', 'address', 'pr-review') and status = 'started' limit 1", [run.run_id])).rowCount === 1;
-  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage };
+  const reviewCapped = await reviewCappedFor(c, run.item_id);
+  return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage, reviewCapped };
 }
 
 const routes: Record<string, Route> = {
@@ -629,7 +682,8 @@ const routes: Record<string, Route> = {
   },
 
   "GET checks": async (deps, { c, run, query, now }) => {
-    const { repo, sha } = await ownCommit(deps, run, query);
+    // PBI 617: the cell asks about a commit it has just pushed, which GitHub can take a few seconds to show on the branch.
+    const { repo, sha } = await ownCommit(deps, run, query, true);
     const watch = await c.query<{ first_asked_at: Date }>(
       `insert into check_watch (run_id, sha, first_asked_at) values ($1, $2, $3)
        on conflict (run_id, sha) do update set sha = excluded.sha returning first_asked_at`,

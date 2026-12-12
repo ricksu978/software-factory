@@ -22,7 +22,8 @@
 //   so Postgres hands the lock to it and not to the standby, and it keeps the lock until the scenario ends.
 // - "late": the same, but the test's session gives the lock back 45 seconds after the first worker's lock session ended.
 // - "first-keeps-working": the first worker's lock connection hides its own end from the worker, so the worker keeps
-//   ticking without the lock.
+//   ticking without the lock. Each run under it notes for bdd:repeat's report how the first worker heard of its lost
+//   lock, or that it never heard (PBI 571).
 // PBI 435's scenarios run PBI 157's workers in their own process, and set the "never" and "late" faults with this file's
 // Givens. So the hooks read the fault from the scenario's own context as well, for @pbi-435 scenarios, where no
 // PBI376_FAULT is set. A PBI 435 scenario can also hand bdd:repeat more environment for its inner runs, through `env`.
@@ -30,15 +31,17 @@ import { After, AfterAll, AfterStep, Before, BeforeStep, Given, Then, When } fro
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
+import { HEARD_BY, LOCK_CHECK_MS, LostLock, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
+import { NOTE } from "../../src/bdd/repeat.ts";
+import { inTurn } from "../../src/bdd/ahead.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
-import { moved, onFakeClocks } from "../support/worker-clocks.ts";
+import { clockTimeout, moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
 /** Long enough for 20 runs of the takeover scenario back to back. */
@@ -139,8 +142,8 @@ type Result = NonNullable<Ctx["result"]>;
 type Run = Promise<Result>;
 
 /** Starts `npm run bdd:repeat -- <args>` from the repo root, with the practice project and the fault in its environment. */
-function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string> }): Run {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string>; base?: NodeJS.ProcessEnv }): Run {
+  const env: NodeJS.ProcessEnv = { ...(opts.base ?? process.env) };
   delete env[FAULT_ENV];
   delete env.BDD_REPEAT_CWD;
   for (const k of EXTRA_ENV) delete env[k];
@@ -178,9 +181,9 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // writes each one's result there as it ends, and a scenario on any worker reads its fault's result from there. The
 // three scripts run one after another, not at once. Each inner run loads the whole suite, and three of them beside
 // the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
-// "first-keeps-working" is left out until #571: its scenario is @local, so CI would run it ahead with nothing to read
-// it. Its scenario still runs it first, through `order` below. Put it back when #571 removes the tag.
-const FAULTS: Fault[] = ["never", "late"];
+// "first-keeps-working" holds in CI since #571, so its scenario runs there too and its runs are started ahead with the
+// others.
+export const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
 /** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
 const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
 /** The runs this worker started ahead, which it waits for once the suite ends. */
@@ -197,14 +200,14 @@ function faultRun(fault: Fault, args: string[]): Run {
   }
   // The scenario's own fault first, then the others.
   const order = [fault, ...FAULTS.filter((f) => f !== fault)];
-  const all = (async () => {
-    for (const f of order) {
-      // A script that couldn't start leaves its error as its output, so the scenario that reads it fails on it.
-      const r = await startRepeat(args, { fault: f }).catch((e: unknown): Result => ({ code: null, signal: null, out: String(e) }));
-      writeFileSync(join(dir, `${f}.json.tmp`), JSON.stringify(r));
-      renameSync(join(dir, `${f}.json.tmp`), join(dir, `${f}.json`));
-    }
-  })();
+  // Each script starts under the environment as it is now, not as it is when its turn comes (src/bdd/ahead.ts).
+  const all = inTurn(order, (f, base) =>
+    // A script that couldn't start leaves its error as its output, so the scenario that reads it fails on it.
+    startRepeat(args, { fault: f, base }).catch((e: unknown): Result => ({ code: null, signal: null, out: String(e) })),
+  (f, r) => {
+    writeFileSync(join(dir, `${f}.json.tmp`), JSON.stringify(r));
+    renameSync(join(dir, `${f}.json.tmp`), join(dir, `${f}.json`));
+  });
   startedHere.push(all);
   return readAhead(join(dir, `${fault}.json`));
 }
@@ -239,7 +242,7 @@ function result(world: object): NonNullable<Ctx["result"]> {
 }
 
 /** The runs the script named as failed. */
-function failedRuns(out: string): number[] {
+export function failedRuns(out: string): number[] {
   return [...new Set([...out.matchAll(/\brun (\d+) of \d+ failed\b/gi)].map((m) => Number(m[1])))].sort((a, b) => a - b);
 }
 
@@ -383,7 +386,7 @@ Then("each run failed because the second worker launched no cell for item {strin
 // ---- PBI 157's faults, read in the inner run ----
 
 /** The environment other features' scenarios hand the script's runs, which a run of the script doesn't inherit unless set. */
-const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI"];
+const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT"];
 
 /** The fault of the run: PBI376_FAULT in a run of the script, or the PBI 435 scenario's own. */
 const fault = (world: object, tags: readonly { name: string }[] = []) =>
@@ -396,7 +399,7 @@ const DEADLINE_LINE = /PBI376: the takeover Then for item "(.*?)" waited (\d+) s
 /** How long past its deadline the Then may give up: one poll and its queries. Well under the "late" fault's 15 seconds more. */
 const DEADLINE_SLACK_MS = 5_000;
 
-type Holder = { client: pg.PoolClient; granted: Promise<unknown>; timer?: NodeJS.Timeout; released?: boolean };
+type Holder = { client: pg.PoolClient; granted: Promise<unknown>; timer?: NodeJS.Timeout; cancel?: () => void; released?: boolean };
 const holders = new WeakMap<object, Holder>();
 
 // "never" and "late": a session of the test's own queues on the worker lock while the first worker still holds it.
@@ -423,11 +426,19 @@ AfterStep({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))", ...
   const h = holders.get(this);
   if (!h) return;
   await h.granted;
-  const lostAt = p157(this).stoppedAt ?? Date.now();
-  h.timer = setTimeout(() => {
+  const release = () => {
     h.released = true;
-    void h.client.query("select pg_advisory_unlock($1)", [WORKER_LOCK_KEY]).catch(() => {});
-  }, Math.max(lostAt + LATE_MS - Date.now(), 0));
+    return h.client.query("select pg_advisory_unlock($1)", [WORKER_LOCK_KEY]).catch(() => {});
+  };
+  // On fake clocks (PBI 396) the 45 seconds are the workers' own, as the takeover Then's 30 are, so a slow machine
+  // can't bring the release inside the Then's window. With no fake clock they stay real.
+  const c = p157(this);
+  if (onFakeClocks(this)) {
+    h.cancel = clockTimeout(this, release, Math.max(LATE_MS - (moved(this) - (c.stoppedMoved ?? moved(this))), 0));
+    return;
+  }
+  const lostAt = c.stoppedAt ?? Date.now();
+  h.timer = setTimeout(() => void release(), Math.max(lostAt + LATE_MS - Date.now(), 0));
 });
 
 /** Says, in an inner run, what deadline a takeover Then for item `name` waited for when it failed, and when it gave up. */
@@ -450,6 +461,7 @@ After({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))" }, async
   const h = holders.get(this);
   if (!h) return;
   clearTimeout(h.timer);
+  h.cancel?.();
   // Destroyed, not returned to the pool, so its session ends and gives the lock back.
   h.client.release(true);
 });
@@ -458,6 +470,7 @@ After({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))" }, async
 // The worker also asks Postgres through its pool whether its lock session still holds the lock (PBI 435), so the first
 // worker's pool clients answer that question for the lock session as Postgres would were the session still alive:
 // it holds the lock. Without that, the worker hears of its lost lock from the pool and stops, and the fault is gone.
+// PBI 571's "lets the news through" fault undoes one of those three for the run: newsThrough() below.
 // The lock session is known by its pid from its first lock query, not from its error or end: those reach the client
 // late (PBI 435), and a pool check in between would hear the truth. Any lock-client query that fails is swallowed the
 // same way and marks the client dead, as when the timed check's `select 1` is under way when Postgres ends the session.
@@ -473,9 +486,32 @@ function deadLockQuery(text: string): boolean {
   return text.includes("advisory") || text.trim() === "select 1";
 }
 
+/**
+ * The way PBI 571's "lets the news through" fault passes the lost lock on to the first worker in this run, if any:
+ * PBI571_NEWS_THROUGH names it, and PBI571_NEWS_RUN, when set, limits it to that run of bdd:repeat. The runs are counted
+ * in the file PBI571_RUN_COUNT names, one line per run, since each run is its own process.
+ */
+type NewsWay = "error" | "end" | "pg_locks";
+function newsThrough(): NewsWay | undefined {
+  const way = process.env.PBI571_NEWS_THROUGH as NewsWay | undefined;
+  if (!way) return undefined;
+  const only = process.env.PBI571_NEWS_RUN;
+  if (!only) return way;
+  const counter = process.env.PBI571_RUN_COUNT;
+  assert.ok(counter, "PBI571_NEWS_RUN is set without PBI571_RUN_COUNT");
+  appendFileSync(counter, "run\n");
+  const run = readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
+  return String(run) === only ? way : undefined;
+}
+
+/** The way the news of the lost lock is let through in the scenario, when it is. */
+const newsWays = new WeakMap<object, NewsWay>();
+
 Before({ tags: "@pbi-157" }, function () {
   if (fault(this) !== "first-keeps-working") return;
   const world = this;
+  const through = newsThrough();
+  if (through) newsWays.set(world, through);
   const proto = pg.Client.prototype as unknown as Patched;
   patched = { query: proto.query, emit: proto.emit };
   const original = patched;
@@ -514,7 +550,7 @@ Before({ tags: "@pbi-157" }, function () {
     }
     const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
     const pid = Number(values?.[0]);
-    if (app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && lockPids.has(pid)) {
+    if (through !== "pg_locks" && app && app === firstApp() && text.includes("pg_locks") && text.includes("pid = $1") && lockPids.has(pid)) {
       const held = { rows: [{ "?column?": 1 }], rowCount: 1 };
       const cb = args.find((a) => typeof a === "function") as ((e: Error | null, r: unknown) => void) | undefined;
       if (cb) return void setImmediate(() => cb(null, held));
@@ -522,22 +558,44 @@ Before({ tags: "@pbi-157" }, function () {
     }
     const out = (original.query as (...a: unknown[]) => unknown).apply(this, args);
     if (!lockClients.has(this) || !(out instanceof Promise)) return out;
-    return out.catch(() => {
+    return out.catch((e: unknown) => {
       dead.add(this);
+      // Let through, a failed query is an error on the lock connection the worker hears of.
+      if (through === "error") throw e;
       return deadAnswer;
     });
   } as pg.Client["query"];
   proto.emit = function (this: pg.Client, event: string | symbol, ...args: unknown[]) {
     if (lockClients.has(this) && (event === "error" || event === "end")) {
       dead.add(this);
-      return true;
+      if (through !== event) return true;
     }
     return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
   } as pg.Client["emit"];
 });
 
+// Let through by pg_locks, the news reaches the first worker only at its next lock check or tick, which its fake clock
+// sets (PBI 396). #157's Then that it exits waits in real time and moves no clock, so once its lock connection is
+// ended the clocks are moved on until it has exited, by no more than two of its lock checks.
+AfterStep({ tags: "@pbi-157", ...long }, async function ({ pickleStep }) {
+  if (newsWays.get(this) !== "pg_locks" || pickleStep.text !== LOSS_STEP) return;
+  const first = p157(this).workers.find((w) => w.name === "first");
+  await passWithin(this, 15_000, () => first?.exit !== undefined, 2 * LOCK_CHECK_MS);
+});
+
+/**
+ * What the run says, for bdd:repeat's report of it, of how the first worker heard of its lost lock under the fault
+ * (PBI 571): by the way its LostLock names, or never, when it hadn't stopped on one by the scenario's end.
+ */
+export function heardNote(exit: { error?: unknown } | undefined): string {
+  const e = exit?.error;
+  return e instanceof LostLock ? `${NOTE}the first worker heard of its lost lock by ${HEARD_BY[e.heardBy]}` : `${NOTE}the first worker never heard of its lost lock`;
+}
+
 After({ tags: "@pbi-157" }, async function () {
   if (!patched) return;
+  // Said before the fault is undone and the workers stopped, either of which would let the news through after all.
+  process.stderr.write(`${heardNote(p157(this).workers.find((w) => w.name === "first")?.exit)}\n`);
   const proto = pg.Client.prototype as unknown as Patched;
   proto.query = patched.query;
   proto.emit = patched.emit;

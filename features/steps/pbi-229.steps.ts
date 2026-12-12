@@ -29,6 +29,7 @@ import { pbi389 } from "./pbi-389.steps.ts";
 import { pbi399 } from "./pbi-399.steps.ts";
 import { pbi420 } from "./pbi-420.steps.ts";
 import { pbi680 } from "./pbi-680.steps.ts";
+import { pbi807 } from "./pbi-807.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 60_000 };
@@ -114,6 +115,7 @@ Given("line {int}'s command fails in the checkout with exit code {int}", functio
 });
 
 Given("line {int}'s command passes in the checkout", function (n: number) {
+  if (pbi807.active(this)) return pbi807.linePasses(this, n);
   if (pbi382.active(this)) return pbi382.lineCode(this, n, 0);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
@@ -130,10 +132,12 @@ Given("the item's PR was at commit {string} and is now at commit {string}", func
 });
 
 Given("no PR exists for the item", function () {
+  if (pbi807.active(this)) return pbi807.noPr(this);
   mine(this).pr = null;
 });
 
 Given("CI reports the check {string} passed on {string} at {string}", function (name: string, sha: string, url: string) {
+  if (pbi807.active(this)) return pbi807.ciReported(this, name, sha, url, "passed");
   if (pbi680.active(this)) return pbi680.reported(this, name, sha, url, "success");
   report(mine(this), sha, { name, conclusion: "success", url });
 });
@@ -216,6 +220,7 @@ Then("Definition of Done line {int} passes", function (n: number) {
 });
 
 Then("Definition of Done line {int} fails", function (n: number) {
+  if (pbi807.active(this)) return pbi807.fails(this, n);
   if (pbi382.active(this)) return pbi382.fails(this, n);
   assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const v = line1(mine(this));
@@ -241,6 +246,7 @@ Then("Definition of Done line {int} fails with a reason that starts {string}", f
 });
 
 Then("line {int}'s reason names the check {string} and {string}", function (n: number, name: string, url: string) {
+  if (pbi807.active(this)) return pbi807.reasonNamesCheck(this, n, name, url);
   if (pbi382.active(this)) return pbi382.reasonNamesCheck(this, n, name, url);
   assert.equal(n, 1, "PBI 229's steps judge only line 1");
   const v = line1(mine(this));
@@ -260,6 +266,7 @@ Then("the cell ran line 1's command", function () {
 });
 
 Then("the cell didn't run line {int}'s command", function (n: number) {
+  if (pbi807.active(this)) return pbi807.didntRunLine(this, n);
   if (pbi389.active(this)) return pbi389.didntRun(this, n);
   assert.equal(n, 1, "PBI 229's steps run only line 1");
   const c = mine(this);
@@ -277,6 +284,7 @@ Then("the stage's findings don't name Definition of Done line {int}", function (
 });
 
 Then("the stage's findings say Definition of Done line 1 failed, naming the check {string} and {string}", function (name: string, url: string) {
+  if (pbi807.active(this)) return pbi807.findingsSayFailedNaming(this, 1, name, url);
   const f = result(mine(this)).findings;
   const hit = f.find((x) => /Definition of Done line 1 failed/.test(x));
   assert.ok(hit, `no finding says line 1 failed:\n${f.join("\n")}`);

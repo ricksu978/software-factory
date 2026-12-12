@@ -11,13 +11,14 @@ import type { ItemEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
-import { claimNext, expireLeases, mainIsRed, overrideItem, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
 import type { Launcher } from "./launcher.ts";
+import { shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
 
@@ -710,54 +711,85 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
 /**
  * While main is red, claims only the bug item of a standing break, over the WIP limit (PBI 562). Otherwise starts a cell for each free slot under the WIP limit, so a live raise of current WIP fills the new slots in one tick
  * (PBI 177). With the running count at or over the limit, a lowered one, it starts nothing and stops nothing (spec §7,
- * Damping). Nothing starts while usage is paused or any run waits for its usage reset, as spec §7 requires. While the
- * waiting count is at review_capacity, only work already in flight starts. A pin failure or a failed start ends the
- * tick's starts, so an item sent back to Queued is never claimed twice in one tick.
+ * Damping). Nothing starts while usage is paused or any run waits for its usage reset, as spec §7 requires.
+ * PBI 711: each item with an open factory PR keeps one slot until its PR closes, in claim order, and is claimed into it
+ * once it can be. One blocked by an item it depends on lends that item its slot. The slots left take other work only
+ * while the open factory PRs are below review_capacity. Each item is tried at most once a tick, so one a pin failure or
+ * a failed start sent back to Queued is never claimed twice in one tick, and either ends the starts of other work.
+ * A Start now item is the exception to the limit and to review_capacity: it's claimed on the tick, in a cell over the
+ * limit if every slot is taken, and counts as running (PBI 712).
  */
 async function startNext(d: TickDeps, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
     "select current_wip, review_capacity, usage_paused_until from wip_policy limit 1",
   )).rows[0];
   if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
-  const counts = (await d.pool.query<{ running: number; waiting: number; resuming: boolean }>(
+  const counts = (await d.pool.query<{ running: number; resuming: boolean; start_now: boolean; broken: boolean }>(
     `select
+       exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
-       (select count(*)::int from item i where i.state in ('InReview', 'FeatureChangeRequest')
-          or (i.state in ('SignOff', 'NeedsInput')
-            and exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null))) as waiting,
+       exists (select from override o join item i on i.id = o.target_id where o.scope = 'item' and o.kind = 'start_now'
+         and o.cleared_at is null and (o.expires_at is null or o.expires_at > now()) and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
     [d.now],
   )).rows[0];
   if (counts.resuming) return;
 
   // PBI 562: while a break on main stands, its bug item is claimed even with the running count at current WIP, and past
-  // the waiting-count brake, and no other item is claimed. Once the bug item is running, nothing is claimable, so it's
+  // review capacity, and no other item is claimed. Once the bug item is running, nothing is claimable, so it's
   // claimed once. A break whose bug item isn't filed yet claims nothing. The slot over the limit is the bug item's alone:
   // its cell counts as running, so once main passes, items are claimed only under the limit again.
   // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other.
   if (await mainIsRed(d.pool)) {
     const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
-    while (await startOne(d, { bugOnly: true, skip }, result));
+    while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
     return;
   }
-  const resumeOnly = counts.waiting >= policy.review_capacity;
   let free = policy.current_wip - counts.running;
-  if (free <= 0) return;
+  // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot and no Start
+  // now item to claim stops here. It asks the repo host nothing.
+  if (free <= 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
-  // finishes or the 60-minute cap is up, and the next item in line is claimed in its place. Read once per tick.
+  // finishes or the 60-minute cap is up. Read once per tick. PBI 711: a PR item's slot stays kept for it all the same.
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
-  for (; free > 0; free--) {
-    if (!(await startOne(d, { resumeOnly, skip }, result))) return;
+  // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work and ahead of
+  // Start now too. With no such bug item, no claim is tried for one. A bug item this tick tried is never tried again in
+  // it, even one a failed start sent back to Queued.
+  const bugs = (await d.pool.query<{ id: string }>(
+    "select bug_item_id as id from main_break where cleared_at is null and bug_item_id is not null")).rows.map((r) => r.id);
+  if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result)) === "started") free--;
+  const tried = new Set([...skip, ...bugs]);
+  const work = free > 0 ? await prWork(d.pool) : [];
+  const share = shareSlots(free, work, policy.review_capacity);
+  // A kept slot whose item can't be claimed now, InReview or waiting on CI, stays empty. Each item is tried once.
+  for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
+  const others = new Set([...tried, ...work.map((w) => w.id)]);
+  for (let free = share.others; free > 0; free--) {
+    const outcome = await startOne(d, { skip: others }, result);
+    if (outcome === "halt") return;
+    if (outcome === "none") break;
   }
+  // PBI 712: every Start now item still claimable is claimed now, in a cell over the WIP limit when every slot is
+  // taken, past review_capacity too. No running cell stops for it. Its cell counts as running, so once the factory is
+  // over the cap, an item without Start now is claimed only when fewer items are in flight than current WIP. A draining
+  // break on main returned above. A standing break with a bug item filed, even one that drains nothing, keeps main red,
+  // so Start now gets no slot over the limit until it's cleared; a break with no bug item holds back no claim.
+  // A kept slot's item was tried already, so it isn't tried twice in the tick.
+  if (!counts.start_now || counts.broken) return;
+  const once = new Set([...tried, ...share.kept]);
+  while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
 }
 
-/** The waiting-count brake, main-red bug-only claims (PBI 562), and the items passed over while CI on their stage's
- * commit still runs (PBI 515). */
-type ClaimOpts = { resumeOnly?: boolean; bugOnly?: boolean; skip: Set<string> };
+/** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
+ * the one PR item a kept slot may take (PBI 711), and Start now claims over the limit (PBI 712). */
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[] };
 
-/** Claims and starts one cell. False when nothing more should start this tick. */
-async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<boolean> {
-  let started: string | null;
+/**
+ * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
+ * more should start this tick.
+ */
+async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<"started" | "none" | "halt"> {
+  let started: string | null | false;
   try {
     started = await claimAndStart(d, opts);
   } catch (e) {
@@ -767,11 +799,12 @@ async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promi
     // A held item reaches this once per hold, and the time keeps a second hold after a re-queue from reusing the key.
     const body = `The factory can't start this item: ${e.message}. Fix it, then re-queue the item.`;
     await isolated(`commenting the hold on item ${e.itemId}`, () => d.backlogFor(e.sourceId).comment(e.externalId, body, `pin:${d.now.toISOString()}`));
-    return false;
+    return "halt";
   }
-  if (!started) return false;
+  if (started === null) return "none";
+  if (started === false) return "halt";
   result.started.push(started);
-  return true;
+  return "started";
 }
 
 /** Thrown when a run can't be pinned for a reason that a retry won't fix. */
@@ -791,8 +824,9 @@ class PinError extends Error {
  * Claims and pins in one transaction, and starts the cell only after that commits. Starting inside the transaction
  * would let a rollback reuse the generation, and so the RUN_TOKEN, of a cell that had already started. A start that
  * fails moves the item out of InProgress, which raises the generation past anything the launcher might have begun.
+ * Null when nothing is claimable, and false when the start failed.
  */
-async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | null> {
+async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | null | false> {
   const claimed = await claimAndPin(d, opts);
   if (!claimed) return null;
   const { claim, env } = claimed;
@@ -805,7 +839,7 @@ async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | nul
       const still = await c.query("select 1 from item where id = $1 and state = 'InProgress' and lease_generation = $2", [claim.itemId, claim.generation]);
       if (still.rowCount) await transitionItem(c, claim.itemId, "lease_expired", system);
     });
-    return null;
+    return false;
   }
   await d.pool.query("update run set execution_name = $2 where id = $1", [claim.runId, name]);
   return name;
