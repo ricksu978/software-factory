@@ -65,7 +65,7 @@ type Ctx = {
   runs: Run548[];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi548?: Ctx };
   w.pbi548 ??= { local: false, asked: [], started: [], envs: [], containers: [], cells: new Map(), held: new Map(), runs: [] };
   return w.pbi548;
