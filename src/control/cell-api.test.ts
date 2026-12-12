@@ -27,6 +27,10 @@ describe("cell API", dbTest, () => {
   let sourceId: string;
   let configReads = 0;
   let killed = false;
+  /** The waits the API asked for, in ms. Its `sleep` records them and returns at once, so no test waits real time. */
+  let slept: number[] = [];
+  /** Runs after each wait the API asks for, so a test can put a commit on a branch partway through. */
+  let onSleep: (() => void) | null = null;
 
   before(async () => {
     db = await startTestDb();
@@ -48,6 +52,10 @@ describe("cell API", dbTest, () => {
       },
       killSwitch: () => killed,
       now: () => clock,
+      sleep: async (ms) => {
+        slept.push(ms);
+        onSleep?.();
+      },
     });
     server = await startServer([api], { port: 0 });
   });
@@ -68,6 +76,8 @@ describe("cell API", dbTest, () => {
 
   beforeEach(async () => {
     seen = [];
+    slept = [];
+    onSleep = null;
     clock = at;
     killed = false;
     board = fakeBacklog();
@@ -1157,6 +1167,48 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body, { status: "pending", failedChecks: [] });
     clock = new Date(at.getTime() + 600_000);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body, { status: "none", failedChecks: [] });
+  });
+
+  test("checks: a commit already on the branch is answered without waiting (PBI 617)", async () => {
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    host.checks.set(`${repo}@abc1234`, "success");
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body, { status: "success", failedChecks: [] });
+    assert.deepEqual(slept, []);
+  });
+
+  test("checks: a commit the branch gains while the API waits is answered with its checks, not 400 (PBI 617)", async () => {
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, []);
+    host.checks.set(`${repo}@abc1234`, "success");
+    onSleep = () => {
+      if (slept.reduce((a, b) => a + b, 0) >= 10_000) host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    };
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body, { status: "success", failedChecks: [] });
+    assert.ok(slept.length > 0);
+    assert.ok(slept.reduce((a, b) => a + b, 0) < 30_000, `waited ${slept.join(", ")} ms`);
+  });
+
+  test("checks: a commit that never reaches the branch gets 400 naming it and the branch after about 30 seconds of waits (PBI 617)", async () => {
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    const asked: string[] = [];
+    const onBranch = host.onBranch;
+    host.onBranch = async (r, b, sha) => (asked.push(`${b}@${sha}`), onBranch(r, b, sha));
+    const res = await send(cell.runId, cell.token, "GET", "/checks?sha=0ff0ff0");
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error, "0ff0ff0 isn't on factory/pbi-7-r1");
+    assert.equal(slept.reduce((a, b) => a + b, 0), 30_000);
+    assert.equal(asked.length, slept.length + 1, "it asks once more after each wait");
+    assert.ok(asked.every((a) => a === "factory/pbi-7-r1@0ff0ff0"));
+  });
+
+  test("checks: a commit on main is refused at once, with no wait (PBI 617)", async () => {
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["0a0a0a0"]);
+    host.branches.set(`${repo}@main`, ["0a0a0a0"]);
+    assert.equal((await send(cell.runId, cell.token, "GET", "/checks?sha=0a0a0a0")).status, 400);
+    assert.deepEqual(slept, []);
   });
 
   test("checks: CI that failed answers each failed check with its URL and log, from the repo host (PBI 232)", async () => {
