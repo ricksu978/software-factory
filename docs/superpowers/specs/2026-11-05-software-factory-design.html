@@ -8021,6 +8021,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    A stage attempt whose push fails ends its claim at once (PBI 634),
+    whether GitHub rejected the push,
+    a repository rule on GitHub declined it,
+    or the network still failed it after its retries.
+    The cell reports the attempt failed with the push's error as its message,
+    and that report ends the claim,
+    since the cell exits on the error next.
+    The item goes back to Queued at the same stage through the event <code>attempt_failed</code>,
+    which names the attempt and carries its message,
+    so its history says the push failed rather than that a lease ran out,
+    and its WIP slot is free at the next tick.
+    An operator's stop on the item keeps the claim, as it does for a stopped attempt.
+    A cell that can't reach the cell API to report the failure,
+    or that stops answering,
+    still has its claim ended by the expiry sweep once its lease runs out.
     When the cell API turns down an attempt's <code>started</code> stage report,
     or the one that ends it,
     with 400,

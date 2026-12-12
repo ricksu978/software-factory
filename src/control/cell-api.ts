@@ -832,6 +832,18 @@ const routes: Record<string, Route> = {
         await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
       }
     }
+    // PBI 634: a failed attempt whose push failed, GitHub rejecting it or the network failing it past its retries, ends
+    // the claim with its report, since its cell exits next. The item goes back to Queued at once, its run's next stage
+    // left as a lease running out leaves it, so the next claim runs the stage again. The event names the attempt and
+    // carries its message as stored. An operator's stop_run on the item keeps the claim, as a stopped attempt's does,
+    // so the scheduler's stop handling holds.
+    if (status === "failed" && body.endsClaim === true && !(await overridesOver(deps, c, run, now)).stopRun) {
+      const stored = (await c.query<{ message: string | null }>(
+        "select message from stage_run where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt])).rows[0];
+      await closeStartedAttempts(c, run.item_id, now);
+      await transitionItem(c, run.item_id, "attempt_failed", { actor: "agent", actorId: run.run_id },
+        { stageId, attempt, status: "failed", message: stored.message });
+    }
     const usage = body.usage as { utilization?: unknown; resetsAt?: unknown } | undefined;
     if (typeof usage?.utilization === "number") {
       const resetsAt = typeof usage.resetsAt === "string" ? new Date(usage.resetsAt) : new Date(now.getTime() + USAGE_PAUSE_MS);

@@ -692,6 +692,38 @@ describe("cell API", dbTest, () => {
     assert.equal(e.rowCount, 0);
   });
 
+  // PBI 634: the attempt failed on its push, so the cell is about to exit and ends its claim with the failed report.
+  test("a failed attempt that ends its claim sends the item back to Queued at its stage through attempt_failed, with the attempt's message", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "started" })).status, 200);
+    const message = "git push failed: ! [rejected] HEAD -> factory/pbi-1-r1 (fetch first)";
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "failed", message, endsClaim: true })).status, 200);
+    const i = await item(cell.itemId);
+    assert.equal(i.state, "Queued");
+    assert.equal(i.lease_owner, null);
+    assert.equal((await runRow(cell.runId)).next_stage, "green");
+    const s = (await db.pool.query("select status, message from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.deepEqual([s.status, s.message], ["failed", message]);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'from' = 'InProgress'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => r.payload), [{ stageId: "green", attempt: 1, status: "failed", message, from: "InProgress", to: "Queued", event: "attempt_failed" }]);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "failed" })).status, 409);
+  });
+
+  test("a failed attempt that doesn't ask to end its claim keeps it, as before", async () => {
+    const cell = await claimed("green");
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "failed", message: "boom" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "InProgress");
+  });
+
+  test("a failed attempt that ends its claim, reported under an operator's stop_run, keeps the claim for the stop", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into override (scope, kind, target_id, reason) values ('item', 'stop_run', $1, 'wrong item')", [cell.itemId]);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "failed", message: "rejected", endsClaim: true })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "InProgress");
+  });
+
   test("a stopped attempt reported under a pause keeps the claim, so the lease runs out as before", async () => {
     const cell = await claimed("green");
     await db.pool.query("insert into override (scope, kind, reason) values ('factory', 'pause', 'looking')");

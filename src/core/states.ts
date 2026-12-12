@@ -13,7 +13,7 @@ export type ItemEvent =
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
   | "returned" | "split_filed" | "children_done" | "children_not_done" | "rechecked" | "rule_change_approved" | "rules_edited"
   | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"
-  | "ci_pending";
+  | "ci_pending" | "attempt_failed";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Eligible", "readiness_failed", "NotReady"],
@@ -51,6 +51,9 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   // PBI 515: a stage that pushed a commit and finds CI on it still running ends its claim without charging the attempt,
   // and the item goes back to Queued at the same stage. The scheduler claims it again once that CI run finishes.
   ["InProgress", "ci_pending", "Queued"],
+  // PBI 634: a stage attempt that failed on its push ends its claim at once, rather than when its lease runs out, and
+  // the item goes back to Queued at the same stage. The event names the failed attempt and carries its message.
+  ["InProgress", "attempt_failed", "Queued"],
   ["Failed", "requeued", "Queued"],
   ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"],

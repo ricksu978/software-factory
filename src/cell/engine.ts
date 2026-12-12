@@ -185,6 +185,18 @@ class BaseFails extends Blocked {
 }
 class Exhausted extends Error {}
 /**
+ * PBI 634: the stage's push failed, GitHub rejecting it or the network failing it past its retries (PBI 259). The
+ * attempt fails with the push's error as its message, and its failed report ends the claim, since the cell exits next.
+ * `cause` is the push's own error, which the cell exits on.
+ */
+class PushFailed extends Error {
+  readonly error: unknown;
+  constructor(error: unknown) {
+    super(error instanceof Error ? error.message : String(error), { cause: error });
+    this.error = error;
+  }
+}
+/**
  * PBI 741: the local branch no longer holds the branch's head on GitHub, so a push would rewrite the branch's history.
  * The cell pushes nothing, and the attempt fails with this message, as one whose push GitHub rejected does.
  */
@@ -1193,7 +1205,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await guard();
     const head = await git.head();
     if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new HistoryRewritten(head, pushedTip);
-    await git.push({ signal: fence.signal, beforeRetry: guard });
+    // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
+    // would anywhere else. Only the push's own failure is a PushFailed.
+    let checked: unknown;
+    const beforeRetry = () => guard().catch((e: unknown) => { checked = e; throw e; });
+    await git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
+      throw e === checked || fence.signal.aborted ? e : new PushFailed(e);
+    });
     pushedTip = head;
   };
 
@@ -1221,7 +1239,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // one a stop cut short (PBI 140), which uses up none of the stage's retries. It uploads first and sends /stage last,
   // because a stopped report during a restart ends the claim and raises the generation, so an upload after it gets 409.
   // Its row exists already, from the attempt's `started` report.
-  const end = async (status: "passed" | "failed" | "stopped") => {
+  // `endsClaim` marks a failed report after which the cell exits, so the cell API ends the claim with it (PBI 634).
+  const end = async (status: "passed" | "failed" | "stopped", endsClaim = false) => {
     const c = current;
     if (!c) return;
     current = null;
@@ -1253,6 +1272,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
+      ...(status === "failed" && endsClaim ? { endsClaim: true as const } : {}),
       // The SDK reports Unix seconds, and the cell API reads an ISO time.
       ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) };
     await api.stage(report).catch((e: unknown) => {
@@ -2930,6 +2950,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // runs (PBI 142). A merged PR needs no transition: the poller or the webhook moves the item to Accepted. Nor does
     // one closed without a merge: the poller withdraws the item (PBI 212).
     if (current) current.message = e instanceof Error ? e.message : String(e);
+    // PBI 634: a failed push ends the claim with the attempt's failed report, so the item goes back to Queued at once
+    // rather than when the lease runs out. The cell still exits on the push's error. A report that can't reach the cell
+    // API leaves the claim to the lease, as before.
+    if (e instanceof PushFailed) {
+      if (current) await end("failed", true).catch((again) => console.error("reporting the failed attempt failed:", again));
+      throw e.error;
+    }
     if (e instanceof AlreadyMerged || e instanceof ClosedUnmerged) {
       await end("failed");
       return "failed";

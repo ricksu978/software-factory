@@ -59,6 +59,11 @@ export type StageReport = {
    */
   retryCarry?: { tried: number; findings: string[] };
   /**
+   * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
+   * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.
+   */
+  endsClaim?: true;
+  /**
    * PBI 680: set on Green's passed attempt whose gate passed: the commit, the gate's commands and the scenarios that
    * passed and failed. The next claim's context hands each back as `gateRuns`, for self-review's brief.
    */
