@@ -909,6 +909,12 @@ stateDiagram-v2
 
     and so does an attempt that ends passed or failed (PBI 549).
 
+    A requeue from Failed or Abandoned is a fresh start,
+
+    so it sets the open run's count back to 0,
+
+    and an item that went to Failed through <code>cell_died</code> gets three more deaths before it fails again.
+
     After a failed attempt with retries left,
 
     the item waits in Queued at the same stage,

@@ -2887,6 +2887,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     moves the item to Failed through `cell_died` instead,
     with `stageId` and `deaths` in its payload.
     The cell API's `POST stage` sets the count back to 0 when an attempt ends passed or failed.
+    The scheduler's `requeue` override also sets `cell_deaths` back to 0 and clears `cell_death_stage` on the open run
+    when it takes the item out of Failed or Abandoned,
+    so an item that went to Failed through `cell_died` gets three more deaths before it fails again.
     A claim a restart or a drain ends goes through `endClaimForWrapUp`,
     not `expireLeases`,
     so it leaves the count as it is.
