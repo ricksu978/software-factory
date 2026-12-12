@@ -382,6 +382,24 @@ describe("scheduler", dbTest, () => {
     assert.equal((await loan(first)).loan_recalled, false);
   });
 
+  test("a lent slot is lent once: on the next tick the InReview item's kept slot stays empty (PBI 735)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 2");
+    const lender = await prOnCi("1", "c0ffee1");
+    const reviewed = await item("9", "InReview", "backlog_rank = 9");
+    await openRun(reviewed, `next_stage = 'address', pr_number = 9, repo_id = '${repoId}', config_sha = 'x'`);
+    const a = await item("2", "Queued", "backlog_rank = 2");
+    const b = await item("3", "Queued", "backlog_rank = 3");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [a]);
+    assert.equal((await loan(a)).lent_by, lender);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [a], "the free slot is the InReview item's, and stays empty");
+    assert.equal((await state(b)).state, "Queued");
+    repoHost.checks.set(`${REPO}@c0ffee1`, "success");
+    await run();
+    assert.equal((await loan(a)).loan_recalled, false, "a slot is free for the lender, so nothing is recalled");
+  });
+
   test("a PR item waiting on CI at address keeps its slot empty, since only a wait at pr-review lends it (PBI 735)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
     const lender = await prOnCi("1", "c0ffee1");

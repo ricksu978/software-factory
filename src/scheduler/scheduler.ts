@@ -808,13 +808,22 @@ async function claimFree(
 /**
  * PBI 735: the PR work, each item marked `lending` when it's a PR item waiting on CI at pr-review: Queued at pr-review
  * while CI on its PR's head still runs (`skip`). One waiting on CI at another stage, address say, keeps its slot.
+ * One whose slot a borrower holds now takes no part in the sharing: its slot is already filled.
  */
 async function lendingWork(pool: pg.Pool, skip: Set<string>) {
   const work = await prWork(pool);
   const waiting = work.filter((w) => w.pr && skip.has(w.id)).map((w) => w.id);
   const atReview = waiting.length === 0 ? new Set<string>() : new Set((await pool.query<{ item_id: string }>(
     "select item_id from run where ended_at is null and next_stage = 'pr-review' and item_id = any($1::uuid[])", [waiting])).rows.map((r) => r.item_id));
-  return work.map((w) => ({ ...w, lending: atReview.has(w.id) }));
+  // A PR item whose slot is out on loan already has it filled by its borrower, so it neither keeps a slot nor lends one
+  // again this tick: its kept slot is lent once, and no other item's kept slot goes to a second loan.
+  const lent = work.length === 0 ? new Set<string>() : new Set((await pool.query<{ lender: string }>(
+    `select distinct lent_by as lender from item
+     where state = 'InProgress' and lent_by = any($1::uuid[]) and lent_generation = lease_generation`,
+    [work.map((w) => w.id)])).rows.map((r) => r.lender));
+  return work.map((w) => lent.has(w.id)
+    ? { ...w, keeps: false, lending: false }
+    : { ...w, lending: atReview.has(w.id) });
 }
 
 /**
