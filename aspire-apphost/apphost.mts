@@ -117,7 +117,9 @@ const cellImage = runMode
 
 // The worker (redesign step 2): the egress proxy, the scheduler's tick, and the board poller with its judge. It has no
 // endpoint. It hands cells the cell API's address and lets that port through the egress proxy.
-const worker = await builder.addNodeApp('worker', repo, 'src/worker/main.ts')
+// src/worker/restart.ts runs src/worker/main.ts as a child process and starts it again after an exit with a non-zero code,
+// as after a lost worker lock, backing off from 5 seconds up to 5 minutes. An exit with code 0 isn't started again (PBI 377).
+const worker = await builder.addNodeApp('worker', repo, 'src/worker/restart.ts')
   .withNpm({ install: false })
   .withEnvironment('FACTORY_DB_URI', dbUri)
   .withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken)

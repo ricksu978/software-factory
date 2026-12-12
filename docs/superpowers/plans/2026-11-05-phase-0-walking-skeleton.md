@@ -5566,6 +5566,20 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and `Worker.done` rejects with an error saying it lost the worker lock.
   `runProcess` then exits the process with code 1,
   and the platform restarts it.
+  Under `aspire run` the worker resource runs `src/worker/restart.ts`,
+  which runs `src/worker/main.ts` as a child process
+  and starts it again after each exit with a non-zero code (PBI 377).
+  It waits 5 seconds before the first new start,
+  and doubles the wait after each exit that comes within 10 minutes of its start,
+  up to 5 minutes.
+  A worker that ran 10 minutes counts as well again,
+  so its next wait is 5 seconds.
+  An exit with code 0 isn't started again.
+  `runProcess` exits with code 0 once it has stopped the worker on SIGTERM, on SIGINT,
+  or when the supervisor's IPC channel closes.
+  When `aspire run` ends, the supervisor clears its wait and stops the worker.
+  It logs each exit, wait and start.
+  `src/worker/restart.test.ts` covers the waits, the reset and the clean exits.
   A standby whose lock connection closes exits the same way.
   A worker that stops gives the lock back with `pg_advisory_unlock_all()` before it closes its lock connection.
   Postgres frees a closed session's locks only once its backend exits,

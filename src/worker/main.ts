@@ -612,10 +612,25 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
 
 /**
  * Runs the worker as this process: a worker that fails to start, or that stops with an error, as one that lost the worker
- * lock does, exits it with code 1, and the platform restarts it.
+ * lock does, exits it with code 1, and the platform restarts it: under `aspire run`, src/worker/restart.ts (PBI 377).
+ * SIGTERM, SIGINT, or the supervisor that started it going away, stops the worker, giving the lock back, and exits it
+ * with code 0, so it isn't started again.
  */
 export function runProcess(start: () => Promise<Worker>): void {
-  start().then((w) => w.done).catch((e) => {
+  const started = start();
+  let ending = false;
+  const end = () => {
+    if (ending) return;
+    ending = true;
+    void started.then((w) => w.stop()).then(() => process.exit(0), () => process.exit(0));
+  };
+  process.once("SIGTERM", end);
+  process.once("SIGINT", end);
+  if (process.send) process.once("disconnect", end);
+  started.then((w) => w.done).then(() => {
+    if (ending) process.exit(0);
+  }, (e) => {
+    if (ending) return process.exit(0);
     console.error(e instanceof Error ? e.message : e);
     process.exit(1);
   });

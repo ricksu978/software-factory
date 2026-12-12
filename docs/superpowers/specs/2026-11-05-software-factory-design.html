@@ -3617,6 +3617,40 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Starting the worker again after it exits.</b>
+
+    Under <code>aspire run</code>, the worker resource runs <code>src/worker/restart.ts</code>,
+
+    which runs <code>src/worker/main.ts</code> as a child process and starts it again after it exits with a non-zero code,
+
+    as it does when it loses the worker lock (PBI 377).
+
+    Before PBI 377 nothing started it again, so one database timeout long enough to end the lock connection stopped the factory.
+
+    The first wait before a new start is 5 seconds.
+
+    Each exit that comes within 10 minutes of its start doubles the next wait, up to 5 minutes,
+
+    so a database that stays down doesn't start the worker in a tight loop,
+
+    and the factory comes back on its own within 5 minutes of the database.
+
+    A worker that ran 10 minutes or more counts as well again, so its next wait is 5 seconds.
+
+    A started worker takes the worker lock, or stands by for it, as any worker does.
+
+    A worker that exits with code 0 isn't started again.
+
+    The worker exits with code 0 when it gets SIGTERM or SIGINT, or when the supervisor that started it goes away,
+
+    and it gives the lock back first.
+
+    When <code>aspire run</code> ends, the supervisor clears any wait, stops the worker, and starts none after.
+
+    Each exit, each wait and each start is a line in the worker's console in the Aspire dashboard.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Running the suite in parallel.</b>
 
     <code>npm run bdd</code> runs the scenarios in cucumber-js's own parallel workers (PBI 390),
