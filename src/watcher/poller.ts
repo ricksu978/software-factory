@@ -469,6 +469,20 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     await pool.query("update item set blocked_by = $2 where id = $1", [row.id, await adapter.openDependencies(fi.externalId, fi.repo)]);
   });
 
+  w.step("reading the issues of Failed items");
+  // 3a. Whether each Failed item's issue is closed, as completed or as not planned alike, so Floor leaves it out of
+  //     "Failed" and "Waiting on you", and puts it back once the issue is reopened (PBI 474). The item stays Failed.
+  //     One the board read left out has its own issue read; one whose issue can't be read keeps what was last read.
+  await each(await items(pool, sourceId, ["Failed"]), (row) => `reading the issue of Failed item ${row.external_id}`, async (row) => {
+    const repo = row.repo ?? repoFromUrl(row.run_repo_url);
+    const fi = await itemOf(row.external_id);
+    const issue = leftOut(row.external_id) && adapter.readIssue ? await adapter.readIssue(row.external_id, repo) : fi;
+    if (!issue) return;
+    await pool.query("update item set issue_closed = $2 where id = $1 and issue_closed is distinct from $2", [row.id, issue.closed]);
+  });
+  // An item that left Failed drops what was read, so it can't hide the item should it fail again before a poll reads it.
+  await pool.query("update item set issue_closed = false where source_id = $1 and state <> 'Failed' and issue_closed", [sourceId]);
+
   w.step("re-queuing items stopped by a red base");
   // 3b. Items stopped by a red base (PBI 260). Once CI passes on a newer commit of the base branch, the factory answers
   //     the question itself and the scheduler claims the item again at its stage, merging the base as every claim does.

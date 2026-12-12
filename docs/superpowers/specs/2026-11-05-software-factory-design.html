@@ -965,33 +965,85 @@ stateDiagram-v2
 
     <li><b>Waiting on people.</b>
 
-    An item that waits for a person holds no slot,
+    An item that waits on a question or sign-off holds no slot,
 
     so the WIP number alone doesn't bound the work landing on people.
 
-    In every concurrency mode the scheduler starts no new item while the items waiting on a person reach <code>review_capacity</code>,
+    In every concurrency mode <code>review_capacity</code>,
 
-    default 3.
+    default 3,
 
-    Those are items whose question or sign-off is still unanswered,
+    caps the factory's own open PRs (PBI 711).
 
-    items in FeatureChangeRequest (PBI 366),
+    An open factory PR is the PR recorded on an item's open run that hasn't merged,
 
-    plus factory PRs waiting on a reviewer.
+    while the item is still live.
 
-    An item whose answer has arrived can always resume,
+    A pull request a person opened is on no run,
 
-    so answering never stalls the line.
+    so it never counts,
 
-    A priority-1 item,
+    and nor does an item in SignOff whose question is unanswered.
 
-    its own priority or one it inherits,
+    Each item with an open factory PR keeps one WIP slot until its PR closes,
 
-    gets past this brake too,
+    whether a cell works on it right now or not,
 
-    so what matters most is never kept waiting by it,
+    so the slot goes to no other item while the PR waits on a reviewer or on CI.
 
-    as #305 and #317 were on 2026-11-15 (PBI 320).
+    Once that item can be claimed,
+
+    it takes its slot on the next tick.
+
+    With more open factory PRs than slots,
+
+    the slots go first to the PR items with work to do now or waiting only on CI,
+
+    then to those waiting on a person,
+
+    each in claim order with the final-stage group left out.
+
+    An item a PR item depends on is PR work too:
+
+    it takes a slot in that order while it can be claimed,
+
+    and is claimed at review capacity.
+
+    A PR item that depends on an item the factory holds keeps no slot of its own meanwhile,
+
+    so neither waits on the other.
+
+    While the open factory PRs are below <code>review_capacity</code>,
+
+    the slots not kept for PR items take work as usual,
+
+    new items included.
+
+    While they're at or over it,
+
+    only PR work goes on.
+
+    No other item is claimed,
+
+    whether its run has started or not,
+
+    a priority-1 item included.
+
+    A cell working on any other item is told on its lease renewal to finish its stage and end its claim at the next stage boundary,
+
+    as under a drain.
+
+    A standing break's bug item is one exception (PBI 562):
+
+    it is claimed ahead of the slots kept for PR work.
+
+    A Start now item is the other (PBI 712):
+
+    it is claimed on the next tick,
+
+    in a cell over the WIP limit when every slot is taken,
+
+    and its cell isn't told to hand back.
 
     Floor shows the count beside the WIP number.
 
@@ -1037,6 +1089,16 @@ stateDiagram-v2
 
     then every other item (PBI 514).
 
+    While its Start now holds,
+
+    a Start now item is claimed on the next tick each time it is claimable,
+
+    even when every WIP slot is taken.
+
+    It still counts toward the WIP limit,
+
+    so no other item is claimed until the items in flight are fewer than the current WIP.
+
     Among the bug items,
 
     and among the rest,
@@ -1073,9 +1135,7 @@ stateDiagram-v2
 
     and marks each waiting bug item as coming first as a bug item (PBI 491).
 
-    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over,
-
-    and the next item in line is claimed instead,
+    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
 
     until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
 
@@ -1084,6 +1144,10 @@ stateDiagram-v2
     since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
+
+    An item with an open factory PR keeps its slot while it's passed over,
+
+    so its slot goes to no other item (PBI 711).
 
     An item that a final-stage item depends on,
 
@@ -1429,7 +1493,13 @@ stateDiagram-v2
 
     it keeps that final stage,
 
-    and the factory queues a Retro on it in the same transaction (PBI 451).
+    and when at least one of its stages ran,
+
+    the factory queues a Retro on it in the same transaction (PBI 451).
+
+    A PBI that closes before any stage ran gets no Retro,
+
+    since its run holds nothing but readiness checks (PBI 710).
 
     The close,
 
@@ -1525,7 +1595,7 @@ stateDiagram-v2
 
     since each of its children gets one.
 
-    It closes once every child it filed has closed:
+    A split parent closes once every child it filed has closed:
 
     Done when they all closed as Done,
 
@@ -1538,6 +1608,16 @@ stateDiagram-v2
     through <code>children_done</code> to Done as Done or Partially Done,
 
     and through <code>children_not_done</code> to Abandoned as Not Done.
+
+    A Retro queued before PBI 710 for a PBI that ran no stage
+
+    is settled by the worker's next sweep:
+
+    no agent call,
+
+    recorded as done,
+
+    and nothing filed or commented on.
 
     A close handled twice queues one Retro.
 
@@ -1625,6 +1705,18 @@ stateDiagram-v2
 
     its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
 
+    A retro PBI for the factory's own repo is written with the factory's rules as <code>main</code> holds them when it is filed (PBI 752):
+
+    the spec, each section's text as the readiness check reads it,
+
+    and each policy file under <code>policy/</code> and <code>.factory/</code> that <code>main</code> holds,
+
+    so a rule change's Before quotes <code>main</code> word for word.
+
+    A spec that can't be read from <code>main</code> fails that filing with an error naming the spec's path,
+
+    and a writer reply that still holds a "To be filled in" placeholder isn't filed.
+
     The factory adds the problem's text,
 
     kind,
@@ -1651,7 +1743,9 @@ stateDiagram-v2
 
     One that a repo refuses,
 
-    or whose writer reply can't be read,
+    or whose writer reply can't be read or holds a placeholder,
+
+    or whose filing found no spec on <code>main</code>,
 
     is tried again with the Retro's backoff,
 
@@ -1705,7 +1799,7 @@ stateDiagram-v2
 
     A Retro given up after its calls kept failing says so,
 
-    and an item that gets no Retro, such as a split parent or an item abandoned before it was ever queued, says it has none.
+    and an item that gets no Retro, such as a split parent, an item abandoned before it was ever queued or an item closed before any of its stages ran, says it has none.
 
     <span class="tag call">My call</span></li>
 
@@ -1932,6 +2026,11 @@ stateDiagram-v2
       the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
 
       so a Green whose CI keeps failing still runs out of retries.
+      A first try briefed with findings,
+      such as one PR review sent back to Green,
+      has spent no tries before it,
+      so it hands on zero tries and those findings,
+      and the cell API records them (PBI 784).
 
       When the check passed, Green checks <code>dod.md</code> at that commit,
 
@@ -2096,6 +2195,18 @@ stateDiagram-v2
       and the retry asks for the body alone (PBI 216).
 
       The body lists each scenario with its red and green result and states the review rounds.
+
+      Open PR pushes the head it checks the Definition of Done at before it checks it,
+
+      so a <code>dod.md</code> line that names a CI check is judged by that check on that commit,
+
+      as Policy files describes,
+
+      and the cell doesn't run the line's command (#807).
+
+      CI still running on that commit ends the claim through <code>ci_pending</code>,
+
+      as for any stage that pushed a commit (PBI 515).
 
       CI green.</td>
       
@@ -2469,6 +2580,22 @@ stateDiagram-v2
       and the reviewer checks it on the next round.
 
       The stage's message names each finding moved to the summary and why (PBI 266).
+
+      GitHub has only the commits the cell pushed,
+
+      and a claim's base merge may make one only the cell holds,
+
+      so the stage pushes that merge before its first round
+
+      and judges it as it would any head the PR gets.
+
+      CI failing on it goes back to Green,
+
+      CI still running ends the claim waiting on it,
+
+      and the Definition of Done is checked at it before <code>pr-reviewer</code> looks (PBI 727).
+
+      A diff GitHub can't give because it doesn't have the commit fails the attempt with a message that names the commit and says GitHub doesn't have it.
 
       <code>pr-addresser</code> answers the findings in the same cell,
 
@@ -3154,9 +3281,9 @@ Feature: Export invoices to CSV
 
     with one difference: it is never abandoned for waiting (PBI 366).
 
-    It holds no WIP slot,
+    It holds no WIP slot unless its PR is open,
 
-    and it counts toward <code>review_capacity</code> (§5).
+    and only an open PR counts toward <code>review_capacity</code> (§5, PBI 711).
 
     The factory comments a reminder on the PBI 2 days and 4 days after the item moved to FeatureChangeRequest,
 
@@ -3346,6 +3473,16 @@ Feature: Export invoices to CSV
 
     so it still fails when the behaviour doesn't happen (PBI 376).
 
+    A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
+
+    A passed run's output isn't printed, so its notes follow its line (PBI 571).
+
+    Under the fault that keeps the first worker working after it loses its lock connection,
+
+    each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
+
+    So a run that passes under that fault shows which way the news got past it.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Moving time on instead of waiting it out.</b>
@@ -3409,6 +3546,14 @@ Feature: Export invoices to CSV
     whether its lock session still holds the worker lock,
 
     and exits at once when it doesn't.
+
+    The error it stops with names how it heard of its lost lock:
+
+    an error on its lock connection, a failed query on it included,
+
+    the end of its lock connection,
+
+    or Postgres no longer listing its lock session as holding the worker lock (PBI 571).
 
     It claims no item a standby may already be taking over.
 
@@ -3506,6 +3651,8 @@ Feature: Export invoices to CSV
     When the process exits because the port is taken, the step starts it again on another free port,
 
     and the scenario's later steps call that port.
+
+    The step reads the output of a process that exited only once all of it has arrived, since the exit can reach the step first (PBI 511).
 
     A step that starts a server in its own process does the same when the listen fails because the port is taken,
 
@@ -4121,7 +4268,12 @@ Feature: Export invoices to CSV
 
     so the same log names the same tests whoever reads it.
 
-    It names node's failing tests and each scenario cucumber lists as failed, ambiguous, undefined or pending.
+    It names node's failing tests and each scenario the outermost cucumber run lists as failed, ambiguous, undefined or pending.
+    A cucumber run started inside the log, as PBI 376's <code>bdd:repeat</code> scenarios start one, prints lists of its own, and those name no failing test.
+
+    A run whose log ends before its summary still counts as the last one.
+    When GitHub cancelled the job or it timed out, and no scenario follows the last summary,
+    that summary may be a nested run's, so no scenario is named from it.
 
     A failed line's reason names those tests,
 
@@ -5396,6 +5548,20 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     The next attempt's brief carries that finding (PBI 399).
 
+    A command ends when its shell exits.
+
+    A process it left running, such as a server its test run started, may hold its output open,
+
+    so the cell reads that output for half a second more and then lets it go, rather than wait for the command's limit (PBI 503).
+
+    Once a cell prints its outcome, <code>done</code> or <code>waiting</code>, its process exits within seconds with status 0,
+
+    whatever its run left open in it: a timer, a server, a connection, the agent's Claude Code process, or a process a command left running.
+
+    The factory starts every cell with <code>--rm</code>, so Docker then removes its container, and a finished cell stops using CPU.
+
+    A cell that fails still exits non-zero (PBI 503).
+
     When a test run a stage's agent started ends, the agent gets its exit status and its last lines of output, and the stage goes on from there.
 
     The cell runs a test run a stage's agent starts in the background in the agent's place,
@@ -5405,6 +5571,10 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     A command counts as a test run by the program it runs, such as <code>npm test</code>, <code>npm run bdd</code> or <code>pytest</code>,
 
     not by a word in a file name, so the agent's own wait on a log stays with the agent.
+
+    A run wrapped in <code>bash -c</code>, <code>sh -c</code> or <code>zsh -c</code> counts by the program of its quoted command, as the same run unwrapped does,
+
+    so a wrapped run sent to the background with <code>&amp;</code> or <code>nohup</code>, outside or inside the quotes, is refused too, and a wrapped <code>tail -f</code> stays with the agent (PBI 509).
 
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
@@ -5726,7 +5896,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     up to the new limit and no further (PBI 177).
 
-    A WIP override from the dashboard applies at once and skips the damping.</li>
+    A WIP override from the dashboard applies at once and skips the damping.
+
+    A Start now item is the one exception to the limit (PBI 712):
+
+    the scheduler claims it on its next tick in a cell over the limit when every slot is taken,
+
+    and stops no running cell for it.
+
+    Current WIP doesn't change.
+
+    The Start now item counts among the items in flight,
+
+    so once the factory is over the cap,
+
+    no item without Start now is claimed until fewer items are in flight than current WIP.</li>
 
     <li><b>Cold start.</b>
 
@@ -5980,7 +6164,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       in the viewer's time zone,
 
-      or that it's not yet re-checked (PBI 369).
+      or that it's not yet re-checked (PBI 369),
+
+      unless its issue is closed (PBI 474).
 
       Below "Production Line",
 
@@ -6007,6 +6193,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       through an operator's re-queue or the factory's re-check,
 
       and with no Failed item the list says "No item has failed" (PBI 337).
+
+      A Failed item whose issue is closed,
+
+      as completed or as not planned,
+
+      leaves the list by the end of the next poll and stays Failed,
+
+      and reopening the issue lists it again by the end of the next poll,
+
+      with when it last went to Failed and why (PBI 474).
 
       Updates live from the event log.
 
@@ -6762,7 +6958,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>Start now,
 
-      taking the next free slot ahead of backlog order.
+      claimed on the scheduler's next tick ahead of backlog order,
+
+      in a cell over the WIP limit when every slot is taken,
+
+      and past the cap that holds new work back while the open factory PRs are at <code>review_capacity</code> (PBI 712).
 
       Hold,
 
@@ -6809,6 +7009,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       a hold or an open blocker:
 
       a NotReady item marked Start now is claimed first once it passes readiness.
+
+      Nor does Start now get an item past Drain,
+
+      Pause,
+
+      the kill switch,
+
+      a usage pause,
+
+      a red <code>main</code>,
+
+      where only the break's bug item is claimed (PBI 562),
+
+      or CI still running on the commit its stage waits on (PBI 515):
+
+      it's claimed on the tick after CI finishes (PBI 712).
 
       Floor's "Production Line" shares the claim order,
 
@@ -7752,6 +7968,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     such as a rejected push.
 
+    Because the 400 for a commit that isn't on the run's branch is never retried,
+
+    the cell API asks again before it gives one on <code>/checks</code> (PBI 617).
+
+    GitHub can take a few seconds to show a commit that was just pushed,
+
+    so when it says the branch doesn't hold the commit,
+
+    the cell API waits and asks again,
+
+    after 1,
+
+    2,
+
+    3 and 4 seconds and then 5 seconds four times,
+
+    30 seconds in all.
+
+    A commit that shows up in that time is answered with its checks,
+
+    and one that never does gets the 400 naming the commit and the branch.
+
+    A commit the branch already holds is answered at once.
+
     A call still failing after its tries ends the attempt as any other error does,
 
     and the attempt's message names the call and says it failed on a network or GitHub error after so many tries.
@@ -7777,6 +8017,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    When the cell API turns down an attempt's <code>started</code> stage report,
+    or the one that ends it,
+    with 400,
+    the report changed nothing,
+    and sending it again would get the same answer (PBI 784).
+    The cell reports the attempt failed instead,
+    without what was turned down,
+    and blocks the item with a question that quotes the cell API's reason.
+    The item leaves InProgress at once,
+    so its WIP slot goes to the next item at the next tick rather than at lease expiry,
+    and a person looks at the fault before a later claim sends the report again.
 
     When GitHub answers the cell API 5xx or can't be reached,
 

@@ -194,6 +194,36 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await row(unlabelled.ext)).state, "Abandoned");
   });
 
+  test("a Failed item's issue closing and reopening is kept on the item by the next poll, and the item stays Failed (PBI 474)", async () => {
+    const item = await held("Failed");
+    const issueClosed = async () => (await db.pool.query<{ issue_closed: boolean }>("select issue_closed from item where id = $1", [item.id])).rows[0].issue_closed;
+    await poll();
+    assert.equal(await issueClosed(), false);
+    await fake.adapter.close(item.ext);
+    await poll();
+    assert.equal(await issueClosed(), true);
+    assert.equal((await row(item.ext)).state, "Failed");
+    await seed({ externalId: item.ext });
+    await poll();
+    assert.equal(await issueClosed(), false);
+    // An item that leaves Failed drops a closed issue the poll read, so failing again later doesn't hide it.
+    await fake.adapter.close(item.ext);
+    await poll();
+    await db.pool.query("update item set state = 'Abandoned' where id = $1", [item.id]);
+    await poll();
+    assert.equal(await issueClosed(), false);
+  });
+
+  test("a Failed item a board read leaves out has its issue read directly to tell whether it's closed (PBI 474)", async () => {
+    const item = await held("Failed");
+    const kept = await seed();
+    await fake.adapter.close(item.ext);
+    await db.pool.query("update item set repo = $1", [REPO]);
+    boardReads(() => wholeBoard([kept]));
+    await poll();
+    assert.equal((await db.pool.query("select issue_closed from item where id = $1", [item.id])).rows[0].issue_closed, true);
+  });
+
   test("an item a board read leaves out whose issue can't be read stays put, and the poll logs the failed read (PBI 520)", async () => {
     const item = await held("InProgress", { pr: true });
     const kept = await seed();

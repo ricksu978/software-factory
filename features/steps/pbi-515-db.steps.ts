@@ -1,7 +1,8 @@
 // Step definitions for the @db scenarios of features/pbi-515-claim-after-ci-finishes.feature. The rest of the feature
 // runs the cell engine, in pbi-515.steps.ts.
 //
-// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, run on these hooks and helpers too.
+// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, and PBI 784's, run on these hooks and
+// helpers too.
 //
 // The scheduler scenarios run PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host,
 // as PBI 265's and PBI 320's do, and reuse their items, priorities, board order and final-stage items, PBI 89's "the
@@ -78,7 +79,7 @@ export function ctx(world: object): Ctx {
 
 const floor = (world: object) => ((world as { pbi515floor?: boolean }).pbi515floor === true);
 
-Before({ tags: "(@pbi-515 or @pbi-550) and @db", ...long }, async function ({ pickle }) {
+Before({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -97,7 +98,7 @@ Before({ tags: "(@pbi-515 or @pbi-550) and @db", ...long }, async function ({ pi
   p17(this).ticked = true;
 });
 
-After({ tags: "(@pbi-515 or @pbi-550) and @db", ...long }, async function () {
+After({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -338,6 +339,7 @@ Given(re(`the clock reads "([^"]+)" UTC`), function (when: string) {
 
 // ---- the cells ----
 
+// PBI 711's item at pr-review ends its claim this way too, so the attempt reported is the stage the run is in.
 When(re(`item "([^"]+)"'s cell ends its claim because CI on its PR's head "([^"]+)" is still running`), long, async function (name: string, sha: string) {
   ciRunning(this, sha);
   const it = itemOf(this, name);
@@ -348,8 +350,10 @@ When(re(`item "([^"]+)"'s cell ends its claim because CI on its PR's head "([^"]
   pr.headSha = sha;
   const generation = (await pool().query<{ g: number }>("select lease_generation as g from item where id = $1", [it.id])).rows[0].g;
   const since = new Date(Date.now() - 2 * MIN).toISOString();
+  // The stage the cell is in: open-pr here, and pr-review for PBI 711's item.
+  const stageId = (await pool().query<{ s: string }>("select next_stage as s from run where id = $1", [runId])).rows[0].s;
   const r = await call(this, { runId, generation }, "POST", "stage", {
-    stageId: "open-pr", attempt: 1, status: "stopped", model: "claude-opus-5-5", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0,
+    stageId, attempt: 1, status: "stopped", model: "claude-opus-5-5", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0,
     message: `CI on ${sha} is still running, so the claim ends until it finishes.`, ciPending: { sha, since },
   });
   assert.equal(r.status, 200, `the cell API answered ${r.status}: ${JSON.stringify(r.body)}`);
