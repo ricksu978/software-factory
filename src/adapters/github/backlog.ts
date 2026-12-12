@@ -4,7 +4,7 @@ import { TimedOctokit } from "./timed.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, FactoryItem, FactoryWebhookEvent } from "../types.ts";
+import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 
 export type FieldMap = {
@@ -130,8 +130,10 @@ export function splitFiling(board: SplitBoard, fieldMap: FieldMap): FileSplitDep
   return { board, optInLabel: fieldMap.optInLabel, backlogStatus, criteriaHeading: fieldMap.acceptanceCriteriaHeading };
 }
 
+const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "duplicate"];
+
 type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
-  state?: string; labels?: (string | { name?: string })[] };
+  state?: string; state_reason?: string | null; labels?: (string | { name?: string })[] };
 
 export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   if (cfg.owner.type === "user" && !cfg.projectToken) {
@@ -346,7 +348,11 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       if (!known) throw new Error(`no repo known for issue ${externalId}`);
       const [o, r] = known.split("/");
       const found = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner: o, repo: r, issue_number: Number(externalId) })).data as RestIssue;
-      return { closed: found.state !== "open", labels: (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")) };
+      const closed = found.state !== "open";
+      const labels = (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? ""));
+      // How a closed issue was closed (PBI 426). An issue closed before GitHub kept a reason has none, and says nothing.
+      const reason = closed && CLOSE_REASONS.find((r) => r === found.state_reason);
+      return { closed, labels, ...(reason ? { closedAs: reason } : {}) };
     },
 
     async openDependencies(externalId, repo) {

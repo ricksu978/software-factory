@@ -38,4 +38,13 @@ describe("splitDoneComment", () => {
     const none = splitDoneComment(children.map((c) => ({ ...c, final: "Not Done" as const })));
     assert.match(none, /This item is Not Done\. The factory leaves it open/);
   });
+
+  test("a child closed by hand as completed is listed as closed by hand, with no PR link, and leaves the parent Done (PBI 426)", () => {
+    const body = splitDoneComment([children[0], { title: "Payment receipts", url: "https://github.com/o/r/issues/9", prNumber: null, prUrl: null, byHand: true }]);
+    assert.ok(body.startsWith(`${SPLIT_DONE_HEADING}\n`));
+    const line = body.split("\n").find((l) => l.includes("Payment receipts"))!;
+    assert.equal(line, "- [Payment receipts](https://github.com/o/r/issues/9), closed by hand");
+    assert.doesNotMatch(body, /Not Done|Partially Done/);
+    assert.match(body, /closes this item as completed/);
+  });
 });

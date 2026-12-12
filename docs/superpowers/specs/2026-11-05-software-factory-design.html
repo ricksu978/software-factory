@@ -1429,7 +1429,9 @@ stateDiagram-v2
 
     Its one way out is to Done,
 
-    once every child the factory filed for it is Done (PBI 226).
+    once every child the factory filed for it is Done (PBI 226),
+
+    or has its issue closed as completed (PBI 426).
 
     A parent split before PBI 225 lost its label once its split was filed and was withdrawn to Abandoned.
 
@@ -4937,11 +4939,29 @@ Feature: Export invoices to CSV
 
     A child that's Failed or withdrawn before it was Queued,
 
-    one that hasn't entered the factory,
+    and one that hasn't entered the factory,
 
-    and one a person closed before the factory took it up all keep the parent Split,
+    keep the parent Split,
 
-    open and without that comment.
+    open and without that comment,
+
+    while the child's issue is open.
+
+    A child whose issue a person closed as completed counts as Done,
+
+    whatever state the factory holds it in,
+
+    one it never held included (PBI 426).
+
+    The poller reads the issue of each child the factory doesn't hold in Done to tell.
+
+    The comment lists such a child as closed by hand,
+
+    with no PR link.
+
+    A child whose issue was closed as not planned or as a duplicate counts only as the factory holds it,
+
+    so one the factory never held keeps the parent Split.
 
     A child that closed as Not Done counts as closed (PBI 451):
 

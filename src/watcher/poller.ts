@@ -1,7 +1,7 @@
 // The poller (plan Task 8): one pass over a backlog source and the PRs of the items it holds.
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type FactoryItem, type RepoHost } from "../adapters/types.ts";
+import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
@@ -142,6 +142,26 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
   if (final !== "Not Done") await adapter.close(parent.external_id);
   if (final === "Not Done") await move(pool, parent.id, "children_not_done");
   else await move(pool, parent.id, "children_done", undefined, final === "Done" ? undefined : { final });
+}
+
+/**
+ * How a Split parent's child's issue was closed, read from the issue in the repo its URL names, or else the parent's
+ * (PBI 426). Null when it's open or the backlog can't say, a failed read included: the child then counts as the factory
+ * holds it, so an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed. Without
+ * readIssue, nothing is read.
+ */
+function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((child: ChildIssue) => Promise<CloseReason | null>) | undefined {
+  if (!adapter.readIssue) return undefined;
+  return async (child) => {
+    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/.exec(child.url)?.[1] ?? parentRepo;
+    try {
+      const issue = await adapter.readIssue!(child.externalId, repo);
+      return issue.closed ? issue.closedAs ?? null : null;
+    } catch (e) {
+      console.error(`poller: reading split child ${child.externalId}'s issue failed, counting it as the factory holds it:`, e);
+      return null;
+    }
+  };
 }
 
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
@@ -590,11 +610,13 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    Done is left open on the board for the Product Owner, who closed its children, to close.
   //    A Split parent with no "Split into" kept, one split before PBI 227 or moved to Split without filing, gets the
   //    children found here kept for it, so Floor and Run detail show it too (PBI 227). Once kept, they're read first.
+//    A child whose issue a person closed as completed counts as Done, closed by hand, whatever state the factory holds
+//    it in (PBI 426): each child not Done in the factory has its issue read, in its own repo, until one is still open.
   await each(await items(pool, sourceId, ["Split"]), (row) => `closing split parent ${row.external_id}`, async (row) => {
     const kept = (await splitChildren(pool, [row.id])).get(row.id)?.map(({ externalId, title, url }) => ({ externalId, title, url }));
     const filed = kept ?? (await filedChildren(pool, row.id)) ?? (await recoveredChildren(row));
     if (filed && !kept) await keepSplitChildren(pool, row.id, filed);
-    const closed = filed && (await closedChildren(pool, sourceId, filed));
+    const closed = filed && (await closedChildren(pool, sourceId, filed, childClosedAs(adapter, row.repo)));
     if (!closed) return;
     await closeSplitParent(pool, adapter, row, closed);
   });

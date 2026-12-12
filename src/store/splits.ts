@@ -6,6 +6,7 @@ import type { SplitChild } from "../gate/split.ts";
 import type { ItemState } from "../core/states.ts";
 import type { DoneChild } from "../gate/split-done.ts";
 import type { FinalStage } from "../core/final-stage.ts";
+import type { CloseReason } from "../adapters/types.ts";
 
 /** The split kept for the item's text, or null when none is. */
 export async function keptSplit(c: pg.Pool | pg.PoolClient, itemId: string, textHash: string): Promise<SplitChild[] | null> {
@@ -86,8 +87,13 @@ export async function filedChildren(c: pg.Pool | pg.PoolClient, itemId: string):
  * open: one the factory doesn't hold, because it never entered the factory or a person closed it first, counts as open
  * (PBI 226). A child is closed once it has a final stage (PBI 451), or is Done from before final stages were kept. The
  * PR is the child's newest merged one, or else its newest one.
+ * PBI 426: with `closedAs`, each child the factory doesn't hold Done has its issue read, and one closed as completed
+ * counts as Done, closed by hand, whatever state the factory holds it in. Closed as not planned or a duplicate, or
+ * open, it counts as the factory holds it. A child Done in the factory isn't read.
  */
-export async function closedChildren(c: pg.Pool | pg.PoolClient, sourceId: string, children: ChildIssue[]): Promise<DoneChild[] | null> {
+export async function closedChildren(
+  c: pg.Pool | pg.PoolClient, sourceId: string, children: ChildIssue[], closedAs?: (child: ChildIssue) => Promise<CloseReason | null>,
+): Promise<DoneChild[] | null> {
   const r = await c.query<{ external_id: string; final: FinalStage | null; pr_number: number | null; pr_url: string | null }>(
     `select i.external_id, coalesce(i.final_stage, case when i.state = 'Done' then 'Done' end) as final, r.pr_number, r.pr_url from item i
      left join lateral (
@@ -101,6 +107,10 @@ export async function closedChildren(c: pg.Pool | pg.PoolClient, sourceId: strin
   const closed: DoneChild[] = [];
   for (const ch of children) {
     const x = held.get(ch.externalId);
+    if (x?.final !== "Done" && closedAs && (await closedAs(ch)) === "completed") {
+      closed.push({ title: ch.title, url: ch.url, prNumber: null, prUrl: null, final: "Done", byHand: true });
+      continue;
+    }
     if (!x?.final) return null;
     closed.push({ title: ch.title, url: ch.url, prNumber: x.pr_number, prUrl: x.pr_url, final: x.final });
   }

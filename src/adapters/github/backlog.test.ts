@@ -267,7 +267,12 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       async request(route: string, params: Record<string, any> = {}) {
         rest.push({ route, params });
         if (route.endsWith("/dependencies/blocked_by")) return { data: [{ number: 90, state: "closed" }, { number: 91, state: "open" }] };
-        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") return { data: { number: params.issue_number, state: "closed", labels: [{ name: "factory" }, "bug"] } };
+        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") {
+          // Issue 140 is open after a reopen; 141 to 143 are closed with a reason; the rest are closed with none.
+          const reasons: Record<number, string> = { 140: "reopened", 141: "completed", 142: "not_planned", 143: "duplicate" };
+          const state = params.issue_number === 140 ? "open" : "closed";
+          return { data: { number: params.issue_number, state, state_reason: reasons[params.issue_number] ?? null, labels: [{ name: "factory" }, "bug"] } };
+        }
         return { data: [] };
       },
       async graphql(query: string, vars: Record<string, any> = {}) {
@@ -315,6 +320,15 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     assert.deepEqual(await adapter.readIssue!("131", "acme/gadgets"), { closed: true, labels: ["factory", "bug"] });
     assert.deepEqual(pages, []);
     assert.deepEqual(rest.map((r) => [r.route, r.params.owner, r.params.repo, r.params.issue_number]), [["GET /repos/{owner}/{repo}/issues/{issue_number}", "acme", "gadgets", 131]]);
+  });
+
+  test("readIssue says how a closed issue was closed, from its state reason, and nothing for an open one (PBI 426)", async () => {
+    const { adapter } = pagedBoard(many(1));
+    const labels = ["factory", "bug"];
+    assert.deepEqual(await adapter.readIssue!("140", "acme/gadgets"), { closed: false, labels });
+    assert.deepEqual(await adapter.readIssue!("141", "acme/gadgets"), { closed: true, labels, closedAs: "completed" });
+    assert.deepEqual(await adapter.readIssue!("142", "acme/gadgets"), { closed: true, labels, closedAs: "not_planned" });
+    assert.deepEqual(await adapter.readIssue!("143", "acme/gadgets"), { closed: true, labels, closedAs: "duplicate" });
   });
 
   test("readIssue with no repo given or known throws, and reads no board for it (PBI 520)", async () => {

@@ -2938,7 +2938,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[] }>; // the issue itself, read directly (PBI 520)
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate" }>; // the issue itself, read directly (PBI 520), and how it was closed (PBI 426)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -3087,6 +3087,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `readIssue` reads one issue over REST,
       `GET /repos/{owner}/{repo}/issues/{issue_number}`,
       and answers whether it's closed and which labels it carries (PBI 520).
+      A closed issue also says how it was closed, from its `state_reason`: completed, not planned or a duplicate (PBI 426).
+      One closed before GitHub kept a reason says nothing.
       Any failed read throws, a 404 too, since GitHub answers 404 for a repo the App can no longer see.
       With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
@@ -3401,6 +3403,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     a reopened one included (Task 5);
   - runs `gate` on every Eligible item;
   - moves each Split parent whose filed children are all Done to Done (PBI 226),
+    counting a child whose issue was closed as completed as Done, whatever state the factory holds it in (PBI 426),
     and keeps the children it finds for a Split parent with none kept in `split_child`,
     such as one split before PBI 227,
     so Floor and Run detail show it as "Split into" (PBI 227).
@@ -3738,6 +3741,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     keeps the parent Split,
     open and without that comment.
     A sub-issue added by hand doesn't count.
+    A child the factory doesn't hold in Done has its issue read with `readIssue`,
+    in the repo its URL names,
+    and one closed as completed counts as Done,
+    whatever state the factory holds it in (PBI 426).
+    `closedChildren` in `src/store/splits.ts` marks it `byHand`,
+    and `splitDoneComment` lists it as closed by hand,
+    with no PR link.
+    A child closed as not planned or as a duplicate,
+    or whose issue is open,
+    counts only as the factory holds it.
+    So does one whose issue can't be read,
+    so an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed.
     A parent whose `split_filed` event recorded no children,
     as one split before PBI 226 did,
     has them found by `filedFromMarkers` in `src/gate/file-split.ts`:

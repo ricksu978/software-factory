@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { keepSplit, keepSplitChildren, keptSplit, splitChildren } from "./splits.ts";
+import { closedChildren, keepSplit, keepSplitChildren, keptSplit, splitChildren } from "./splits.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 describe("kept splits (PBI 144)", dbTest, () => {
@@ -107,5 +107,33 @@ describe("a Split parent's filed children (PBI 227)", dbTest, () => {
       await c.query("rollback");
       c.release();
     }
+  });
+
+  test("a child whose issue was closed as completed counts as Done by hand, whatever the factory holds it in, and only children not Done in the factory are read (PBI 426)", async () => {
+    const s = await source();
+    await item(s, "41", "Done");
+    await item(s, "42", "InProgress");
+    const read: string[] = [];
+    const reasons: Record<string, "completed" | "not_planned" | null> = { 42: "completed", 43: "completed" };
+    const got = await closedChildren(db.pool, s, kids, async (ch) => {
+      read.push(ch.externalId);
+      return reasons[ch.externalId] ?? null;
+    });
+    assert.deepEqual(read, ["42", "43"]);
+    assert.deepEqual(got, [
+      { title: "Card", url: kids[0].url, prNumber: null, prUrl: null, final: "Done" },
+      { title: "Bank", url: kids[1].url, prNumber: null, prUrl: null, final: "Done", byHand: true },
+      { title: "Receipt", url: kids[2].url, prNumber: null, prUrl: null, final: "Done", byHand: true },
+    ]);
+  });
+
+  test("a child closed as not planned, or open, while the factory doesn't hold it Done, keeps the parent open (PBI 426)", async () => {
+    const s = await source();
+    await item(s, "41", "Done");
+    await item(s, "42", "Done");
+    for (const reason of ["not_planned", "duplicate", null] as const) {
+      assert.equal(await closedChildren(db.pool, s, kids, async () => reason), null, String(reason));
+    }
+    assert.equal(await closedChildren(db.pool, s, kids), null);
   });
 });
