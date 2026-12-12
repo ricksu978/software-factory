@@ -139,12 +139,6 @@ Given(re(`items ${LIST} each have an open factory PR and are Queued to address r
   for (const name of names(list)) await finalStage(this, name, "Queued to address requested changes");
 });
 
-// The items come first, in claim order. The steps after say where each one's run is, and open its PR there.
-Given(re(`items ${LIST} each have an open factory PR, in that claim order`), long, async function (list: string) {
-  await repo(this);
-  for (const name of names(list)) await newItem(this, name, "Queued");
-});
-
 /** Gives an item already set up, Queued with no run, its open run at `stage` and its open factory PR. */
 async function prRunAt(world: object, name: string, stage: string, passed: string[]) {
   const id = itemOf(world, name).id;
@@ -169,11 +163,6 @@ async function endedOnCi(world: object, name: string, stage: string, sha: string
     payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: stage, attempt: 1, sha, since: since.toISOString() },
   }));
 }
-
-Given(re(`item "([^"]+)"'s PR head is "([^"]+)", and item "([^"]+)" is Queued at (pr-review)`), long, async function (name: string, sha: string, again: string, stage: string) {
-  assert.equal(again, name, "the step names two items");
-  await endedOnCi(this, name, stage, sha);
-});
 
 Given(re(`items ${LIST} are Queued to address requested changes`), long, async function (list: string) {
   for (const name of names(list)) await prRunAt(this, name, "address", SO_FAR);

@@ -13,6 +13,7 @@ import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
+import { openLoans, recallLoan } from "../store/loans.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
@@ -718,6 +719,9 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * a failed start sent back to Queued is never claimed twice in one tick, and either ends the starts of other work.
  * A Start now item is the exception to the limit and to review_capacity: it's claimed on the tick, in a cell over the
  * limit if every slot is taken, and counts as running (PBI 712).
+ * PBI 735: the slot kept for a PR item waiting on CI is lent to the next item in claim order, at or over review_capacity
+ * too, though there never to an item whose run resumes at open-pr. Once CI on the lender's PR finishes and no slot is
+ * free, the tick recalls the loan.
  */
 async function startNext(d: TickDeps, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
@@ -745,13 +749,25 @@ async function startNext(d: TickDeps, result: TickResult) {
     while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
     return;
   }
+  // PBI 735: once the tick's claims are done, a loan whose lender can be claimed with no slot free is recalled.
+  const ci: { skip?: Set<string> } = {};
+  await claimFree(d, result, policy, counts, ci);
+  await recallLoans(d, policy.current_wip, ci.skip);
+}
+
+/** The claims into the free slots under the WIP limit, and Start now's over it. `ci.skip` gets the tick's CI read. */
+async function claimFree(
+  d: TickDeps, result: TickResult, policy: { current_wip: number; review_capacity: number },
+  counts: { running: number; start_now: boolean; broken: boolean }, ci: { skip?: Set<string> },
+) {
   let free = policy.current_wip - counts.running;
   // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot and no Start
   // now item to claim stops here. It asks the repo host nothing.
   if (free <= 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
-  // finishes or the 60-minute cap is up. Read once per tick. PBI 711: a PR item's slot stays kept for it all the same.
+  // finishes or the 60-minute cap is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+  ci.skip = skip;
   // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work and ahead of
   // Start now too. With no such bug item, no claim is tried for one. A bug item this tick tried is never tried again in
   // it, even one a failed start sent back to Queued.
@@ -759,13 +775,22 @@ async function startNext(d: TickDeps, result: TickResult) {
     "select bug_item_id as id from main_break where cleared_at is null and bug_item_id is not null")).rows.map((r) => r.id);
   if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result)) === "started") free--;
   const tried = new Set([...skip, ...bugs]);
-  const work = free > 0 ? await prWork(d.pool) : [];
+  const work = free > 0 ? (await prWork(d.pool)).map((w) => ({ ...w, lending: w.pr && skip.has(w.id) })) : [];
   const share = shareSlots(free, work, policy.review_capacity);
-  // A kept slot whose item can't be claimed now, InReview or waiting on CI, stays empty. Each item is tried once.
+  // A kept slot whose item can't be claimed now, InReview or the like, stays empty. Each item is tried once.
   for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
   const others = new Set([...tried, ...work.map((w) => w.id)]);
   for (let free = share.others; free > 0; free--) {
     const outcome = await startOne(d, { skip: others }, result);
+    if (outcome === "halt") return;
+    if (outcome === "none") break;
+  }
+  // PBI 735: the slot kept for a PR item waiting on CI takes the next item in claim order, on loan, after the free
+  // slots, so a claim a free slot could take holds no loan. At or over review capacity, no item whose run resumes at
+  // open-pr takes one, so no PR opens from a lent slot.
+  const capped = work.filter((w) => w.pr).length >= policy.review_capacity;
+  for (const lender of share.lent) {
+    const outcome = await startOne(d, { skip: others, lentBy: lender, noOpenPr: capped }, result);
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
@@ -780,9 +805,26 @@ async function startNext(d: TickDeps, result: TickResult) {
   while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
 }
 
+/**
+ * PBI 735: recalls each loan whose lender, a PR item, can be claimed now that CI on its PR has finished, while no slot
+ * is free for it. The borrower's cell is then told on its lease renewal to hand back its claim at its next stage
+ * boundary, and the lender is claimed into the slot on the tick after. With a free slot, this tick claimed the lender
+ * already. `skip` is the tick's CI read, made here only when a loan is open.
+ */
+async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefined) {
+  const loans = await openLoans(d.pool);
+  if (loans.length === 0) return;
+  const running = (await d.pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress'")).rows[0].n;
+  if (running < wip) return;
+  const waiting = skip ?? (await waitingOnCi(d.pool, d.repoHost, d.now));
+  const claimable = new Set((await prWork(d.pool)).filter((w) => w.pr && w.keeps && w.ready && !waiting.has(w.id)).map((w) => w.id));
+  for (const { borrower, lender } of loans) if (claimable.has(lender)) await recallLoan(d.pool, borrower);
+}
+
 /** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
- * the one PR item a kept slot may take (PBI 711), and Start now claims over the limit (PBI 712). */
-type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[] };
+ * the one PR item a kept slot may take (PBI 711), Start now claims over the limit (PBI 712), and a claim into a lent
+ * slot (PBI 735). */
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; noOpenPr?: boolean };
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing

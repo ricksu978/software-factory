@@ -253,6 +253,7 @@ const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
        and ($3::uuid[] is null or i.id = any($3::uuid[]))
        and (not $4 or ${START_NOW})
+       and (not $5 or not exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'open-pr'))
        and (i.state = 'Queued' or ${ANSWERED})
      ${ORDER}`;
 
@@ -446,18 +447,21 @@ function decMid(a: string, b: string): string {
 export async function nextUp(
   c: pg.Pool | pg.PoolClient, limit: number, opts: ClaimFilter = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $5`,
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $6`,
     [...claimParams(opts), limit])).rows;
 }
 
 /**
- * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, and
- * Start now claims over the WIP limit (PBI 712).
+ * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, Start
+ * now claims over the WIP limit (PBI 712), and, for a slot lent at review capacity, no item whose run resumes at
+ * open-pr (`noOpenPr`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records.
  */
-export type ClaimFilter = { bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean };
+export type ClaimFilter = {
+  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; lentBy?: string;
+};
 
 const claimParams = (o: ClaimFilter) =>
-  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false];
+  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false, o.noOpenPr ?? false];
 
 /**
  * PBI 711: an item with an open factory PR. Its open run records the PR the factory opened for it, which hasn't merged,
@@ -529,7 +533,9 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
  * With `only`, only those items can be claimed (PBI 711). With `bugOnly`, only the bug item of a standing break is
- * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712).
+ * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712). With `noOpenPr`, no item
+ * whose run resumes at open-pr is claimed, and `lentBy` records the PR item whose slot the claim takes on loan, for
+ * this claim's lease generation alone (PBI 735).
  */
 export async function claimNext(
   c: pg.PoolClient, owner: string, now: Date, opts: ClaimFilter = {},
@@ -539,8 +545,9 @@ export async function claimNext(
   const itemId = pick.rows[0].id;
   await transitionItem(c, itemId, "claimed", system(owner));
   const lease = await c.query<{ lease_generation: number }>(
-    "update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3 where id = $1 returning lease_generation",
-    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS)],
+    `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
+       lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false where id = $1 returning lease_generation`,
+    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null],
   );
   const open = await c.query<{ id: string; next_stage: string | null }>(
     "select id, next_stage from run where item_id = $1 and ended_at is null order by started_at desc limit 1",

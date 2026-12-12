@@ -989,15 +989,45 @@ stateDiagram-v2
 
     whether a cell works on it right now or not,
 
-    so the slot goes to no other item while the PR waits on a reviewer or on CI.
+    so the slot goes to no other item while the PR waits on a reviewer.
 
     Once that item can be claimed,
 
     it takes its slot on the next tick.
 
+    While CI on the PR runs,
+
+    the item can't be claimed,
+
+    so its kept slot is lent to the next item in claim order,
+
+    as a free slot would be,
+
+    even at or over <code>review_capacity</code> (PBI 735).
+
+    At or over it,
+
+    a lent slot never takes an item whose next stage is open-pr,
+
+    and an item working in a lent slot hands back its claim at the boundary before open-pr,
+
+    so no PR opens from a lent slot.
+
+    When CI on the lender's PR finishes and no slot is free,
+
+    the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
+
+    as under a drain,
+
+    and the PR item is claimed on the next tick.
+
     With more open factory PRs than slots,
 
-    the slots go first to the PR items with work to do now or waiting only on CI,
+    the slots go first to the PR items with work to do now,
+
+    then to those waiting only on CI,
+
+    which lend theirs,
 
     then to those waiting on a person,
 
@@ -1031,7 +1061,9 @@ stateDiagram-v2
 
     A cell working on any other item is told on its lease renewal to finish its stage and end its claim at the next stage boundary,
 
-    as under a drain.
+    as under a drain,
+
+    save one in a lent slot before open-pr.
 
     A standing break's bug item is one exception (PBI 562):
 

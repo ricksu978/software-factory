@@ -19,8 +19,9 @@ Feature: The factory claims an item with an open PR only once CI on its head has
   are fakes, and the factory has one free WIP slot unless a scenario says otherwise.
   PBI 711 changed what the freed slot does: an item with an open factory PR keeps its WIP slot until its PR closes,
   so while it waits on CI its slot goes to no other item, and the next item in line takes another free slot. PBI
-  711's scenarios replaced the ones here in which the only free slot went to the next item in line. The rest run the cell
-  engine against a fake control plane, a fake agent, a fake repo host and a fake clock, so cells run them all.
+  711's scenarios replaced the ones here in which the only free slot went to the next item in line. PBI 735 lends that
+  kept slot to the next item in line while CI on the PR runs. The rest run the cell engine against a fake control
+  plane, a fake agent, a fake repo host and a fake clock, so cells run them all.
 
   Rule: A stage that pushes a commit while CI on it is still running ends its claim without charging the attempt, and the item goes back to Queued at that stage
 

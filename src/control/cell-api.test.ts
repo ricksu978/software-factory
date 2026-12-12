@@ -816,6 +816,42 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
   });
 
+  // PBI 735: a cell in the slot lent by a PR item waiting on CI.
+  async function onLoan(cell: { itemId: string }) {
+    const lender = (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state) values ($1, '8', 'Lender', 'Queued') returning id", [sourceId])).rows[0].id;
+    await db.pool.query("insert into run (item_id, run_number, next_stage, pr_number, branch) values ($1, 1, 'pr-review', 9, 'factory/pbi-8-r1')", [lender]);
+    await db.pool.query("update item set lent_by = $2, lent_generation = lease_generation where id = $1", [cell.itemId, lender]);
+    return lender;
+  }
+
+  test("at review capacity, a cell in a lent slot carries on, and is told to hand back once its next stage is open-pr", async () => {
+    const cell = await claimed("green");
+    const lease = async () => (await send(cell.runId, cell.token, "POST", "/lease", { generation: cell.generation })).body;
+    await onLoan(cell);
+    await db.pool.query("update wip_policy set review_capacity = 1");
+    assert.deepEqual(await lease(), { ok: true, stop: false });
+    await db.pool.query("update run set next_stage = 'open-pr' where id = $1", [cell.runId]);
+    assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
+    assert.equal((await send(cell.runId, cell.token, "POST", "/release", {})).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+  });
+
+  test("a cell whose loan the scheduler recalled is told to hand back, and its release ends the claim", async () => {
+    const cell = await claimed("green");
+    const lease = async () => (await send(cell.runId, cell.token, "POST", "/lease", { generation: cell.generation })).body;
+    await onLoan(cell);
+    await db.pool.query("update wip_policy set review_capacity = 3");
+    assert.deepEqual(await lease(), { ok: true, stop: false });
+    await db.pool.query("update item set loan_recalled = true where id = $1", [cell.itemId]);
+    assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
+    assert.equal((await send(cell.runId, cell.token, "POST", "/release", {})).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'lease_expired'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => r.payload.reason), ["loan_recalled"]);
+  });
+
   test("while main is red, a stopped Open PR attempt ends the claim, and the next claim resumes it", async () => {
     const cell = await claimed("open-pr");
     await charged();
