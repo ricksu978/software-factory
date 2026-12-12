@@ -108,7 +108,7 @@ export function redGate(results: Results, pbiTag: string, expected: string[], li
   if (notRun.length === 0 && mine.length > 0 && mine.every((r) => r.tags.includes(REGRESSION_TAG))) findings.push(`every scenario carrying ${pbiTag} is ${REGRESSION_TAG}, so Red proves nothing`);
   for (const name of notRun) findings.push(`not run in the cell: ${name}`);
   if (mine.length === 0 && expected.length === 0) {
-    findings.push(listed === 0 ? `no scenario carries ${pbiTag}` : `no scenario carrying ${pbiTag} runs in the cell: bdd.run's tag filter leaves out all ${listed}`);
+    findings.push(listed === 0 ? `no scenario carries ${pbiTag}` : leftOutAll(pbiTag, listed));
   }
   return { ok: findings.length === 0, findings };
 }
@@ -118,6 +118,35 @@ export function greenGate(results: Results): GateResult {
   const findings = [...results.values()].filter((r) => r.verdict !== "green").map((r) => `scenario is ${r.verdict}: ${r.name}: ${r.reason}`);
   if (results.size === 0) findings.push("the report holds no scenarios");
   return { ok: findings.length === 0, findings };
+}
+
+// The finding for a tag none of whose scenarios bdd.run selects, as Red and Specify both word it (PBI 185, 367).
+function leftOutAll(tag: string, n: number): string {
+  return `no scenario carrying ${tag} runs in the cell: bdd.run's tag filter leaves out all ${n}`;
+}
+
+/**
+ * PBI 367: Specify's check, before sign-off, that bdd.run's tag filter leaves Red something to run. `listed` is
+ * bdd.parse's report and `selected` the report of bdd.run with `--dry-run` added. It fails an item when bdd.run leaves
+ * out every one of its scenarios that isn't @regression, since Red would then fail it once its feature is locked, and
+ * names each @ac-N whose scenarios bdd.run all leaves out. A criterion with one scenario the cell runs passes, whatever
+ * else carries it, and one no scenario carries is traceability's to report.
+ */
+export function cellSelection(listed: Results, selected: Results, criteriaCount: number, pbiTag: string): string[] {
+  const mine = tagged(listed, pbiTag);
+  const chosen = tagged(selected, pbiTag);
+  const findings: string[] = [];
+  const isNew = (r: ScenarioResult) => !r.tags.includes(REGRESSION_TAG);
+  const fresh = mine.filter(isNew).length;
+  // With nothing of the item selected, count every scenario it has, as Red's `listed` does. With only @regression
+  // ones selected, the new-behaviour ones are the ones left out.
+  if (fresh > 0 && !chosen.some(isNew)) findings.push(leftOutAll(pbiTag, chosen.length ? fresh : mine.length));
+  for (let n = 1; n <= criteriaCount; n++) {
+    const ac = `@ac-${n}`;
+    const carrying = mine.filter((r) => r.tags.includes(ac)).length;
+    if (carrying > 0 && !chosen.some((r) => r.tags.includes(ac))) findings.push(leftOutAll(ac, carrying));
+  }
+  return findings;
 }
 
 // Every @ac-N, for N from 1 to criteriaCount, that no scenario tagged pbiTag carries.

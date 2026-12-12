@@ -252,6 +252,8 @@ function agent(c: Ctx) {
       mkdirSync(join(a.cwd, "features"), { recursive: true });
       writeFileSync(join(a.cwd, FEATURE), featureText(c.scenarios));
       writeFileSync(join(c.fixtures, "parse.ndjson"), report(c.scenarios, () => "red"));
+      // PBI 367: Specify dry-runs bdd.run, which selects every scenario written, as a repo with no tag filter's does.
+      writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, () => "red"));
     } else if (c.stage === "red") {
       writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, (s) => (c.greenAtRed && s === c.scenarios[0] ? "green" : "red")));
       if (c.editLockAtRed) appendFileSync(join(a.cwd, FEATURE), "  # edited at red\n");
