@@ -1642,6 +1642,17 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   It also starts `src/bdd/pg-guard.ts` in a session of its own, reading a pipe it holds,
   and the guard stops what is still recorded once that pipe closes,
   so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
+  A watchdog keeps the run from hanging silently (#649, `src/bdd/watchdog.ts`).
+  `BDD_IDLE_SECONDS` sets its idle window, 600 seconds when unset, and a value that isn't a whole number above zero is refused before anything runs.
+  The run says at its start "the watchdog stops the run after an idle window of <n> seconds".
+  It pipes cucumber-js's stdout and stderr through itself, and the plugin `src/bdd/watch-plugin.ts` appends the run's `pickle`, `testCase`, `testCaseStarted`, `testStepStarted` and `testCaseFinished` messages to a file the run names in `BDD_WATCH_FILE`.
+  Output or a finished scenario starts the window again.
+  Once it passes with neither, the run sends cucumber-js SIGUSR2, which `--report-on-signal` turns into a Node diagnostic report holding every worker thread's JavaScript stack, a thread blocked in `Atomics.wait` included.
+  It prints "stopped the run because no worker produced output and no scenario finished for <n> seconds",
+  then a "blocked worker <id>" section for each worker running a scenario, with the scenario, "step <i> of <n>" and its text, and the thread's stack,
+  then SIGKILLs cucumber-js and every process under it and exits 124.
+  `features/support/watch-threads.ts` writes each worker's thread id to the same file, so its stack is put beside its scenario.
+  Only the cucumber-js whose parent is the run, `BDD_WATCH_PARENT`, writes there, so a nested cucumber-js a scenario starts doesn't.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
   a scenario tagged `@serial`,
@@ -1687,6 +1698,12 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and waits for one when both are taken:
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
+  That directory is named for the process's id and start time (`src/bdd/process-identity.ts`, #649), as is PBI 376's directory of runs started ahead.
+  Named for the id alone, it was the deadlock behind a parallel run that now and then hung:
+  a cucumber-js killed while it held a slot left the slot's directory behind,
+  process ids come round again,
+  and a later cucumber-js given that id found both slots taken for good, so each of its workers waited at its first nested run with no output.
+  `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).

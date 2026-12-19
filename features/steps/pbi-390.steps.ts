@@ -48,13 +48,30 @@ const fourRuns = { timeout: 4 * RUN_TIMEOUT_MS };
 /** An earlier item's scenarios, or the whole suite four times over, run in the owner's own time. */
 const ownerRun = { timeout: 6 * 60 * 60_000 };
 
-type Ending = "with every step passed" | "failed on its Then" | "failed on its When";
-type Kind = "counts" | "note" | "server";
-type PracticeScenario = { name: string; tags: string[]; ends: Ending; kind: Kind; guarded?: boolean };
-type PracticeFeature = { tags: string[]; scenarios: PracticeScenario[] };
+export type Ending = "with every step passed" | "failed on its Then" | "failed on its When";
+export type Kind = "counts" | "note" | "server" | "block" | "slow" | "contend";
+/**
+ * A practice scenario. PBI 649's kinds: "block" blocks its thread for good in step `blockStep` (1 to 3, 2 when unset),
+ * inside a function named for `key` ("desk key" gives waitForTheDeskKey), or silently with no key; "slow" works for
+ * `seconds`, printing a line each second when `prints`; "contend" contends for the shared resource src/bdd/deadlock.ts
+ * names, through its contend().
+ */
+export type PracticeScenario = {
+  name: string;
+  tags: string[];
+  ends: Ending;
+  kind: Kind;
+  guarded?: boolean;
+  key?: string;
+  blockStep?: number;
+  seconds?: number;
+  prints?: boolean;
+};
+export type PracticeFeature = { tags: string[]; scenarios: PracticeScenario[] };
 type Practice = { dir: string; features: PracticeFeature[]; runs: number };
 
-type Output = { status: number | null; out: string };
+/** `stopped` when the test killed the command at its time limit; `ms` is how long it ran. */
+type Output = { status: number | null; out: string; stopped?: boolean; ms?: number };
 type Entry = { scenario: string; event: "start" | "end" | "server"; at: number; worker: string | null; port?: number };
 export type Run = Output & { report: string; records: Entry[] };
 
@@ -73,6 +90,10 @@ type Ctx = {
   holders: Holder[];
   earlier?: Run[];
   cleanup: string[];
+  /** Set into a practice run's environment, on top of cleanEnv's; undefined takes the variable out (PBI 649). */
+  extraEnv?: Record<string, string | undefined>;
+  /** How long a practice run may take before the test kills it, RUN_TIMEOUT_MS when unset (PBI 649). */
+  timeoutMs?: number;
 };
 
 export function ctx(world: object): Ctx {
@@ -92,19 +113,32 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---- running a command ----
 
-function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Output> {
+/**
+ * Runs `command` in a process group of its own, so the time limit kills everything it started (cucumber-js under npm
+ * included), and not npm alone.
+ */
+export function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Output> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const began = Date.now();
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     const out: string[] = [];
     for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let stopped = false;
+    const timer = setTimeout(() => {
+      stopped = true;
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs);
     child.on("error", (e) => {
       clearTimeout(timer);
       reject(e);
     });
     child.on("close", (status) => {
       clearTimeout(timer);
-      resolve({ status, out: out.join("") });
+      resolve({ status, out: out.join(""), stopped, ms: Date.now() - began });
     });
   });
 }
@@ -112,7 +146,7 @@ function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEn
 const tail = (out: string) => out.split("\n").slice(-30).join("\n");
 
 /** This process's environment, without what the outer run's own workers or settings would hand on to an inner run. */
-function cleanEnv(workers: string | null | undefined): NodeJS.ProcessEnv {
+export function cleanEnv(workers: string | null | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.CUCUMBER_WORKER_ID;
   delete env[SETTING];
@@ -205,12 +239,83 @@ Then("the practice scenario's server answered it", async function () {
   await sleep(MS / 3);
   if (this.practice.answer !== this.practice.name) throw new Error("the server answered " + JSON.stringify(this.practice.answer));
 });
+
+// PBI 649. A blocked practice scenario blocks its worker's thread for good, in a function named for what it waits for.
+const FOREVER = { timeout: -1 };
+function blockSilently() {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+}
+__BLOCKERS__
+Given("the practice scenario blocks forever, silent", FOREVER, function () {
+  blockSilently();
+});
+
+Given("the practice scenario blocks forever, waiting for the {string}", FOREVER, function (key) {
+  const wait = blockers[key];
+  if (!wait) throw new Error("the practice suite has no blocker for " + key);
+  wait();
+});
+
+Given("the practice scenario starts at once", function () {});
+
+When("the practice scenario works for {int} second(s), printing a line each second", { timeout: 120_000 }, async function (n) {
+  for (let i = 1; i <= n; i++) {
+    await sleep(1000);
+    console.log(this.practice.name + ": second " + i + " of " + n);
+  }
+});
+
+When("the practice scenario works for {int} second(s), printing nothing", { timeout: 120_000 }, async function (n) {
+  await sleep(n * 1000);
+});
+
+When("the practice scenario contends for the shared resource the deadlock came from", { timeout: 120_000 }, async function () {
+  const { contend } = await import("../../src/bdd/deadlock.ts");
+  await contend(this.practice.name);
+});
+
+Then("the practice scenario ends right", function () {});
 `;
+
+/** The name of the function a practice scenario blocked waiting for `key` blocks in: "desk key" gives waitForTheDeskKey. */
+export const blockerName = (key: string) => "waitForThe" + key.split(/\s+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join("");
+
+/** PRACTICE_STEPS with a function of its own for each key the practice suite's blocked scenarios wait for. */
+function practiceSteps(keys: string[]): string {
+  const fns = [...new Set(keys)].map((k) => `function ${blockerName(k)}() {\n  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n}\n`);
+  const table = `const blockers = { ${[...new Set(keys)].map((k) => `${JSON.stringify(k)}: ${blockerName(k)}`).join(", ")} };\n`;
+  return PRACTICE_STEPS.replace("__BLOCKERS__", fns.join("") + table);
+}
+
+/** The text of a blocked practice scenario's blocking step. */
+export const blockStepText = (s: PracticeScenario) =>
+  s.key ? `the practice scenario blocks forever, waiting for the "${s.key}"` : "the practice scenario blocks forever, silent";
+
+const KEYWORDS = ["Given", "When", "Then"];
+
+/** The three steps of a practice scenario, without their keywords. */
+export function stepTexts(s: PracticeScenario): string[] {
+  if (s.kind === "block") {
+    const at = (s.blockStep ?? 2) - 1;
+    const plain = ["the practice scenario begins", 'the practice scenario works on and "passes"', 'the practice scenario comes out "right"'];
+    plain[at] = blockStepText(s);
+    return plain;
+  }
+  if (s.kind === "slow") {
+    return ["the practice scenario starts at once", `the practice scenario works for ${s.seconds ?? 1} seconds, printing ${s.prints ? "a line each second" : "nothing"}`, "the practice scenario ends right"];
+  }
+  if (s.kind === "contend") {
+    return ["the practice scenario begins", "the practice scenario contends for the shared resource the deadlock came from", 'the practice scenario comes out "right"'];
+  }
+  return [];
+}
 
 function scenarioText(s: PracticeScenario): string {
   const tags = s.tags.length ? `  ${s.tags.join(" ")}\n` : "";
-  const lines =
-    s.kind === "server"
+  const own = stepTexts(s);
+  const lines = own.length
+    ? own.map((t, i) => `${KEYWORDS[i]} ${t}`)
+    : s.kind === "server"
       ? ["Given the practice scenario starts a server on a free port", "When the practice scenario connects to its server", "Then the practice scenario's server answered it"]
       : s.kind === "note" && s.guarded
         ? ["Given the practice scenario writes its name on the shared note", 'When the practice scenario works on and "passes"', "Then nothing else touched the shared note while the practice scenario ran"]
@@ -249,14 +354,15 @@ function writePractice(p: Practice): void {
   copySupport(join(repo, "features"), join(p.dir, "features"));
   mkdirSync(join(p.dir, "features", "steps"), { recursive: true });
   mkdirSync(join(p.dir, "reports"), { recursive: true });
-  writeFileSync(join(p.dir, "features", "steps", "practice.steps.ts"), PRACTICE_STEPS);
+  const keys = p.features.flatMap((f) => f.scenarios.flatMap((s) => (s.kind === "block" && s.key ? [s.key] : [])));
+  writeFileSync(join(p.dir, "features", "steps", "practice.steps.ts"), practiceSteps(keys));
   p.features.forEach((f, i) => {
     const tags = f.tags.length ? `${f.tags.join(" ")}\n` : "";
     writeFileSync(join(p.dir, "features", `practice-${i + 1}.feature`), `${tags}Feature: Practice feature ${i + 1} for PBI 390\n\n${f.scenarios.map(scenarioText).join("\n")}`);
   });
 }
 
-function practice(world: object): Practice {
+export function practice(world: object): Practice {
   const c = ctx(world);
   if (!c.practice) {
     const dir = mkdtempSync(join(tmpdir(), "pbi390-practice-"));
@@ -268,20 +374,20 @@ function practice(world: object): Practice {
   return c.practice;
 }
 
-function needPractice(world: object): Practice {
+export function needPractice(world: object): Practice {
   const p = ctx(world).practice;
   assert.ok(p && p.features.length, "no practice suite was set up");
   return p;
 }
 
-const allScenarios = (p: Practice) => p.features.flatMap((f) => f.scenarios.map((s) => ({ ...s, tags: [...f.tags, ...s.tags] })));
+export const allScenarios = (p: Practice) => p.features.flatMap((f) => f.scenarios.map((s) => ({ ...s, tags: [...f.tags, ...s.tags] })));
 
-function addFeature(world: object, feature: PracticeFeature): void {
+export function addFeature(world: object, feature: PracticeFeature): void {
   practice(world).features.push(feature);
 }
 
 const NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-const countsTo = (n: number) => `Counts to ${NUMBERS[n - 1] ?? n}`;
+export const countsTo = (n: number) => `Counts to ${NUMBERS[n - 1] ?? n}`;
 
 function ending(text: string | undefined): Ending {
   const e = (text ?? "").trim() || "with every step passed";
@@ -290,15 +396,21 @@ function ending(text: string | undefined): Ending {
 }
 
 /** Runs `command args` in the practice project with its own records file, and reads back the report and records. */
-async function runPractice(world: object, command: string, args: string[], workers: string | null | undefined): Promise<Run> {
+export async function runPractice(world: object, command: string, args: string[], workers: string | null | undefined): Promise<Run> {
   const p = needPractice(world);
+  const c = ctx(world);
   writePractice(p);
   p.runs += 1;
   const records = join(p.dir, `records-${p.runs}.ndjson`);
   const env = cleanEnv(workers);
   env.PBI390_RECORDS = records;
   env.PBI390_NOTE = join(p.dir, `note-${p.runs}.txt`);
-  const out = await run(command, args, p.dir, env, RUN_TIMEOUT_MS);
+  for (const [k, v] of Object.entries(c.extraEnv ?? {})) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+  rmSync(join(p.dir, "reports", "bdd.ndjson"), { force: true });
+  const out = await run(command, args, p.dir, env, c.timeoutMs ?? RUN_TIMEOUT_MS);
   const reportFile = join(p.dir, "reports", "bdd.ndjson");
   const report = existsSync(reportFile) ? readFileSync(reportFile, "utf8") : "";
   const recs = existsSync(records) ? readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Entry) : [];
@@ -312,7 +424,7 @@ async function npmBdd(world: object, extra: string[]): Promise<void> {
   pbi5(world).result = { status: r.status, out: r.out };
 }
 
-function lastRun(world: object): Run {
+export function lastRun(world: object): Run {
   const r = ctx(world).run;
   assert.ok(r, "the practice suite never ran");
   return r;
@@ -391,15 +503,24 @@ Given("a practice suite of {int} scenarios that each pass", function (n: number)
   addFeature(this, { tags: [], scenarios: Array.from({ length: n }, (_, i) => ({ name: countsTo(i + 1), tags: [], ends: "with every step passed" as Ending, kind: "counts" as Kind })) });
 });
 
+const STEP_ORDINALS = ["first", "second", "third"];
+
+/** PBI 649's endings: "blocked forever[ in its <ordinal> step], silent" or "..., waiting for the <key>". */
+function blocked(text: string | undefined): Pick<PracticeScenario, "key" | "blockStep"> | null {
+  const m = /^blocked forever(?: in its (first|second|third) step)?, (?:silent|waiting for the (.+))$/.exec((text ?? "").trim());
+  if (!m) return null;
+  return { blockStep: m[1] ? STEP_ORDINALS.indexOf(m[1]) + 1 : 2, key: m[2]?.trim() };
+}
+
 Given("a practice suite with these scenarios:", function (table: DataTable) {
   addFeature(this, {
     tags: [],
-    scenarios: table.hashes().map((row) => ({
-      name: row.scenario,
-      tags: (row.tags ?? "").split(/\s+/).filter(Boolean),
-      ends: ending(row.ends),
-      kind: /shared note/.test(row.scenario) ? "note" : "counts",
-    })),
+    scenarios: table.hashes().map((row) => {
+      const tags = (row.tags ?? "").split(/\s+/).filter(Boolean);
+      const block = blocked(row.ends);
+      if (block) return { name: row.scenario, tags, ends: "with every step passed" as Ending, kind: "block" as Kind, ...block };
+      return { name: row.scenario, tags, ends: ending(row.ends), kind: (/shared note/.test(row.scenario) ? "note" : "counts") as Kind };
+    }),
   });
 });
 
@@ -552,7 +673,7 @@ Given("a scratch copy of the step definitions with a step added that connects to
 // ---- the @local runs ----
 
 /** A copy of the repo as it stands, without .git, reports or node_modules, which is a link to the repo's. */
-function scratchRepo(world: object): string {
+export function scratchRepo(world: object): string {
   const dir = mkdtempSync(join(tmpdir(), "pbi390-repo-"));
   ctx(world).cleanup.push(dir);
   const skip = new Set(["node_modules", ".git", "reports", "wt", ".aspire"]);

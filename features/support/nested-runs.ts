@@ -8,12 +8,19 @@
 // directories under a temp directory of the process's own: making one with mkdir takes it, since only one mkdir of a
 // path can succeed, and removing it gives it back. A nested run is another process, so its own nested runs, if any,
 // count against its own slots, and a step never waits on a slot its own run holds.
+//
+// The temp directory is named for the process's id and its start time (src/bdd/process-identity.ts), not for its id
+// alone (#649). A process killed while it holds a slot, by a step's time limit, a scenario that kills a run, the cell's
+// command timeout or the run's watchdog, leaves that slot's directory behind, and process ids come round again. Named
+// for the id alone, a later cucumber-js that got that id found the slots taken by a process that was gone, and every
+// worker that needed one waited for it for good, printing nothing, until the cell's command timeout killed the run.
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { processIdentity } from "../../src/bdd/process-identity.ts";
 
 export const NESTED_SLOTS = 2;
-const SLOTS = join(tmpdir(), `bdd-nested-slots-${process.pid}`);
+const SLOTS = join(tmpdir(), `bdd-nested-slots-${processIdentity()}`);
 
 /** Runs `run` once one of the NESTED_SLOTS slots is free, holding it until `run` settles. */
 export async function inNestedSlot<T>(run: () => Promise<T>): Promise<T> {

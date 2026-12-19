@@ -4059,6 +4059,44 @@ Feature: Export invoices to CSV
 
     A server another run, or no run, started is in no registry of this run's, so it keeps running.
 
+    A run never hangs silently (#649).
+
+    It has an idle window, <code>BDD_IDLE_SECONDS</code> seconds, 600 when unset,
+
+    and says at its start the window it watches for.
+
+    Each time cucumber-js prints or a scenario finishes, the window starts again.
+
+    Once it passes with neither,
+
+    the run says it was stopped because no worker produced output and no scenario finished for that long,
+
+    names each worker that was running a scenario, with the scenario, the step it was in and its thread's JavaScript stack,
+
+    kills cucumber-js and every process under it,
+
+    and exits 124.
+
+    The stacks come from a diagnostic report Node writes when the run signals cucumber-js,
+
+    which holds even a thread blocked for good.
+
+    A run that keeps printing or finishing scenarios is never stopped,
+
+    and its exit status is cucumber-js's.
+
+    The worker threads share the nested-run slots in a temp directory named for the cucumber-js process's id and start time,
+
+    not its id alone.
+
+    A process killed while it held a slot leaves the slot's directory behind,
+
+    and process ids come round again,
+
+    so a later run that got that id found both slots taken for good,
+
+    and each of its workers waited at its first nested run until the cell's command timeout.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Reading runner results.</b>

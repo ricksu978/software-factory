@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { cucumberArgs, DEFAULT_WORKERS, main, workerCount } from "./run.ts";
 import { running } from "./scenario-processes.ts";
+import { IDLE_SETTING, STOPPED_EXIT } from "./watchdog.ts";
 
 test("with no worker count set, or an empty one, the suite runs in the default, which is more than one", () => {
   assert.ok(DEFAULT_WORKERS > 1);
@@ -76,6 +77,55 @@ test("a process a run's scenario started and left running is gone once the run e
     assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1" }), 1);
     const pid = Number(readFileSync(join(cwd, "started.pid"), "utf8"));
     assert.ok(!running(pid), `the process ${pid} the run started is still running`);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+/** A directory holding a stand-in for cucumber-js whose code is `code`, for `main` to run. */
+function standIn(code: string): string {
+  const cwd = mkdtempSync(join(tmpdir(), "bdd-run-test-"));
+  mkdirSync(join(cwd, "node_modules", "@cucumber", "cucumber", "bin"), { recursive: true });
+  writeFileSync(join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js"), code);
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ type: "module" }));
+  return cwd;
+}
+
+test("an idle window that isn't a whole number of seconds above zero is refused before anything runs", async () => {
+  const cwd = standIn(`require("node:fs").writeFileSync("ran", "");`);
+  try {
+    assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "0" }), 2);
+    assert.throws(() => readFileSync(join(cwd, "ran")));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+// #649: a stand-in that starts a process of its own, then prints nothing and never ends.
+const SILENT = `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
+writeFileSync("started.pid", String(child.pid));
+setInterval(() => {}, 60000);
+`;
+
+test("a run that goes quiet for the idle window is stopped, with every process under it, and exits non-zero", { skip: process.platform !== "linux" }, async () => {
+  const cwd = standIn(SILENT);
+  try {
+    const began = Date.now();
+    assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), STOPPED_EXIT);
+    assert.ok(Date.now() - began < 15_000, `the run took ${Date.now() - began} ms to stop`);
+    const pid = Number(readFileSync(join(cwd, "started.pid"), "utf8"));
+    assert.ok(!running(pid), `the process ${pid} under the stopped run is still running`);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("a run that keeps printing is never stopped, however long past the idle window it runs, and gives its own exit", async () => {
+  const cwd = standIn(`let n = 0; const t = setInterval(() => { console.log("tick " + ++n); if (n === 8) { clearInterval(t); process.exitCode = 1; } }, 300);`);
+  try {
+    assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), 1);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

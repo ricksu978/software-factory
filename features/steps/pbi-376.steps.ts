@@ -38,6 +38,7 @@ import pg from "pg";
 import { HEARD_BY, LOCK_CHECK_MS, LostLock, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { NOTE } from "../../src/bdd/repeat.ts";
 import { inTurn } from "../../src/bdd/ahead.ts";
+import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
@@ -184,8 +185,12 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // "first-keeps-working" holds in CI since #571, so its scenario runs there too and its runs are started ahead with the
 // others.
 export const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
-/** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
-const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
+/**
+ * Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. It
+ * is named for the process's id and start time, so a directory an earlier process with the same id left isn't taken
+ * for this one's, whose scenarios would wait out REPEAT_TIMEOUT_MS for results no run writes (#649).
+ */
+const AHEAD = join(tmpdir(), `pbi376-ahead-${processIdentity()}`);
 /** The runs this worker started ahead, which it waits for once the suite ends. */
 const startedHere: Promise<void>[] = [];
 
