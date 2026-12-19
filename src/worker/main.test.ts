@@ -647,6 +647,42 @@ describe("the worker heartbeat", dbTest, () => {
   });
 });
 
+// PBI 739: the stall check runs through the worker's own launcher wrapper, so it has to pass the launcher's exited on.
+describe("the worker's stall check", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("a cell the launcher reports exited is failed by the worker's stall check", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state, lease_owner, lease_expires, lease_generation)
+       values ($1, '582', 't', 'InProgress', 'cell-a', now() + interval '6 hours', 3) returning id`, [source])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, execution_name) values ($1, 'green', 'cell-a') returning id", [item])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 3, 'started', now())", [run]);
+    const asked: string[] = [];
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [], repoHost: fakeRepoHost(),
+      launcher: { start: async () => "cell", stop: async () => {}, exited: async (n: string) => { asked.push(n); return true; } },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 20, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const status = async () => (await db.pool.query("select status from stage_run where run_id = $1", [run])).rows[0].status;
+      await until("the stall check fails the exited cell's attempt", async () => (await status()) === "failed");
+      assert.ok(asked.includes("cell-a"), "the stall check asked the launcher whether cell-a exited");
+    } finally {
+      await w.stop();
+    }
+  });
+});
+
 // PBI 261.
 describe("the worker's default policies", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;

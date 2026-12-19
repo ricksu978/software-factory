@@ -62,6 +62,20 @@ describe("dockerLauncher", () => {
     await launcher.stop("gone");
     assert.deepEqual(calls, [["docker", "stop", "abc123"], ["docker", "stop", "gone"]]);
   });
+
+  test("a cell has exited once Docker says it isn't running, or once --rm has removed it (PBI 739)", async () => {
+    const { calls, run } = stub((args) => {
+      if (args.at(-1) === "gone") throw fail("Error: No such object: gone");
+      if (args.at(-1) === "broken") throw fail("Cannot connect to the Docker daemon");
+      return args.at(-1) === "live" ? "true\n" : "false\n";
+    });
+    const launcher = dockerLauncher({ image: "i", run });
+    assert.equal(await launcher.exited!("live"), false);
+    assert.equal(await launcher.exited!("done"), true);
+    assert.equal(await launcher.exited!("gone"), true);
+    await assert.rejects(launcher.exited!("broken"), /Command failed/);
+    assert.deepEqual(calls[0], ["docker", "inspect", "-f", "{{.State.Running}}", "live"]);
+  });
 });
 
 describe("ensureEgress", () => {

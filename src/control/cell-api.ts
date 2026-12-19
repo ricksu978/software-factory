@@ -867,9 +867,10 @@ const routes: Record<string, Route> = {
     if (!isEffort(body.effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(", ")}`);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
-      body.effort, gateRun];
+      body.effort, gateRun, status === "started" ? now : null];
+    // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
     const updated = await c.query(
-      `update stage_run set status = $4, model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
+      `update stage_run set status = $4, progress_at = coalesce($18, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run)
@@ -878,8 +879,8 @@ const routes: Record<string, Route> = {
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, progress_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18)`,
         values,
       );
     }
@@ -1038,7 +1039,7 @@ const routes: Record<string, Route> = {
     return { state: to };
   },
 
-  "POST upload-url": async (deps, { c, run, body }) => {
+  "POST upload-url": async (deps, { c, run, body, now }) => {
     const kind = oneOf(body.kind, "kind", ["transcript", "report"] as const);
     const stageId = str(body.stageId, "stageId");
     // The stage id lands in a blob path, so it can't carry a slash or a dot.
@@ -1047,7 +1048,13 @@ const routes: Record<string, Route> = {
     const path = `${kind}s/${run.run_id}/${stageId}-${attempt}.${kind === "transcript" ? "jsonl" : "ndjson"}`;
     // Run detail reads the evidence back from here. The attempt's row exists already: run contract 9 sends /stage
     // first, and a stopped attempt, which uploads before its stopped report, has its row from its `started` report.
-    await c.query(`update stage_run set ${kind}_ref = $4 where run_id = $1 and stage_id = $2 and attempt = $3`, [run.run_id, stageId, attempt, path]);
+    // PBI 739: a transcript upload while the attempt is still started carries its agent's output, so it's progress, and
+    // the stall check counts the attempt's silence from now.
+    await c.query(
+      `update stage_run set ${kind}_ref = $4, progress_at = case when $5 and status = 'started' then $6 else progress_at end
+       where run_id = $1 and stage_id = $2 and attempt = $3`,
+      [run.run_id, stageId, attempt, path, kind === "transcript", now],
+    );
     return { url: await deps.uploadUrl(path) };
   },
 };

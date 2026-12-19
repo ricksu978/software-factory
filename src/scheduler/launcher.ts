@@ -11,6 +11,11 @@ import { cellModelEnv } from "../control/model-gateway.ts";
 export interface Launcher {
   start(env: Record<string, string>): Promise<string>;
   stop(executionName: string): Promise<void>;
+  /**
+   * PBI 739: true once the cell has exited, so the stall check fails its attempt without waiting out the stall timeout.
+   * A launcher without it leaves an exited cell's attempt to the timeout.
+   */
+  exited?(executionName: string): Promise<boolean>;
 }
 
 /** Runs a program and resolves with its stdout. It rejects as `execFile` does, with `stderr` on the error. */
@@ -80,6 +85,15 @@ export function dockerLauncher(cfg: { image: string; run?: Run }): Launcher {
       } catch (e) {
         // A cell that already exited was removed by --rm, so it's stopped already.
         if (!/no such container/i.test(stderrOf(e))) throw e;
+      }
+    },
+    async exited(id) {
+      try {
+        return (await run("docker", ["inspect", "-f", "{{.State.Running}}", id])).stdout.trim() !== "true";
+      } catch (e) {
+        // --rm removes a cell once it exits.
+        if (/no such (container|object)/i.test(stderrOf(e))) return true;
+        throw e;
       }
     },
   };

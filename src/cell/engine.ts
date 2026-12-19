@@ -690,10 +690,40 @@ export type MeteredStage = {
 /** PBI 209: the most often a running stage's transcript so far is uploaded. */
 export const TRANSCRIPT_UPLOAD_MS = 15_000;
 
+/** PBI 739: the least time between two progress reports of one attempt, after its first. */
+export const PROGRESS_REPORT_MS = 60_000;
+
+/** PBI 739: where an attempt's progress goes: the cell API, which counts the attempt's silence from it. */
+export type ProgressReports = (stage: { stageId: string; attempt: number }) => Promise<void>;
+
 /** PBI 209: where a running stage's transcript so far goes, the attempt's usual path, as CellApi.upload puts it. */
 export type TranscriptUploads = {
   upload(b: { kind: "transcript"; stageId: string; attempt: number; body: string }): Promise<void>;
 };
+
+/**
+ * PBI 739: the tool calls a transcript line opens, the ids of its agent message's `tool_use` blocks, and the ones it
+ * answers, the `tool_use_id`s of its user message's `tool_result` blocks. A line that is neither opens and answers none.
+ */
+export function toolCalls(line: string): { opened: string[]; answered: string[] } {
+  const none = { opened: [], answered: [] };
+  let m: unknown;
+  try {
+    m = JSON.parse(line);
+  } catch {
+    return none;
+  }
+  const msg = m as { type?: unknown; message?: { content?: unknown } } | null;
+  const content = msg?.message?.content;
+  if (!Array.isArray(content)) return none;
+  const ids = (type: string, key: "id" | "tool_use_id") => content.flatMap((b: unknown) => {
+    const block = b as { type?: unknown; id?: unknown; tool_use_id?: unknown } | null;
+    return block?.type === type && typeof block[key] === "string" ? [block[key] as string] : [];
+  });
+  if (msg?.type === "assistant") return { opened: ids("tool_use", "id"), answered: [] };
+  if (msg?.type === "user") return { opened: [], answered: ids("tool_result", "tool_use_id") };
+  return none;
+}
 
 /**
  * Charges every agent call a cell makes to the stage open at the time (PBI 132). A call made while no stage is open
@@ -703,11 +733,25 @@ export type TranscriptUploads = {
  * is uploaded on a setInterval of TRANSCRIPT_UPLOAD_MS, when messages have arrived since the last upload that worked.
  * A failed upload is logged and skipped, and never fails the call. close() stops the uploads, and settled() resolves
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
+ *
+ * PBI 739: with `progress`, the attempt's first agent message, and after that the first one PROGRESS_REPORT_MS or more
+ * after the last report, is reported to the cell API at once as the attempt's progress, so the stall check sees the
+ * attempt's agent writing. The transcript uploads keep their own spacing. A failed report is logged and skipped, and
+ * settled() waits for one in flight too, so it lands before the attempt's closing report.
+ *
+ * working() runs a step the engine runs itself while an attempt is open, such as a gate command or a wait for CI,
+ * and reports progress every PROGRESS_REPORT_MS until the step ends, and at once when the attempt has reported none for
+ * that long, counting from its opening, which its `started` report marks. A step that runs while an agent call is going reports nothing, so a silent agent is still caught.
+ * An agent call with a tool call it has made and had no result for yet is waiting on that tool, such as a test run
+ * that takes minutes, so it reports progress every PROGRESS_REPORT_MS the same way until every such tool has answered,
+ * even when the agent made several at once and others answered first. A call silent for any other reason, such as a
+ * model request that hangs, reports nothing.
  */
-export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads): {
+export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
+  working<T>(step: () => Promise<T>): Promise<T>;
   settled(): Promise<void>;
 } {
   let open: MeteredStage | null = null;
@@ -718,6 +762,18 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let busy = false;
+  // PBI 739: the open attempt's progress report in flight, and when its last one went, by Date.now(), or null before its first.
+  let reporting: Promise<void> | null = null;
+  let reportedAt: number | null = null;
+  let openedAt = 0;
+  const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
+  const report = (stage: MeteredStage) => {
+    if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
+    reportedAt = Date.now();
+    reporting = progress({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
+      console.error(`progress report for ${stage.stageId}-${stage.attempt} failed:`, e);
+    }).finally(() => { reporting = null; });
+  };
 
   const tick = (stage: MeteredStage, calls: Set<string[]>) => {
     if (!uploads || !fresh || busy) return;
@@ -740,6 +796,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       open = stage;
       running = calls;
       fresh = false;
+      reportedAt = null;
+      openedAt = Date.now();
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
@@ -758,11 +816,27 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       const calls = running;
       const lines: string[] = [];
       calls.add(lines);
+      // The ids of the call's tool calls with no result yet: while any is open, the agent is waiting on a tool rather than gone silent.
+      const pending = new Set<string>();
+      const beat = () => {
+        if (pending.size > 0 && open === stage && due()) report(stage);
+      };
+      const t = progress ? setInterval(beat, PROGRESS_REPORT_MS) : undefined;
+      t?.unref?.();
       const r = await agent({ ...a, onMessage: (l) => {
         lines.push(l);
-        if (open === stage) fresh = true;
+        const tools = toolCalls(l);
+        for (const id of tools.opened) pending.add(id);
+        for (const id of tools.answered) pending.delete(id);
+        if (open === stage) {
+          fresh = true;
+          report(stage);
+        }
         a.onMessage?.(l);
-      } }).finally(() => calls.delete(lines));
+      } }).finally(() => {
+        clearInterval(t);
+        calls.delete(lines);
+      });
       stage.costUsd += r.costUsd;
       stage.tokensIn += r.tokensIn;
       stage.tokensOut += r.tokensOut;
@@ -770,8 +844,21 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       if (r.usage) stage.usage = r.usage;
       return r;
     },
+    working(step) {
+      const stage = open;
+      if (!progress || !stage) return step();
+      const calls = running;
+      const beat = () => {
+        if (open === stage && calls.size === 0 && due()) report(stage);
+      };
+      beat();
+      const t = setInterval(beat, PROGRESS_REPORT_MS);
+      t.unref?.();
+      return step().finally(() => clearInterval(t));
+    },
     async settled() {
       await inflight;
+      await reporting;
     },
   };
 }
@@ -1109,7 +1196,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 853: the repo's `ci_pending_minutes`, how long CI may stay pending on a commit a stage pushed before the cell asks.
   const ciCapMinutes = config.ciPendingMinutes ?? DEFAULT_CI_PENDING_MINUTES;
   const ciCapMs = ciCapMinutes * 60_000;
-  const shell = d.shell ?? sh;
+  // PBI 739: a command the engine runs inside an attempt, its gate's, Red's bdd run or a Definition of Done line's, is
+  // the attempt's progress while it runs, so a long one under the repo's limit isn't failed as stalled.
+  const shell: Shell = (command, cwd, limitMs, signal) => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal));
   const exec = (command: string, cwd = dir, signal?: AbortSignal) => shell(command, cwd, limitMinutes * 60_000, signal);
   // What a gate command that didn't pass says: that the cell stopped it, or its exit code and output as before.
   const failedRun = (what: string, command: string, r: ShResult) =>
@@ -1175,7 +1264,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Every agent call goes through the meter, which charges it to the open stage attempt (PBI 132).
   // PBI 209: the meter uploads a running attempt's transcript so far to the attempt's usual path. No call reaches
   // the agent without its model and its effort (PBI 319).
-  const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api);
+  // PBI 739: the attempt's progress goes to the cell API as its `started` report again, which the cell API reads as
+  // progress, so the stall check never fails an attempt whose agent is writing.
+  let startedReport: StageReport | null = null;
+  const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api, async (s) => {
+    if (startedReport && current && current.stageId === s.stageId && current.attempt === s.attempt) await api.stage(startedReport);
+  });
   // The stage attempt in flight: its report and its message. The meter holds what its agent calls cost.
   let current: {
     stageId: Recorded; attempt: number; report: string | null; message?: string; scenarioNotes?: string[];
@@ -1272,6 +1366,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
     const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
       ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) };
+    startedReport = report;
     await api.stage(report).catch((e: unknown) => {
       if (!(e instanceof Refused)) throw e;
       current = null;
@@ -1710,7 +1805,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited, ciCapMs);
       if (question) throw new Blocked(question);
       if (first?.endClaim && running) throw new CiRunning(sha, new Date(began), ciCapMinutes);
-      await sleep(CHECKS_POLL_MS);
+      // PBI 739: a wait for CI inside an attempt, as a re-run of failed checks in the claim, is the attempt's progress.
+      await meter.working(() => sleep(CHECKS_POLL_MS));
       if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
     }
   };

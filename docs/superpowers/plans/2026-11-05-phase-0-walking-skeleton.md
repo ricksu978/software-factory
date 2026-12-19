@@ -2267,7 +2267,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "stalled"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2317,6 +2317,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "ci_pending", "Queued"],
   ["InProgress", "attempt_failed", "Queued"],
   ["InProgress", "cell_died", "Failed"],
+  ["InProgress", "stalled", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -3008,6 +3009,70 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and kept the claim under a pause, the kill switch or an operator's stop leaves it too.
     Both routes set `run.cell_stopped_generation` to the claim's lease generation (migration `032_run_cell_stopped.sql`),
     and `countDeath` counts nothing while it equals the item's `lease_generation`.
+    The scheduler's kill switch sets it too (PBI 739):
+    before it stops each live cell, the tick writes the claim's generation to the run's `cell_stopped_generation`,
+    so neither `countDeath` nor `checkStalls` charges the attempt for an exit the factory caused.
+  - **A silent attempt (PBI 739).**
+    A live cell renews its lease every minute whether or not its agent writes anything,
+    so on #582 a silent green attempt 3 held its item until the lease ran out.
+    `stage_run.progress_at` (migration `033_stage_run_progress.sql`) holds the attempt's last progress,
+    at the cell API's clock:
+    each `started` report for the attempt sets it,
+    and so does each transcript upload while the attempt is still started,
+    since a transcript upload carries the agent's output.
+    A lease renewal leaves it alone.
+    The engine's `stageMeter` reports progress by sending the attempt's `started` report again,
+    at once on the attempt's first agent message,
+    and after that on the first message `PROGRESS_REPORT_MS`, a minute, or more after the last report.
+    Its `working()` wraps each step the engine runs itself while an attempt is open:
+    every command `runCell` runs, so Green's gate, Red's bdd run and the Definition of Done's `run:` commands,
+    and each poll's wait in `waitForChecks`, so the in-claim CI re-run wait.
+    While the step runs it reports every `PROGRESS_REPORT_MS`,
+    and at once when the attempt has reported nothing for that long, counting from its `started` report.
+    A step that runs while an agent call is going reports nothing,
+    so a silent agent is still failed for a stall, and a hung command is bounded by the repo's command limit.
+    `ask` tracks the agent call's open tool calls, by `toolCalls`:
+    each `tool_use` id an assistant message opens stays open until a user message's `tool_result` answers it.
+    While any is open, the agent is waiting on a tool, such as a test run of the repo's full suite,
+    and the call reports every `PROGRESS_REPORT_MS` once the attempt has reported nothing for that long,
+    even when the agent made several tool calls at once and some answered first.
+    An agent call with no open tool call that writes nothing, such as a model request that hangs, reports nothing.
+    The transcript uploads keep PBI 209's 15-second spacing.
+    `settled()` waits for a report in flight,
+    so it lands before the attempt's closing report.
+    `checkStalls` in `src/scheduler/stall.ts` runs on every tick, after `expireLeases`.
+    It fails each `started` attempt of an InProgress item whose `progress_at` is `STALL_TIMEOUT_MS`,
+    10 minutes, or more before `now`,
+    or whose cell the launcher's `exited` says has exited.
+    The attempt ends `failed` at `now`, with a message that gives a stall and names the timeout,
+    or says the cell exited without reporting a result,
+    and, when the stage has tries left, a `retry_carry` of the tries spent; an attempt that used up the stage's tries carries none, as the engine's doesn't,
+    so a re-queue of the Failed item, or a NeedsInput item resumed, gives the next claim the stage's full tries.
+    The tries spent are the claim's, as the engine counts them from the carry `/context` hands the claim:
+    this attempt plus the failed attempts in a row before it in the claim, counting back to a passed one, and a stopped attempt spends none.
+    An attempt from before the item's latest `claimed` transition ends the count,
+    adding the `retry_carry` of the stage's last attempt before the claim, when it holds one.
+    Green's tries are the claim's, as the engine's `greenTries` counts them,
+    since open-pr, pr-review or address sending the item back to green within the claim spends the same budget:
+    every earlier green attempt that wasn't stopped and started at or after the item's latest `claimed` transition counts, a passed one too.
+    A green attempt from before that claim ends the count, adding the `retry_carry` of the run's last attempt before the claim
+    when that was a failed green one, the only carry the cell API hands green across claims.
+    With tries left under the SOP's `retries`, the item goes to Queued through `stalled`;
+    with none, a stage whose `on_fail` is `needs_input` asks a question and goes to NeedsInput through `blocked`,
+    and any other goes to Failed through `retries_exhausted`, with the stall message as the payload's `question`,
+    so the board's comment on the move says the attempt stalled.
+    An attempt of a step the SOP doesn't list, such as a base `merge`, has one try,
+    and its stall asks a question and goes to NeedsInput through `blocked`,
+    as a merge the engine can't finish does, rather than to Failed.
+    The worker's fenced launcher in `startWorker` passes the docker launcher's `exited` through,
+    so the tick's stall check hears that a cell exited.
+    Each of those leaves InProgress, so the lease is cleared and its generation goes up,
+    and the stalled cell's next renewal gets `lost`.
+    An attempt with no `progress_at` is never checked.
+    Nor is one whose run's `cell_stopped_generation` equals the item's `lease_generation`,
+    which the kill switch, a cell's `stopped` report or a `POST release` sets:
+    its cell's exit was the factory's doing, so the attempt is left to lease expiry,
+    which ends it `stopped` and spends no try, even when the kill switch is cleared before the lease runs out.
   - **Concurrency.**
     Two concurrent `claimNext` calls with one Queued item return one claim and one null.
     Use `SELECT ... FOR UPDATE SKIP LOCKED`.

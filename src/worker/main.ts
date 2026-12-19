@@ -438,6 +438,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
       return name;
     },
     stop: (executionName) => d.launcher.stop(executionName),
+    // PBI 739: the stall check asks the launcher whether a cell exited, so the wrapper passes that through.
+    ...(d.launcher.exited ? { exited: (executionName: string) => d.launcher.exited!(executionName) } : {}),
   };
   const fenced: WorkerDeps = { ...d, launcher };
   // Before each tick the holder asks Postgres whether its session still holds the lock, so a holder that hears of its

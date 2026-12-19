@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, toolCalls, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -421,6 +421,132 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.deepEqual(sent, ["a\n"]);
     calls[0].finish("a\n");
     assert.equal((await call).ok, true);
+  });
+
+  test("the attempt's first message is reported as progress at once, and later ones at most every PROGRESS_REPORT_MS (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const uploaded: string[] = [];
+    let land!: () => void;
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, { upload: async (b) => void uploaded.push(b.body) },
+      (s) => new Promise<void>((r) => { reported.push(`${s.stageId}-${s.attempt}`); land = r; }));
+    meter.open("green", 3);
+    void meter.ask(args);
+    calls[0].say("a");
+    assert.deepEqual(reported, ["green-3"], "the first message is reported at once");
+    assert.deepEqual(uploaded, [], "the transcript keeps its own 15-second spacing");
+    land();
+    await turn();
+    mock.timers.tick(PROGRESS_REPORT_MS - 1);
+    calls[0].say("b");
+    assert.equal(reported.length, 1, "not again within PROGRESS_REPORT_MS");
+    mock.timers.tick(1);
+    calls[0].say("c");
+    assert.equal(reported.length, 2);
+    meter.close();
+    let done = false;
+    const s = meter.settled().then(() => (done = true));
+    await turn();
+    assert.equal(done, false, "settled waits for the report in flight");
+    land();
+    await s;
+    calls[0].say("d");
+    assert.equal(reported.length, 2, "nothing is reported once the attempt closes");
+  });
+
+  test("a step the engine runs itself reports progress every PROGRESS_REPORT_MS, at once when one is due, but not during an agent call (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    assert.equal(await meter.working(async () => 1), 1, "with no attempt open the step runs and nothing is reported");
+    assert.equal(reported.length, 0);
+    meter.open("green", 2);
+    let finish!: () => void;
+    const gate = meter.working(() => new Promise<void>((r) => (finish = r)));
+    assert.equal(reported.length, 0, "the attempt's started report is its progress as it opens");
+    mock.timers.tick(PROGRESS_REPORT_MS - 1);
+    assert.equal(reported.length, 0);
+    mock.timers.tick(1);
+    assert.deepEqual(reported, ["green-2"], "a step still running PROGRESS_REPORT_MS later reports");
+    for (let i = 0; i < 5; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 6, "and again every PROGRESS_REPORT_MS while it runs");
+    finish();
+    await gate;
+    await turn();
+    mock.timers.tick(PROGRESS_REPORT_MS * 3);
+    assert.equal(reported.length, 6, "nothing once the step ends");
+    const next = meter.working(async () => {});
+    assert.equal(reported.length, 7, "a step starting with a report overdue reports at once");
+    await next;
+    await turn();
+    void meter.ask(args);
+    let finishRun!: () => void;
+    const run = meter.working(() => new Promise<void>((r) => (finishRun = r)));
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 7, "a step run during a silent agent call reports nothing");
+    calls[0].finish("");
+    finishRun();
+    await run;
+    meter.close();
+  });
+
+  test("an agent call waiting on a tool call reports progress every PROGRESS_REPORT_MS, and a call silent otherwise doesn't (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    const toolCall = JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "npm test" } }] } });
+    const toolResult = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });
+    meter.open("green", 3);
+    const call = meter.ask(args);
+    calls[0].say(toolCall);
+    assert.equal(reported.length, 1, "the first message reports at once");
+    for (let i = 0; i < 30; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "a 30-minute test run the agent waits on reports every PROGRESS_REPORT_MS");
+    await turn();
+    calls[0].say(toolResult);
+    assert.equal(reported.length, 31, "the tool's result, within PROGRESS_REPORT_MS of the last report, keeps the spacing");
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "once the tool has answered, a call silent after that reports nothing");
+    calls[0].finish("");
+    await call;
+    meter.close();
+  });
+
+  test("an agent call keeps reporting progress while any of its parallel tool calls has no result, after another answers (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    const use = (id: string, command: string) => ({ type: "tool_use", id, name: "Bash", input: { command } });
+    const result = (id: string) => JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+    meter.open("green", 3);
+    const call = meter.ask(args);
+    // One message per content block, as the SDK sends them: the suite run and a quick status check, made at once.
+    calls[0].say(JSON.stringify({ type: "assistant", message: { id: "m1", content: [use("suite", "npm test")] } }));
+    calls[0].say(JSON.stringify({ type: "assistant", message: { id: "m1", content: [use("status", "git status")] } }));
+    calls[0].say(result("status"));
+    assert.equal(reported.length, 1, "the first message reports at once");
+    for (let i = 0; i < 30; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "the suite, still running after the quick call answered, reports every PROGRESS_REPORT_MS");
+    await turn();
+    calls[0].say(result("suite"));
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "once every tool call has answered, a call silent after that reports nothing");
+    calls[0].finish("");
+    await call;
+    meter.close();
+  });
+
+  test("toolCalls reads the tool calls a line opens and the ones it answers (PBI 739)", () => {
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }, { type: "tool_use", id: "t", name: "Bash", input: {} }, { type: "tool_use", id: "u", name: "Read", input: {} }] } })), { opened: ["t", "u"], answered: [] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } })), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" }] } })), { opened: [], answered: ["t"] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "user", message: { content: "a prompt" } })), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls("not json"), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls("null"), { opened: [], answered: [] });
   });
 
   test("settled waits for an upload in flight when the stage closes", async () => {
@@ -1597,6 +1723,21 @@ describe("runCell", () => {
     assert.deepEqual(passed.filter(([s]) => !s.endsWith("review")), [["red", "said at red"], ["green", "said at green"], ["open-pr", "## Problem\n\nsaid at open-pr"]]);
     assert.match(passed[2][1], /APPROVED$/);
     assert.equal(passed[4][1], "APPROVED");
+  });
+
+  test("Green's gate reports the attempt's progress while a command runs past PROGRESS_REPORT_MS, with no agent message (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const h = harness({ nextStage: "green", deps: { shell: async (command, cwd, limitMs, signal) => {
+      // The gate's test command runs ten minutes, as a slow suite under the repo's 40-minute limit would.
+      if (command === h.deps.config.commands.test) for (let i = 0; i < 10; i++) { mock.timers.tick(PROGRESS_REPORT_MS); await new Promise((r) => setImmediate(r)); }
+      return sh(command, cwd, limitMs, signal);
+    } } });
+    await h.run();
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.attempt === 1);
+    const started = green.filter((c) => c.body.status === "started");
+    assert.ok(started.length >= 10, `the gate's command reported ${started.length - 1} times in ten minutes`);
+    assert.ok(started.every((c) => c === green[0] || c.body === started[0].body), "each progress report is the attempt's started report again");
+    assert.equal(green.at(-1)!.body.status, "passed", "the closing report comes after every progress report");
   });
 
   test("a transcript-so-far upload still going when a stage ends lands before the complete transcript (PBI 209)", async () => {

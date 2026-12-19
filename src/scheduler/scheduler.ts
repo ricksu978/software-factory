@@ -19,6 +19,7 @@ import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
 import type { Launcher } from "./launcher.ts";
+import { checkStalls, STALL_TIMEOUT_MS } from "./stall.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
@@ -43,6 +44,8 @@ export type TickDeps = {
   controlUrl: string;
   /** The version of the loaded SOP file, pinned on a run's first claim. */
   sopVersion: string;
+  /** PBI 739: how long an attempt may go without output or a progress report before it's failed. STALL_TIMEOUT_MS by default. */
+  stallTimeoutMs?: number;
   /** Where a tick that runs long warns, and the clock that times it (PBI 134). */
   slow?: Slow;
   /** Failed CI reads kept across ticks, so a long red main doesn't re-read every commit each tick. Absent, each pass reads afresh. */
@@ -89,8 +92,11 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   // The kill switch stops every cell with a live lease and starts nothing. Their leases then run out as usual.
   if (d.killFlag || factory("kill")) {
     w.step("stopping every cell");
-    for (const { execution_name } of await liveCells(d)) {
+    for (const { execution_name, run_id, generation } of await liveCells(d)) {
       await isolated(`stopping ${execution_name}`, async () => {
+        // PBI 739: the claim is marked stopped first, so the stall check never charges a try for the exit the factory
+        // caused, should the kill switch be cleared before the lease runs out. Lease expiry stops its attempt as before.
+        await d.pool.query("update run set cell_stopped_generation = $2 where id = $1", [run_id, generation]);
         await d.launcher.stop(execution_name);
         result.stopped.push(execution_name);
       });
@@ -101,6 +107,15 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   await applyItemOverrides(d, overrides, result);
   w.step("expiring leases");
   result.expired = await withTx(d.pool, (c) => expireLeases(c, d.now));
+  // PBI 739: after the leases that ran out, so a dead cell's attempt is stopped as before, an attempt whose live cell
+  // went silent past the stall timeout, or whose cell exited without a result, is failed and its lease released.
+  w.step("checking for stalled attempts");
+  await isolated("the stall check", async () => {
+    await checkStalls({
+      pool: d.pool, now: d.now, stallTimeoutMs: d.stallTimeoutMs ?? STALL_TIMEOUT_MS,
+      exited: async (name) => (await d.launcher.exited?.(name)) ?? false,
+    });
+  });
   w.step("chasing questions");
   await chaseQuestions(d);
   w.step("reminding feature change requests");

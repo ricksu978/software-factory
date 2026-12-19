@@ -849,7 +849,7 @@ stateDiagram-v2
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
+  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -920,6 +920,55 @@ stateDiagram-v2
     the item waits in Queued at the same stage,
 
     and the next claim spends only the retries left (PBI 393).
+
+    A live cell renews its lease whether or not its agent writes anything,
+
+    so the lease alone can't tell a silent attempt from a working one (PBI 739).
+
+    An attempt shows progress only through its cell's output:
+
+    the transcript it uploads, its <code>started</code> report,
+
+    or that report sent again when its agent writes, at once for the first message and then at most once a minute.
+
+    A step the engine runs itself inside the attempt, a gate or bdd command, a Definition of Done command or a wait for CI,
+
+    sends that report again once a minute while it runs, since only the command limit bounds it.
+
+    A step run during an agent call sends none, so a silent agent is still caught.
+    An agent call waiting on a tool call it made, such as a test run of the repo's full suite,
+    sends that report again once a minute until every tool call it has open has its result,
+    even when the agent made several at once and some answered first.
+    An agent call silent for any other reason, such as a model request that hangs, sends none.
+
+    A lease renewal isn't progress.
+
+    Every scheduler tick runs the stall check,
+
+    which fails a started attempt of any stage once the stall timeout, 10 minutes, passes with no progress,
+
+    or once its cell has exited without reporting a result.
+
+    The attempt ends failed with a message giving the reason,
+
+    and the item leaves InProgress at once, its lease released,
+
+    so the stalled cell's next renewal is refused.
+
+    With tries left, the item goes back to Queued through <code>stalled</code> and the next claim tries again;
+
+    without, the stage's <code>on_fail</code> applies, as for any failed attempt.
+    A stall counts the stage's tries as a failed attempt does, the claim's, as the engine counts them:
+    the failed attempts in a row in the current claim, plus what the stage's last attempt before the claim carried into it,
+    and an attempt that used up the stage's tries carries none, so a re-queue or an answered question gives the next claim the stage's full tries;
+    green's are the claim's, as the engine counts them, so every earlier green attempt that wasn't stopped and started in the current claim counts, a passed one too,
+    since a later stage sending the item back to green within the claim spends the same tries;
+    an attempt from an earlier claim counts only through the carry the run's last failed green attempt hands the claim.
+    The stall check skips a claim the factory stopped, under the kill switch, a pause or an operator's stop:
+    the kill switch marks each claim before it stops the cell,
+    so that cell's exit costs no try, and the attempt is left to lease expiry, which spends none, even when the switch is cleared first.
+
+    A stalled attempt of a step the SOP doesn't list, such as a base merge, goes to NeedsInput with a question, as a merge the engine can't finish does.
 
     Each lease carries a generation number that goes up on every claim,
 

@@ -11,6 +11,7 @@ import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/ov
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
 import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
+import { STALL_TIMEOUT_MS } from "./stall.ts";
 
 // The scenarios in features/pbi-17-scheduler.feature cover WIP, the brake, the kill switch, stop and re-queue. These
 // cover the rest of plan Task 13's list.
@@ -156,6 +157,46 @@ describe("scheduler", dbTest, () => {
     await tick({ ...deps, claimTx });
     assert.deepEqual(tx, ["claim"]);
     assert.deepEqual(started.map((e) => e.ITEM_ID), [a]);
+  });
+
+  test("a tick fails an attempt silent past the stall timeout, or whose cell the launcher says exited, and sends its item back to Queued (PBI 739)", async () => {
+    const leased = `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 60_000).toISOString()}'`;
+    const silent = await item("1", "InProgress", leased);
+    const exited = await item("2", "InProgress", leased);
+    const working = await item("3", "InProgress", leased);
+    const attempt = async (itemId: string, cell: string, progressAt: Date) => {
+      const runId = await openRun(itemId, `next_stage = 'green', execution_name = '${cell}', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)", [runId, progressAt]);
+      return runId;
+    };
+    const runs = [
+      await attempt(silent, "cell-silent", new Date(NOW.getTime() - STALL_TIMEOUT_MS)),
+      await attempt(exited, "cell-gone", NOW),
+      await attempt(working, "cell-busy", new Date(NOW.getTime() - STALL_TIMEOUT_MS + 1)),
+    ];
+    launcher.exited = async (name) => name === "cell-gone";
+    await run();
+    const status = async (runId: string) => (await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status;
+    assert.deepEqual([await status(runs[0]), await status(runs[1]), await status(runs[2])], ["failed", "failed", "started"]);
+    // The working item holds the WIP slot, so both wait in Queued, their leases released, for the next claim.
+    const lease = async (id: string) => (await db.pool.query("select state, lease_owner from item where id = $1", [id])).rows[0];
+    assert.deepEqual([await lease(silent), await lease(exited), await lease(working)],
+      [{ state: "Queued", lease_owner: null }, { state: "Queued", lease_owner: null }, { state: "InProgress", lease_owner: "cell-x" }]);
+  });
+
+  test("a cell the kill switch stopped costs no try when the switch is cleared before its lease runs out (PBI 739)", async () => {
+    const id = await item("1", "InProgress", `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 5 * 60_000).toISOString()}'`);
+    const runId = await openRun(id, `next_stage = 'green', execution_name = 'cell-k', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)", [runId, NOW]);
+    await run(NOW, true);
+    assert.deepEqual(stopped, ["cell-k"]);
+    // The switch is cleared a minute later: the cell is gone, but its exit was the factory's doing.
+    launcher.exited = async (name) => name === "cell-k";
+    await run(new Date(NOW.getTime() + 60_000));
+    assert.equal((await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status, "started");
+    // Lease expiry then stops the attempt, which spends no try, as before.
+    await run(new Date(NOW.getTime() + 6 * 60_000));
+    assert.equal((await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status, "stopped");
   });
 
   test("a cell gets exactly the six Run contract 5 variables, and the first claim pins the run", async () => {
