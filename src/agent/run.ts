@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
+import { exitCodeOf } from "../core/failure-reason.ts";
 import { fenced } from "../core/fence.ts";
 import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
@@ -16,6 +17,8 @@ export type AgentResult = {
   transcript: string;
   /** The session the call ran in, which a later call can resume (PBI 190). */
   sessionId?: string;
+  /** #756: the exit code of a Claude Code process that exited non-zero before the call got any message. */
+  exitCode?: number;
 };
 
 export type AgentArgs = {
@@ -313,6 +316,10 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
     // The CLI exits non-zero after an error result, and the SDK throws then. Keep what was folded so far.
     r.ok = false;
     if (!r.text) r.text = e instanceof Error ? e.message : String(e);
+    // #756: the exit code comes from the SDK's throw, never from an agent's message, which may quote one.
+    // Only before the agent said anything: no assistant message and no result.
+    const exitCode = !gotResult && seen.size === 0 && e instanceof Error ? exitCodeOf(e.message) : undefined;
+    if (exitCode !== undefined) r.exitCode = exitCode;
   }
   // A clean success means the run got past any rejection, such as on overage, so it isn't parked until the reset.
   if (r.ok) r.limit = null;

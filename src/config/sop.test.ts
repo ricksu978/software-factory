@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { readFileSync } from "node:fs";
-import { loadSop, SopError, stageAfter } from "./sop.ts";
+import { loadSop, SopError, stageAfter, timeoutMinutes } from "./sop.ts";
 
 describe("stageAfter", () => {
   const def = loadSop(readFileSync(new URL("../../sop/default.yml", import.meta.url), "utf8"));
@@ -50,5 +50,22 @@ describe("loadSop", () => {
 
   test("a stage model that only an inherited property matches is refused", () => {
     assert.throws(() => loadSop(sop("  - id: green\n    model: constructor\n")), /isn't in models/);
+  });
+});
+
+describe("timeoutMinutes", () => {
+  const def = loadSop(readFileSync(new URL("../../sop/default.yml", import.meta.url), "utf8"));
+  test("reads a stage's time limit in minutes or hours, and none for a stage without one (#756)", () => {
+    assert.equal(timeoutMinutes(def.stages.find((s) => s.id === "green")!), 90);
+    assert.equal(timeoutMinutes(def.stages.find((s) => s.id === "address")!), null);
+    assert.equal(timeoutMinutes({ id: "red", timeout: "2h" }), 120);
+    assert.equal(timeoutMinutes({ id: "red", timeout: "1m" }), 1);
+  });
+
+  test("turns down a time limit it can't read", () => {
+    const sop = (timeout: string) => `sop: s\nversion: "1"\nmodels: { coding: a, triage: b }\nstages:\n  - id: red\n    timeout: ${timeout}\n`;
+    assert.throws(() => loadSop(sop("soon")), SopError);
+    assert.throws(() => loadSop(sop("0m")), SopError);
+    assert.doesNotThrow(() => loadSop(sop("30m")));
   });
 });

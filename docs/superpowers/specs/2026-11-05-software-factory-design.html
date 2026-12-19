@@ -6088,6 +6088,46 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
 
   <span class="tag call">My call</span></p>
 
+  <p><b>Time limits and failure reasons.</b>
+
+  A stage's <code>timeout</code>, such as <code>90m</code> or <code>2h</code>, limits how long its own agent call may run (#756).
+
+  The limit counts from the call's start on the cell's clock.
+
+  A call still running at the limit is stopped,
+
+  and its attempt fails as timed out.
+
+  Within a stage's retries the next attempt runs,
+
+  and anywhere else the item is blocked with the reason.
+
+  Every attempt the engine reports failed carries a <code>failureReason</code>,
+
+  which the cell API keeps in <code>stage_run.failure_reason</code>.
+
+  The engine picks the first of these that it knows:
+
+  the time limit,
+
+  the text of an error it didn't expect,
+
+  the exit code of an agent process that died before it said anything,
+
+  the last message of an agent call that ended in failure,
+
+  what the attempt's gate found,
+
+  or the agent's last reply.
+
+  With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
+
+  An address attempt whose addresser ends by saying it failed now fails,
+
+  and nothing it left is pushed or posted.
+
+  <span class="tag call">My call</span></p>
+
   <p><b>Effort.</b>
 
   Every agent call names its model and its effort,
@@ -9956,7 +9996,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       transcript_ref,
 
-      message</td></tr>
+      message,
+
+      failure_reason.
+
+      A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
+
+      Any other attempt's is null.</td></tr>
 
       <tr><td>readiness_check</td>
 

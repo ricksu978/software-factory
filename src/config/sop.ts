@@ -44,8 +44,22 @@ export function loadSop(yamlText: string): Sop {
     if (stage.model !== undefined && !(typeof stage.model === "string" && Object.hasOwn(models, stage.model))) {
       throw new SopError(`stage ${id} names model ${String(stage.model)}, which isn't in models`);
     }
+    if (stage.timeout !== undefined && minutesOf(stage.timeout) === null) {
+      throw new SopError(`stage ${id} has timeout ${String(stage.timeout)}, which isn't a time such as 90m or 2h`);
+    }
   }
   return d as unknown as Sop;
+}
+
+const minutesOf = (v: unknown): number | null => {
+  const m = typeof v === "string" ? /^(\d+)(m|h)$/.exec(v.trim()) : null;
+  const n = m ? Number(m[1]) * (m[2] === "h" ? 60 : 1) : 0;
+  return n > 0 ? n : null;
+};
+
+/** #756: a stage's time limit, its `timeout` such as `90m` or `2h`, in minutes. Null for a stage with none. */
+export function timeoutMinutes(stage: SopStage): number | null {
+  return stage.timeout === undefined ? null : minutesOf(stage.timeout);
 }
 
 /**

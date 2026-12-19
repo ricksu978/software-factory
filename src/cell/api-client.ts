@@ -44,6 +44,13 @@ export type StageReport = {
   tokensIn: number; tokensOut: number; costUsd: number; usage?: { utilization: number; resetsAt: string | null };
   /** The text of the stage's own prompted agent call, for Floor. The cell API keeps the first 500 characters. */
   message?: string;
+  /**
+   * #756: on a failed report, why the attempt failed: the agent's last message when it said it failed, the exit code
+   * when its process died before it said anything, the time limit when the attempt timed out, or the text of the
+   * error the engine hit. Never empty: with none of those, "unknown: no message captured". Stored as
+   * stage_run.failure_reason.
+   */
+  failureReason?: string;
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
   /** PBI 190: each time in this attempt the PR reviewer was asked to restate an answer, by round, with why it couldn't be read. */

@@ -99,6 +99,19 @@ test("a stream that throws after an error result keeps the limit, cost and trans
   assert.equal(r.transcript.trimEnd().split("\n").length, 2);
 });
 
+test("#756: a process that exits non-zero before any message gives its exit code", async () => {
+  async function* throwing() { yield rateLimit({ status: "allowed" }); throw new Error("Claude Code process exited with code 137"); }
+  const r = await foldMessages(throwing() as never);
+  assert.equal(r.exitCode, 137);
+});
+
+test("#756: an exit after an error result, or an error that only quotes a code, gives no exit code", async () => {
+  async function* afterResult() { yield result("success", true, {}, { result: "process exited with code 1" }); throw new Error("Claude Code process exited with code 1"); }
+  assert.equal((await foldMessages(afterResult() as never)).exitCode, undefined);
+  async function* quoting() { throw new Error("npm test: process exited with code 1"); }
+  assert.equal((await foldMessages(quoting() as never)).exitCode, undefined);
+});
+
 test("a stream that throws before any result reports the error as its text", async () => {
   async function* throwing() { yield rateLimit({ status: "allowed" }); throw new Error("boom"); }
   const r = await foldMessages(throwing() as never);

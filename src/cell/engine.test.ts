@@ -4411,3 +4411,89 @@ describe("the base merge at open-pr on a claim that began with no PR open (PBI 7
     });
   }
 });
+
+describe("a failed attempt's reason (#756)", () => {
+  const closing = (h: ReturnType<typeof harness>, stageId: string) =>
+    h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status !== "started").map((c) => c.body);
+
+  test("an addresser that ends saying it failed fails the attempt, its last message the reason, and pushes and posts nothing", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: "Could not rebase" } : undefined) });
+    await h.run();
+    const reports = closing(h, "address");
+    assert.equal(reports.length, 3, "address's 3 attempts each failed");
+    for (const r of reports) assert.deepEqual([r.status, r.failureReason], ["failed", "Could not rebase"]);
+    assert.ok(!h.routes().includes("/repo/replyToThread"));
+    assert.match(h.transitions().at(-1)!.question.body, /The PR addresser ended its attempt saying it failed: Could not rebase/);
+  });
+
+  test("an addresser that fails with nothing said gets the fallback reason", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: "" } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
+  });
+
+  test("a process that exits before any message names its exit code, over the gate's findings", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null },
+      script: (a, stage) => (stage === "green" && a.mode === "cell" && !a.agent ? { ok: false, text: "Claude Code process exited with code 1", exitCode: 1 } : undefined) });
+    h.deps.config.commands.lint = "false";
+    await h.run();
+    assert.equal(closing(h, "green")[0].failureReason, "the agent's process ended with exit code 1 before it sent any message");
+  });
+
+  test("an addresser whose last message quotes an exit code keeps that message as the reason", async () => {
+    const said = "Giving up: npm test failed, process exited with code 1";
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: said } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, said);
+  });
+
+  test("a gate that fails gives its findings as the reason, not the agent's reply", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null } });
+    h.deps.config.commands.lint = "false";
+    await h.run();
+    const r = closing(h, "green")[0];
+    assert.equal(r.status, "failed");
+    assert.match(r.failureReason, /commands\.lint/);
+  });
+
+  test("an agent still working at its stage's time limit is stopped, and the attempt fails saying it timed out", async () => {
+    let clock = Date.parse("2026-12-18T09:00:00Z");
+    const sop = structuredClone(SOP);
+    sop.stages.find((s) => s.id === "green")!.timeout = "2m";
+    const h = harness({ nextStage: "green", ctx: { prNumber: null }, deps: { sop, now: () => new Date(clock) },
+      script: async (a, stage) => {
+        if (stage !== "green" || a.mode !== "cell" || a.agent) return;
+        clock += 2 * 60_000 + 1;
+        const aborted = await new Promise<boolean>((done) => {
+          const t = setTimeout(() => done(false), 2_000);
+          a.signal.addEventListener("abort", () => { clearTimeout(t); done(true); }, { once: true });
+        });
+        assert.ok(aborted, "the call was stopped at the time limit");
+        return { ok: false, text: "Reading the code" };
+      } });
+    await h.run();
+    const reports = closing(h, "green");
+    assert.ok(reports.length >= 1);
+    for (const r of reports) {
+      assert.equal(r.status, "failed");
+      assert.equal(r.failureReason, "timed out: the attempt was still running at its time limit of 2 minutes");
+    }
+  });
+
+  test("an error the engine didn't expect gives its text as the reason", async () => {
+    const h = harness({ nextStage: "red", script: (_a, stage) => { if (stage === "red") throw new Error("feature file could not be parsed"); } });
+    await assert.rejects(h.run(), /feature file could not be parsed/);
+    assert.deepEqual(closing(h, "red").map((r) => [r.status, r.failureReason]), [["failed", "feature file could not be parsed"]]);
+  });
+
+  test("a passed attempt carries no reason", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null } });
+    await h.run();
+    const r = closing(h, "green")[0];
+    assert.equal(r.status, "passed");
+    assert.equal("failureReason" in r, false);
+  });
+});

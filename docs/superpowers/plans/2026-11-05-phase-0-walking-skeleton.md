@@ -4078,6 +4078,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     each at most once.
     Those are Task 14's prompts plus `sign-off`,
     which no cell runs.
+    A stage's optional `timeout`, such as `90m` or `2h`, must read as whole minutes or hours,
+    and `timeoutMinutes` gives it in minutes (#756).
+    The engine stops a stage's own agent call still running at that limit, counted from the call's start on the cell's clock,
+    and the attempt fails as timed out.
+    Inside a stage's retries the next attempt runs, and anywhere else the item is blocked.
+    An address attempt whose addresser ends by saying it failed fails too, and nothing it left is pushed or posted.
   - In `src/policy/policy.ts`,
     per Run contract 11:
     - `type Criterion = { index: number; text: string; run: string | null }` and `type Verdict = { index: number; criterion: string; status: "passed" | "failed" | "person"; reason: string }`.
@@ -5416,6 +5422,20 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     has `/stage` cut `message` to its first 500 characters before storing it,
     so a long or hostile text is never stored whole,
     and has the engine's closing `/stage` call send it (Task 14).
+    A `failed` report carries `failureReason`,
+    which `/stage` stores in `stage_run.failure_reason`, from migration 033,
+    cut to its first 2000 characters (#756).
+    A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
+    so no failed attempt is ever stored without a reason.
+    Any other status stores null.
+    The engine's `src/core/failure-reason.ts` picks the reason in this order:
+    the stage's time limit,
+    an unexpected error's text,
+    the exit code of an agent process that died before any message,
+    the last message of an agent call that ended in failure,
+    the attempt's findings,
+    the agent's last reply,
+    and then the fallback.
     When `usage.utilization` is at or above `wip_policy.usage_reserve_at`,
     it sets `wip_policy.usage_paused_until` to `usage.resetsAt`,
     or to now plus 5 hours when the event gave no reset time.
