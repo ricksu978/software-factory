@@ -790,6 +790,44 @@ test("a call that said nothing has no last message", async () => {
   assert.equal(r.lastMessage, undefined);
 });
 
+test("#843: a call with more than one result keeps the earlier results' text, its last result as its text", async () => {
+  const r = await fold(result("success", false, {}, { result: "first" }), result("success", false, {}, { result: "second" }), result("success", false, {}, { result: "last" }));
+  assert.equal(r.text, "last");
+  assert.deepEqual(r.earlierResults, ["first", "second"]);
+});
+
+test("#843: a call with one result has no earlier results", async () => {
+  const r = await fold(result("success", false, {}));
+  assert.equal(r.earlierResults, undefined);
+});
+
+/** Runs a call that streams `msgs`, then is interrupted by the cell while a turn that never ends goes on. */
+function cutOffAfter(...msgs: object[]): Promise<AgentResult> {
+  const interrupt = new AbortController();
+  const send = (() => (async function* () {
+    yield* msgs;
+    interrupt.abort();
+    // The timer keeps the test's process running while the turn hangs, for longer than the call's limits.
+    await new Promise((res) => setTimeout(res, 200));
+  })()) as unknown as Send;
+  return runAgent({ prompt: "do it", model: "claude-opus-5-5", effort: "low", cwd: process.cwd(), agent: "implementer", mode: "cell",
+    signal: new AbortController().signal, interrupt: interrupt.signal }, send, { turnMs: 20, stopMs: 20, closeMs: 20, termMs: 20 });
+}
+
+test("#843: a call cut off in a later turn keeps each result it gave before", async () => {
+  const r = await cutOffAfter(result("success", false, {}, { result: "first" }), said("Reading on.", "m1"),
+    result("success", false, {}, { result: "FEATURE CHANGE: a.feature: why" }), said("Working again.", "m2"));
+  assert.equal(r.ok, false);
+  assert.match(r.text, /^the cell interrupted the call/);
+  assert.deepEqual(r.earlierResults, ["first", "FEATURE CHANGE: a.feature: why"]);
+});
+
+test("#843: a call cut off before any result has no earlier results", async () => {
+  const r = await cutOffAfter(said("Working.", "m1"));
+  assert.match(r.text, /^the cell interrupted the call/);
+  assert.equal(r.earlierResults, undefined);
+});
+
 const idle = { type: "system", subtype: "session_state_changed", state: "idle", ...ids };
 
 describe("a cell session's input after its first result (#842)", () => {

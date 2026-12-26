@@ -5196,6 +5196,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the attempt fails as timed out.
     Inside a stage's retries the next attempt runs, and anywhere else the item is blocked.
     An address attempt whose addresser ends by saying it failed fails too, and nothing it left is pushed or posted.
+    A `FEATURE CHANGE` request in any of its session's results is held for the stage's next attempt in the same claim (#843).
   - In `src/policy/policy.ts`,
     per Run contract 11:
     - `type Criterion = { index: number; text: string; run: string | null }` and `type Verdict = { index: number; criterion: string; status: "passed" | "failed" | "person"; reason: string }`.
@@ -8635,7 +8636,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Any locked file it put back is committed as `<stage>(<tag>): restore the locked feature files`,
   so the edited form is never pushed and the next attempt or round starts from the lock (PBI 152).
   When the stage's answer asks to change a locked file it edited,
-  with a line `FEATURE CHANGE: <path>: <reason>`,
+  with a line `FEATURE CHANGE: <path>: <reason>`
+  in any result of the stage's session (#843),
+  read by `sessionReport` from the call's `earlierResults` and its `text`,
+  which `foldMessages` keeps for each turn of one call and `ask` gathers across the calls it resumes the session with,
+  a path named again keeping the later result's reason,
   the engine reads that file's version before the restore,
   and after the restore's commit it pushes,
   ends the attempt failed,
@@ -8647,6 +8652,12 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Once a commit passes, `settleHeld` restores the locked files, commits the restore and throws `FeatureChange` with the held request, so `finish` pushes as above.
   A commit still failing fails the attempt with nothing pushed and no request sent.
   `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
+  When the PR addresser's call at address ends in failure, `runAddresser` calls `keepLock` with `hold` if any of the session's results asks for a change (#843),
+  so the locked file stays as the session left it, nothing is pushed, and the request goes to the stage's next attempt in the same claim.
+  A session stopped at its stage's time limit hands on the results it gave before it as `TimedOut.report` (#843).
+  When one asks for a change, `say` calls `keepLock` before the timeout goes on:
+  at address with `hold`, as for a failed call, and at red, green, self-review and open-pr without it,
+  so the attempt fails as timed out, its work so far is committed and pushed, and the request goes to the owner at once.
   A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
   so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
   and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).

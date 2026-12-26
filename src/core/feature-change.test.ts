@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { featureChangeAsks, featureChangeComment, lineDiff } from "./feature-change.ts";
+import { featureChangeAsks, featureChangeComment, lineDiff, sessionReport } from "./feature-change.ts";
 
 test("a report's FEATURE CHANGE lines name each file with its reason (PBI 364)", () => {
   const report = [
@@ -52,4 +52,10 @@ test("the PBI comment names each file, its reason and its diff (PBI 364)", () =>
   assert.match(first, /Reason: Held, not refused/);
   assert.match(first, /```diff\n-  Then refused\n\+  Then held\n```/);
   assert.match(body.slice(b), /Reason: Needs a number[\s\S]*-x\n\+y/);
+});
+
+test("#843: a session's report reads every result, a path named twice keeping the later result's reason", () => {
+  const report = sessionReport({ text: "done", earlierResults: ["FEATURE CHANGE: a.feature: old", "FEATURE CHANGE: a.feature: new\nFEATURE CHANGE: b.feature: b"] });
+  assert.deepEqual([...featureChangeAsks(report)], [["a.feature", "new"], ["b.feature", "b"]]);
+  assert.equal(sessionReport({ text: "only" }), "only");
 });

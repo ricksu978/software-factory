@@ -4358,6 +4358,18 @@ Feature: Export invoices to CSV
 
     one line each, <code>FEATURE CHANGE: &lt;path&gt;: &lt;reason&gt;</code>.
 
+    A line in any result of the stage's session asks (#843),
+
+    not only one in its last result:
+
+    a session ends more than once when the cell hands it a background test run's result,
+
+    or when a background task's notification starts another turn in the same call.
+
+    A path named in more than one result is asked for once, with the later result's reason,
+
+    and the session's last result is still the stage's message.
+
     The factory still restores the locked files to the lock commit,
 
     pushes the rest of the stage's work,
@@ -4381,6 +4393,16 @@ Feature: Export invoices to CSV
     A commit still failing after the 2 hand-backs fails the attempt with the line as its reason, and no request reaches the owner.
 
     At address the request stays held for the stage's next attempt in the same claim, which goes on from the same commits.
+
+    A request made in any result of an address session that ends by saying it failed is held for that next attempt too (#843):
+
+    the attempt fails, nothing is pushed, and the locked file stays as the session left it.
+
+    The same holds for an address session stopped at its stage's time limit.
+
+    At any other stage that may ask, a request made before the time limit goes to the owner at once:
+
+    the attempt fails as timed out, the factory restores the locked files and pushes the stage's work so far, and the item moves to FeatureChangeRequest.
 
     At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
 
@@ -7946,6 +7968,8 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   An address attempt whose addresser ends by saying it failed now fails,
 
   and nothing it left is pushed or posted.
+
+  A request to change a locked feature file, made in any of its session's results, is held for the stage's next attempt in the same claim (#843).
 
   <span class="tag call">My call</span></p>
 

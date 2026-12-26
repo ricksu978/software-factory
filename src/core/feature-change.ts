@@ -31,6 +31,17 @@ export function featureChangeAsks(report: string): Map<string, string> {
   return asks;
 }
 
+/** #843: the worker's startup line, the live evidence that a request in any result of a session is read. */
+export const SESSION_REPORT_LINE = "feature change requests: a FEATURE CHANGE line in any result of a stage's session asks for the change (#843)";
+
+/**
+ * #843: every result of a stage's session, its earlier results' text then its last, as one report, so a
+ * `FEATURE CHANGE` line in any of them asks for the change and a path named again keeps the later result's reason.
+ */
+export function sessionReport(r: { text: string; earlierResults?: string[] }): string {
+  return [...(r.earlierResults ?? []), r.text].join("\n");
+}
+
 /** One line of a line diff: kept on both sides, taken out (`before`) or put in (`after`). */
 export type DiffLine = { side: "same" | "before" | "after"; text: string };
 

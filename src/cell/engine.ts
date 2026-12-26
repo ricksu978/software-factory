@@ -18,7 +18,7 @@ import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
 import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
-import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
+import { FEATURE_CHANGE, featureChangeAsks, sessionReport, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
@@ -311,10 +311,13 @@ class TimedOut extends Blocked {
   readonly minutes: number;
   /** PBI 545: the tool calls the stopped call was denied before its time limit. */
   readonly deniedTools: DeniedCall[];
-  constructor(stageId: string, minutes: number, deniedTools: DeniedCall[] = []) {
+  /** #843: every result the session gave before its time limit, by sessionReport, so a FEATURE CHANGE line in one isn't lost. */
+  readonly report: string;
+  constructor(stageId: string, minutes: number, deniedTools: DeniedCall[] = [], report = "") {
     super(`the ${stageId} attempt timed out: its agent was still working at the stage's time limit of ${limitText(minutes)}, so it was stopped`);
     this.minutes = minutes;
     this.deniedTools = deniedTools;
+    this.report = report;
   }
 }
 /** #756: how often, in real time, the cell checks a running call against its stage's time limit. */
@@ -1988,6 +1991,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 545: the tool calls denied in each call of the loop. A background test run the cell took isn't one: the cell
     // runs it for the agent and hands it the result.
     const denied: DeniedCall[] = [];
+    // #843: the text of each result the session gave before this call, in order, so a FEATURE CHANGE line in one isn't lost.
+    const earlier: string[] = [];
     // The hook denies a background test run the cell takes over, so the agent waits for its result. One it refused, as
     // one the command itself also sends to the background with `&` or `nohup`, ran nowhere, and stays a denial.
     const tookOver = (list: DeniedCall[] | undefined) => (list ?? []).filter((x) =>
@@ -2039,8 +2044,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
           signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}),
           ...tools }).finally(() => { over = true; clearInterval(watch); }));
-        // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied.
-        if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)]);
+        // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied, and #843: the results
+        // its session gave before it.
+        if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)],
+          sessionReport({ text: r.text, earlierResults: [...earlier, ...(r.earlierResults ?? [])] }));
       } catch (e) {
         // A stop, a usage limit, a lost lease, a failed call or a time limit: the call's runs are stopped and over before the cell goes on.
         cancel.abort();
@@ -2048,10 +2055,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw e;
       }
       denied.push(...tookOver(r.deniedTools));
+      const before = [...earlier, ...(r.earlierResults ?? [])];
       // #1247: background commands the cell stopped 30 minutes after the agent's turn ended, when the call then ended the
       // agent's process, so it may not have heard: it hears now, as the session resumes, and the stage goes on.
       const unheard = r.backgroundStopped?.length ? [BACKGROUND_STOPPED(r.backgroundStopped)] : [];
-      if (!runs.length && !unheard.length) return { ...r, deniedTools: denied };
+      if (!runs.length && !unheard.length) return { ...r, deniedTools: denied, ...(before.length ? { earlierResults: before } : {}) };
+      earlier.splice(0, earlier.length, ...before, r.text);
       // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
       // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
       const interrupted = interrupt.signal.aborted && !r.ok;
@@ -2090,6 +2099,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         current.failure = { timeoutMinutes: e.minutes };
         // PBI 545: an address attempt stopped at its time limit lists what its agent was denied before it.
         if (current.addressEnd) current.addressEnd = { ...current.addressEnd, deniedTools: e.deniedTools };
+        // #843: a request the session made before its time limit still counts, since the next attempt would find the
+        // edited locked file with no line asking for it, and restore it silently. Address holds it for its next attempt,
+        // as when its session fails. Any other stage that restores the locked files asks now, by keepLock's FeatureChange.
+        if (["red", "green", "self-review", "open-pr", "address"].includes(stageId) && featureChangeAsks(e.report).size) {
+          await keepLock(stageId, `${stageId}(${tag}): work in progress, timed out`, e.report, stageId === "address");
+        }
       }
       throw e;
     }
@@ -2152,6 +2167,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // at the lock commit, in a commit of its own, so the next attempt or round starts from the signed-off scenarios
   // (PBI 152). Returns the note that names the restore, empty when the lock held. The note joins the attempt's message,
   // and the caller decides whether it fails the attempt. No owner is asked: no answer would change the files.
+  // #843: `report` is every result of the stage's session, by sessionReport, so a line in an earlier result asks too.
   // PBI 364: when `report`, the stage's answer, asks to change a locked file the stage edited, with a
   // `FEATURE CHANGE: <path>: <reason>` line, the restore throws FeatureChange with each such file's version at the lock
   // commit and the stage's, and the item goes to the owner. An edit no line asks for is restored silently, as before.
@@ -2952,7 +2968,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
       const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
-      const undone = await keepLock("red", `red(${tag}): step definitions`, said.text);
+      const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
       // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
       // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
       // That holds for one that also edited a locked file, so its ending is read first, and the question says the edit was undone.
@@ -3141,7 +3157,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
-        const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
+        const undone = await keepLock("green", `green(${tag}): implementation`, sessionReport(said));
         if (undone.length) return undone;
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi(fix.sha));
       }
@@ -3233,7 +3249,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
         scenarioNotes = [...r.text.matchAll(/^\s*SCENARIO NOTE:\s*(.+)$/gm)].map((m) => m[1]!.trim());
         if (current) current.scenarioNotes = scenarioNotes;
-        await keepLock("self-review", `self-review(${tag}): fixes`, r.text);
+        await keepLock("self-review", `self-review(${tag}): fixes`, sessionReport(r));
         await push();
         await end("passed");
         return;
@@ -3253,7 +3269,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
       const rewrote = await keepPushed();
       if (rewrote) undone.push(rewrote);
-      undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${r.text}\n${fix.text}`));
+      undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${sessionReport(r)}\n${sessionReport(fix)}`));
       history += `\n\n## Earlier round ${round}\n\nYour findings:\n\n${fenced(r.text)}\n\nThe author's reply:\n\n${fenced(fix.text)}`;
     }
     throw new Blocked(`Self-review didn't approve in ${rounds} rounds`);
@@ -3632,7 +3648,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (await holdIfCiPending(waited, tried - 1, last)) waited = null;
       toldPending = null;
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
-      await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
+      await keepLock("open-pr", `open-pr(${tag}): summary`, sessionReport(reply));
       // #701: a session the CI status tool told CI is pending ends the claim through CI pending, whatever it replied,
       // so the attempt isn't failed and charges nothing.
       const told = toldOf();
@@ -3978,7 +3994,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           const rewrote = await keepPushed();
           if (rewrote) undone.push(`- ${rewrote}`);
           rewroteNote = undone.length ? `## Edits the factory undid\n\n${undone.join("\n")}` : "";
-          await keepLock("pr-review", `pr-review(${tag}): review fixes`, said.text, true);
+          await keepLock("pr-review", `pr-review(${tag}): review fixes`, sessionReport(said), true);
         };
         // #1202: a new summary for the PR's description, checked as address checks one. One that fails goes back to the
         // addresser with the failed check, at most PRE_PUSH_RETURNS times; then it's dropped with a note, and the
@@ -4283,9 +4299,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             if (r.lastMessage?.trim() && current) current.failure = { ...current.failure, lastMessage: r.lastMessage };
             // A blank message is no detail, so the finding below, which only says so, isn't made the reason: the fallback is.
             else if (!r.text.trim() && current) current.failure = { ...current.failure, findings: [] };
+            // #843: a request the session made before it failed is held for the stage's next attempt, which would
+            // otherwise find the edited locked file with no line asking for it, and restore it silently.
+            const report = sessionReport(r);
+            if (featureChangeAsks(report).size) await keepLock("address", `address(${tag}): review fixes`, report, true);
             return [`The PR addresser ended its attempt saying it failed${r.text.trim() ? `: ${r.text.trim()}` : ", with no message"}`];
           }
-          said = r.text;
+          said = sessionReport(r);
           unfinished = e.finished ? null : addressUnfinished(e);
           return [];
         };

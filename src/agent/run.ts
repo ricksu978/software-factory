@@ -29,6 +29,13 @@ export type AgentResult = {
   /** #756: the exit code of a Claude Code process that exited non-zero before the call got any message. */
   exitCode?: number;
   /**
+   * #843: the text of each result the session gave before its last one, in order, whose text is `text`. A call ends
+   * with more than one result when a background task's notification starts another turn in it, and the cell's `ask`
+   * adds the result of each call it resumed the session after. A call the cell cut off in a later turn keeps its last
+   * result here too, since `text` then says the cell interrupted it. Left out when the session gave one result.
+   */
+  earlierResults?: string[];
+  /**
    * #1173: the command of each background task the agent left running that the cell stopped once the interrupted call's
    * turn had ended, so the call returned without waiting on it. Absent when it stopped none.
    */
@@ -434,6 +441,8 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         if (i.status === "rejected") r.limit = { resetsAt: i.resetsAt ?? Math.floor(Date.now() / 1000) + FALLBACK_WAIT_S };
         if (i.utilization !== undefined) r.usage = { utilization: i.utilization, resetsAt: i.resetsAt ?? null };
       } else if (m.type === "result") {
+        // #843: a result after another, as a turn a task notification started, keeps the one before it.
+        if (gotResult) (r.earlierResults ??= []).push(r.text);
         // The session a later call resumes, as the PR review does to ask for a restate (PBI 190).
         r.sessionId = m.session_id;
         // A success with is_error carries an API error, such as the one that follows a rejected usage limit.
@@ -744,7 +753,7 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const interrupt = () => void q.interrupt?.().catch((e) => console.error("interrupting the call failed:", e));
   if (a.interrupt?.aborted) interrupt();
   else a.interrupt?.addEventListener("abort", interrupt, { once: true });
-  const out: Interrupted = { stopped: [], cutOff: false };
+  const out: Interrupted = { stopped: [], gaveResult: false, cutOff: false };
   const ending = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, async () => nameEnded(out.stopped, await endAgent(spawned, (q as TaskControls).close?.bind(q), limits)), limits) : q;
   // An interrupted call's input stays open past its result until untilInterruptedTurnEnds has stopped the tasks its agent
   // left running (#1173), since the SDK drops a stop_task request once the CLI's stdin is closed; the stream's end then
@@ -762,6 +771,8 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   if (out.cutOff) {
     // The turn was cut off before its result message, so the call didn't finish whatever its last result said.
     r.ok = false;
+    // #843: a result an earlier turn of the call gave is kept, since the text below replaces it.
+    if (out.gaveResult) (r.earlierResults ??= []).push(r.text);
     r.text = `the cell interrupted the call, and ended its agent when its turn hadn't ended ${limits.turnMs / 1000} s later`;
   }
   return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}),
@@ -781,6 +792,8 @@ type Interrupted = {
    * each other command the agent started that the cell ended then, as one sent to the background with `&`.
    */
   stopped: string[];
+  /** #843: whether the call gave a result message, as when a turn cut off later followed one that had ended. */
+  gaveResult: boolean;
   /** Whether the agent's turn hadn't ended within the limit, so the cell ended its process before its result message. */
   cutOff: boolean;
 };
@@ -980,7 +993,7 @@ async function* untilInterruptedTurnEnds(q: AsyncIterable<SDKMessage> & TaskCont
         }
       } else if (m.type === "system" && m.subtype === "task_started") tasks.set(m.task_id, (m.tool_use_id && commands.get(m.tool_use_id)) || m.description);
       else if (m.type === "system" && m.subtype === "task_notification") tasks.delete(m.task_id);
-      else if (m.type === "result") turnOver = true;
+      else if (m.type === "result") turnOver = out.gaveResult = true;
       yield m;
     }
   } finally {
