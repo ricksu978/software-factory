@@ -24,6 +24,15 @@ function repo(files: Record<string, string>): string {
 const body = (section: string) => `## Problem\n\nIt asked.\n\n## Live evidence\n\n${section}`;
 
 describe("checkLiveEvidenceFindable (#1139)", () => {
+  test("only a log line no code file prints is marked unprinted, so only a change to the branch can meet it (#1322)", async () => {
+    const dir = repo({ "a.ts": 'console.log("orders: worker is ready"); main();', "a.test.ts": 'console.log("orders: saved in batches");' });
+    const unprinted = async (section: string) => (await checkLiveEvidenceFindable({ dir, body: body(section) })).unprinted;
+    assert.equal(await unprinted("`orders: saved in batches`"), true);
+    for (const section of ["`orders: worker is ready`", "The line prints as `main()` starts.", "`GET /v1/items/<id>` holds `startNowFrom`.", "None."]) {
+      assert.equal(await unprinted(section), undefined, section);
+    }
+  });
+
   test("a section naming nothing in backticks has no evidence and no problem", async () => {
     const r = await checkLiveEvidenceFindable({ dir: repo({ "a.ts": "" }), body: body("None. The change touches only docs and tests.") });
     assert.deepEqual(r, { evidence: null, printedBy: [], problem: null });

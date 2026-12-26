@@ -1858,6 +1858,42 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
   });
 
+  test("context hands a claim why Open PR sent the run back to Green for its live evidence, and the line Green named (#1322)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const context = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
+    const back = { criterion: "The \"Live evidence\" line", sha: "a".repeat(40), section: "`orders: saved in batches`", lookedFor: "orders: saved in batches" };
+    assert.equal((await context()).evidenceBack, undefined);
+    await report("open-pr", 1, "started");
+    for (const bad of [{ ...back, sha: "x" }, { ...back, section: 1 }, { ...back, answer: 1 }, "back", null]) {
+      assert.equal((await report("open-pr", 1, "failed", { evidenceBack: bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await report("open-pr", 1, "failed", { evidenceBack: { ...back, extra: 1 } })).status, 200);
+    assert.deepEqual((await context()).evidenceBack, { ...back, pending: true, judged: false });
+    // A failed Green attempt leaves the send-back pending, and names no line for Open PR.
+    await report("green", 1, "started");
+    await report("green", 1, "failed", { evidenceLine: "orders: not this one" });
+    assert.deepEqual((await context()).evidenceBack, { ...back, pending: true, judged: false });
+    assert.equal((await context()).evidenceLine, undefined);
+    await report("green", 2, "started");
+    assert.equal((await report("green", 2, "passed", { evidenceLine: 1 })).status, 400);
+    assert.equal((await report("green", 2, "passed", { evidenceLine: "orders: batch size is 50" })).status, 200);
+    assert.deepEqual((await context()).evidenceBack, { ...back, pending: false, judged: false });
+    assert.equal((await context()).evidenceLine, "orders: batch size is 50");
+    // It stays for the rest of the run, so a later claim never sends the run back a second time.
+    await report("open-pr", 2, "started");
+    await report("open-pr", 2, "failed");
+    assert.deepEqual((await context()).evidenceBack, { ...back, pending: false, judged: false });
+    // Once an attempt's body has been checked since Green passed, every later claim knows.
+    await report("open-pr", 3, "started");
+    assert.equal((await report("open-pr", 3, "failed", { evidenceJudged: 1 })).status, 400);
+    assert.equal((await report("open-pr", 3, "failed", { evidenceJudged: true })).status, 200);
+    await report("open-pr", 4, "started");
+    await report("open-pr", 4, "failed");
+    assert.deepEqual((await context()).evidenceBack, { ...back, pending: false, judged: true });
+  });
+
   test("context hands a claim what the factory last wrote the PR's description from (#1202)", async () => {
     const cell = await claimed("open-pr");
     const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",

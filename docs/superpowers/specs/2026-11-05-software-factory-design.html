@@ -2780,6 +2780,16 @@ stateDiagram-v2
 
       When the retries are spent and the body still fails, the item goes to Needs input with the finding and the body, not to Failed.
 
+      The exception is a Live evidence line that no body written on that commit can meet, because no code file on the branch prints the log line the body names, or because the line's judge says only a change to the branch can meet it.
+
+      The first time that happens in a run, with every line about the branch passing, the item goes back to Green with the finding, as for a failed line about the branch.
+
+      Green adds code that prints the line, or makes no commit and names a line the branch already prints that shows the change is live.
+
+      Open PR's next brief says what Green did.
+
+      The second time in the same run, Open PR writes the body again as for any other line about it.
+
       A failed line about the branch beside it still sends the item to Green, with the branch's findings alone, and Open PR's next brief holds the body's finding.
 
       A PR review whose Definition of Done check fails only lines about the PR body, as when the addresser's fix renames the log line the body names, sends the item back to Open PR with the finding, not to Green.
@@ -10233,8 +10243,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A failed check fails the line without the judge, and its finding names the log line the factory would look for, or the placeholder.
     A section that names nothing in backticks goes to the judge as before.
     When the section names a log line or a route, the judge's prompt holds the check in the words Floor uses for it.
+    At Open PR the judge also says whether a new PR body on the same commit could meet a failed line, or only a change to the branch (#1322).
 
     A failed line about the PR body stays at Open PR, which writes the body again, as §6's Open PR row says (#1075).
+
+    The first time in a run that only a change to the branch can meet the Live evidence line, the item goes back to Green instead.
 
     Green never judges a line about the PR body: its Definition of Done check stores no verdict for one, and its judge never sees a PR body.
 
