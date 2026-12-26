@@ -873,7 +873,7 @@ stateDiagram-v2
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, GitHub's rate limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
+  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, GitHub's rate limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed, or GitHub doesn't yet show on the run's branch a commit the stage pushed in its own claim
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -2976,7 +2976,23 @@ stateDiagram-v2
 
       reporting its attempt stopped with the commit and when it began waiting on it.
 
-      The attempt counts against no retries,
+      When that read is the cell API's 400 saying the run's branch doesn't hold a commit the cell pushed in its own claim with a push that succeeded,
+
+      GitHub hasn't yet shown the push,
+
+      so the stage ends its claim the same way,
+
+      charging no retry,
+
+      and its attempt's message names the commit and the branch and says GitHub didn't yet show the commit on the branch.
+
+      A 400 for a commit the claim didn't push,
+
+      or whose push failed,
+
+      still fails the attempt.
+
+      That stopped attempt counts against no retries,
 
       the item goes back to Queued at that stage through the event <code>ci_pending</code>,
 
@@ -9941,6 +9957,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     such as a rejected push.
 
+    When that 400 names a commit the cell pushed in its own claim with a push that succeeded,
+
+    the cell doesn't fail the attempt:
+
+    it ends its claim as for CI still running on that commit,
+
+    through <code>ci_pending</code>,
+
+    charging no retry,
+
+    and the 60 minutes before the pending-CI question run from when the stage began waiting on the commit.
+
+    A 400 for any other commit still fails the attempt.
+
     Because the 400 for a commit that isn't on the run's branch is never retried,
 
     the cell API asks again before it gives one on <code>/checks</code> (PBI 617).
@@ -9993,19 +10023,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     A 409 for a lost lease is handled as before.
 
-    When the 400 for a commit the branch doesn't hold names a commit the cell pushed in its own claim, with a push that succeeded, the cell does not fail the attempt (#858),
+    The next claim after one that ended on the 400 for a commit the cell had just pushed reads CI on that commit again without running the stage's agent,
 
-    since GitHub can take longer than the cell API's 30 seconds to show a commit that was just pushed.
+    and a 400 for it there waits the same way (#858).
 
-    It ends its claim as for CI still running on that commit, through <code>ci_pending</code>, charging no retry, and the item goes back to Queued at that stage.
-
-    The attempt is recorded as stopped, and its message names the commit and the branch and says GitHub didn't yet show the commit on the branch.
-
-    The next claim reads CI on that commit again without running the stage's agent, and a 400 for it there waits the same way.
-
-    Once the repo's <code>ci_pending_minutes</code> have passed since the stage began waiting on the commit, a claim that still gets the 400 asks the pending-CI question.
-
-    A 400 for any other commit, one the cell didn't push in its own claim or whose push failed, still fails the attempt as before.
+    Once the repo's <code>ci_pending_minutes</code> have passed since the stage began waiting on the commit, a claim that still gets that 400 asks the pending-CI question.
 
     When that call is the fetch of the claim's opening base merge,
 
