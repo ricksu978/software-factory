@@ -462,6 +462,12 @@ function anyThread(c: PrCtx, body: string): string {
   return t.threadId;
 }
 
+/** Each title and body a step set on the scenario's PR (PBI 838). They're in the brief but are no thread's text. */
+export function prTexts(world: object): Set<string> {
+  const w = world as { pbi318PrTexts?: Set<string> };
+  return (w.pbi318PrTexts ??= new Set());
+}
+
 /** The brief's JSON entry for the factory's thread, by its id. */
 function entryFor(prompt: string, threadId: string) {
   return briefEntries(prompt).find((x) => x.threadId === threadId);
@@ -526,7 +532,8 @@ Then(new RegExp(`^the PR reviewer's (first|second) brief doesn't hold "([^"]*)"$
   const { c } = done(this);
   const r = reviewerCall(c, ordinal(which));
   // A reply inside a thread has no thread of its own (PBI 328): only its text can be in the brief.
-  const id = comments(c).some((x) => x.body === body && !c.threads.some((t) => t.threadId === x.threadId && t.body === body)
+  // Nor does a title or body a step set on the PR (PBI 838). Any other text must be a thread on the PR.
+  const id = prTexts(this).has(body) || comments(c).some((x) => x.body === body && !c.threads.some((t) => t.threadId === x.threadId && t.body === body)
     && !c.personThreads.some((t) => t.threadId === x.threadId && t.body === body)) ? null : anyThread(c, body);
   assert.ok(!(id !== null && r.prompt.includes(id)) && !r.prompt.includes(body), `the PR reviewer's ${which} brief holds "${body}"`);
 });

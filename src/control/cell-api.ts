@@ -528,6 +528,13 @@ function shaOf(query: URLSearchParams): string {
   return sha;
 }
 
+/** PBI 838: the `pr` a cell asks for the title and body of, a positive whole number. */
+export function prTextNumber(query: URLSearchParams): number {
+  const raw = query.get("pr") ?? "";
+  if (!/^[1-9][0-9]{0,9}$/.test(raw)) throw new BadRequest("pr must be a PR number");
+  return Number(raw);
+}
+
 /**
  * The waits, in ms, between asks about a commit the run's branch doesn't show yet, 30 seconds in all (PBI 617). GitHub
  * can take a few seconds to show a commit that was just pushed, and a 400 is never retried.
@@ -1192,6 +1199,16 @@ const routes: Record<string, Route> = {
     const refused = on === "base" ? !(await deps.repoHost.onBranch(repoOf(run), BASE, sha)) : await notOwnCommit(deps, run, sha);
     if (refused) return { checks: null };
     return { checks: await deps.repoHost.ciChecksOnSha(repoOf(run), sha) };
+  },
+
+  // PBI 838: the title and body of the run's own PR, read on the control plane's token, for the PR reviewer's brief.
+  // The cell has no gh. Any other PR is turned down before the repo host is asked, and GitHub failing answers 503.
+  "GET pr-text": async (deps, { run, query }) => {
+    const pr = prTextNumber(query);
+    if (run.pr_number === null) throw new BadRequest("the run has no PR");
+    if (pr !== run.pr_number) throw new BadRequest(`PR ${pr} isn't this run's PR`);
+    const { title, body } = await deps.repoHost.prText(repoOf(run), pr);
+    return { title, body };
   },
 
   // PBI 233: re-runs the named checks that failed on one of the run's own commits, once, before the cell charges a red

@@ -6427,11 +6427,9 @@ Feature: Export invoices to CSV
 
     so a checkout's file of that name can't replace it.
 
-    It reviews the one PR head its brief names against <code>pr-review.md</code>,
-
-    says for each open thread in its brief whether that head settles it,
-
-    and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    It reviews the one PR head its brief names against <code>pr-review.md</code>, together with the PR's title and body, which the stage reads through the cell API at the start of each round and puts in the brief as the PR's text to review, since the cell has no <code>gh</code>.
+    It says for each open thread in its brief whether that head settles it, and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    A round whose title and body can't be read fails its attempt with a message naming that read, rather than reviewing without them.
 
     An answer the stage can't read gets one restate before the item asks a person:
 
@@ -6464,6 +6462,11 @@ Feature: Export invoices to CSV
     while it may run a single scenario with the repo's tag filter, or a single test file, to check a finding.
 
     With no such result on record, the brief still tells it to run no full suite, since CI runs it on the PR's head (PBI 827).
+    The brief holds the PR's title and body word for word, read through the cell API's <code>GET /pr-text?pr=&lt;n&gt;</code>, so a person's edit between rounds reaches the next brief.
+    They sit in a fenced block, marked as the PR's title and body to review, whose fence is longer than any backtick run in them, and the brief says the cell has no <code>gh</code> and the title and body in the brief are the PR's.
+    The cell API answers a run's own PR only, and turns down any other PR, or a run with no PR, with a 400 before it asks the repo host.
+    A read that still fails after the client's retries fails the attempt before the reviewer is called.
+    One still refused for GitHub's rate limit on the last try stops the attempt instead, as any other call's refusal does (#1167), and spends no retry (PBI 838).
 
     The repo host posts its findings as one review at that commit,
 

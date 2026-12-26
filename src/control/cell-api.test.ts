@@ -2389,6 +2389,14 @@ describe("cell API", dbTest, () => {
   });
 });
 
+test("prTextNumber reads a positive PR number and turns down anything else (PBI 838)", async () => {
+  const { prTextNumber } = await import("./cell-api.ts");
+  assert.equal(prTextNumber(new URLSearchParams("pr=57")), 57);
+  for (const q of ["", "pr=", "pr=0", "pr=-1", "pr=5a", "pr=1.5", "pr=12345678901"]) {
+    assert.throws(() => prTextNumber(new URLSearchParams(q)), /pr must be a PR number/, q);
+  }
+});
+
 test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and rejects a malformed report", () => {
   assert.deepEqual(
     rateLimitReportOf({ status: 429, headers: { "Retry-After": "300", "x-ratelimit-remaining": 0, "set-cookie": "x" }, message: "API rate limit exceeded" }),

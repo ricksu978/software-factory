@@ -222,7 +222,16 @@ export type CellApi = {
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /**
+   * PBI 838: the title and body of the run's own PR, `prNumber`, as the repo host has them now, read by the control
+   * plane on its own token through `GET /pr-text?pr=<n>`, so the cell needs no gh to put them in the PR reviewer's brief.
+   * Retried as the other calls are. The cell API turns down any other PR with a 400.
+   */
+  prText(prNumber: number): Promise<PrText>;
 };
+
+/** PBI 838: a PR's title and body, word for word. */
+export type PrText = { title: string; body: string };
 
 export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
@@ -366,6 +375,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
     ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
+    prText: async (prNumber) => {
+      const a = await call("GET", `/pr-text?pr=${encodeURIComponent(String(prNumber))}`);
+      if (typeof a?.title !== "string" || typeof a?.body !== "string") throw new Error(`GET /pr-text: the answer holds no title and body`);
+      return { title: a.title, body: a.body };
+    },
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });
       const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });

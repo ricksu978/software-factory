@@ -726,6 +726,12 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       }
     },
 
+    // PBI 838: GitHub answers a PR with no body as null, which is an empty body.
+    async prText(repo, prNumber) {
+      const pr = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}", { ...split(repo), pull_number: prNumber })).data;
+      return { title: pr.title as string, body: (pr.body as string | null) ?? "" };
+    },
+
     async branchCommits(repo, branch, prNumber) {
       const gh = await client();
       const r = split(repo);
