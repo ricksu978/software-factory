@@ -126,8 +126,12 @@ export async function runScenario(c: Cucumber, name: string): Promise<RunResult>
   return { passed: r.code === 0, output: r.output };
 }
 
-/** The script: exits 0 only when the scenario exists and every run of it passed. */
-export async function main(argv: string[], repo: string, env: NodeJS.ProcessEnv): Promise<number> {
+/**
+ * The script: exits 0 only when the scenario exists and every run of it passed. Every run gets a copy of `from` taken
+ * now, so nothing that changes in it later, such as a fake npm another scenario puts first on PATH, reaches a run (#874).
+ */
+export async function main(argv: string[], repo: string, from: NodeJS.ProcessEnv): Promise<number> {
+  const env = { ...from };
   const args = parseRepeatArgs(argv);
   if ("error" in args) {
     console.error(args.error);

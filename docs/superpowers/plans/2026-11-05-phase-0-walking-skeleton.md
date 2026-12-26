@@ -2206,6 +2206,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Some of those change `process.env` while they run,
   as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
   So every script started ahead takes the environment as it was when the first of them started.
+  #874 does the same inside the script:
+  `main` in `src/bdd/repeat.ts` copies the environment it's called with before it does anything else,
+  and the dry run and every run get that copy.
+  `src/bdd/repeat.test.ts` changes the caller's environment after `main` has begun, and checks the run sees none of it.
+  #874 also keeps a fake `npm` from outliving its scenario.
+  `features/support/path.ts` notes the cucumber worker's `PATH` before any step file's `Before` hook runs,
+  and puts it back after every step file's `After` hook has run, whether the scenario passed or failed.
+  `keepPath` in `src/bdd/worker-path.ts` holds that rule, and `src/bdd/worker-path.test.ts` covers it.
   #726 adds `npm run coverage` (`scripts/coverage.ts`, with its logic in `src/coverage/run.ts`).
   It runs `scripts/bdd.ts` with `--tags "not @local"`, as CI does, and any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
   Once the suite ends it reads the coverage each process wrote of the files under `src/`, and writes `reports/coverage-summary.json` in istanbul's json-summary shape: an entry per source file under `src/`, keyed `src/a.ts`, unit tests left out, and the totals as `total`.

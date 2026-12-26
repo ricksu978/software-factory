@@ -4484,6 +4484,8 @@ Feature: Export invoices to CSV
 
     A failed run doesn't stop the runs after it.
 
+    Every run starts with the environment bdd:repeat had when it began, so a variable another scenario sets or changes meanwhile, such as a fake npm put first on PATH, never reaches a later run.
+
     The script names each failed run with its output,
 
     says how many of the n passed,
