@@ -627,12 +627,17 @@ A task that touches one of them follows this section and does not restate it.
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
-   When `/context` also hands `retry` findings for address or open-pr,
+   When `/context` also hands `retry` findings for address,
    such as the note on a merge's turned-down request,
    the stage's agent runs on them first, and CI is read on the head it leaves (PBI 840).
    Green's `retry` beside a `ciWait` holds findings its agent has read already,
    so Green does the same only when `/context` marks them `unread: true`,
    as it does when they hold that note.
+   Open-pr with `retry` findings reads CI on the branch head first, as before every session (#701, below),
+   and its agent runs on them once that CI has finished.
+   An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
+   hands them to the next claim as `retryCarry`, with `tried: 0` when no try is spent,
+   and so does a pr-review claim that ends that way before the review (PBI 840).
    Address's `ciPending` also names `seen`,
    each line thread its attempt read and left open, with the thread's trusted comment count then,
    plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).
@@ -647,7 +652,7 @@ A task that touches one of them follows this section and does not restate it.
    a retry's and a resumed claim's included.
    `pending` there ends the claim with no session,
    through the same `stopped` report with `ciPending` and `reason: "CI pending"`,
-   carrying a retry's spent tries as `retryCarry`.
+   carrying a retry's spent tries, and any findings its session would have been briefed with, as `retryCarry`.
    Every other stage's stop with `ciPending` gives that `reason` too.
    `/checks` answers `failure` as soon as one check fails,
    so on `failure` the cell reads `/ci-checks` too, and a check still pending there counts as `pending`.
@@ -3592,6 +3597,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
     under a drain or a restart being prepared,
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
+    or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
+    or, at open-pr, with tries spent (#701, PBI 840),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
     as `{ tried: 0, findings }` with the note in one finding (PBI 365),
