@@ -26,6 +26,14 @@ const commit = (sha: string, ...parents: string[]) => ({ sha, parents: parents.m
 const b64 = (s: string) => Buffer.from(s).toString("base64");
 
 describe("githubRepoHost", () => {
+  test("prText reads the PR's title and body from GitHub word for word, with a null body as empty (PBI 838)", async () => {
+    const at = (body: string | null) => stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ title: "Add VAT", body }) });
+    const { calls, host } = at("Refs #838\r\n");
+    assert.deepEqual(await host.prText("o/r", 57), { title: "Add VAT", body: "Refs #838\r\n" });
+    assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 57 });
+    assert.deepEqual(await at(null).host.prText("o/r", 57), { title: "Add VAT", body: "" });
+  });
+
   test("cellToken asks for write on contents, pull requests and issues for one repo, and nothing on statuses or checks", async () => {
     const { calls, host } = stubGitHub({ "POST /app/installations/{installation_id}/access_tokens": () => ({ token: "ghs_x", expires_at: "2026-11-06T10:00:00Z" }) });
     assert.deepEqual(await host.cellToken("ricksu978/software-factory"), { token: "ghs_x", expiresAt: "2026-11-06T10:00:00Z" });

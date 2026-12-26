@@ -3107,6 +3107,28 @@ stateDiagram-v2
 
       and the freed WIP slot starts the next item.
 
+      Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
+
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
+
+      CI on the head that has finished starts the agent as before.
+
+      The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
+
+      An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
+
+      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+
+      So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
+
+      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again, unless a <code>dod.md</code> line names a <code>ci:</code> check, when Open PR's agent runs again (PBI 807).
+
+      The wait after Open PR's session counts from when the earlier claim began waiting on the commit,
+
+      unless the read before that session found no CI on it, when it counts afresh from the next read that finds CI still running.
+
+      At Open PR, a check that failed while another still runs counts as CI still running, in the read before its agent runs and in the agent's own reads.
+
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.
@@ -3273,6 +3295,8 @@ stateDiagram-v2
       The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
 
       and records that tier without classifying the change again.
+
+      A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
 
       The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
 
@@ -6471,11 +6495,9 @@ Feature: Export invoices to CSV
 
     so a checkout's file of that name can't replace it.
 
-    It reviews the one PR head its brief names against <code>pr-review.md</code>,
-
-    says for each open thread in its brief whether that head settles it,
-
-    and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    It reviews the one PR head its brief names against <code>pr-review.md</code>, together with the PR's title and body, which the stage reads through the cell API at the start of each round and puts in the brief as the PR's text to review, since the cell has no <code>gh</code>.
+    It says for each open thread in its brief whether that head settles it, and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    A round whose title and body can't be read fails its attempt with a message naming that read, rather than reviewing without them.
 
     An answer the stage can't read gets one restate before the item asks a person:
 
@@ -6508,6 +6530,11 @@ Feature: Export invoices to CSV
     while it may run a single scenario with the repo's tag filter, or a single test file, to check a finding.
 
     With no such result on record, the brief still tells it to run no full suite, since CI runs it on the PR's head (PBI 827).
+    The brief holds the PR's title and body word for word, read through the cell API's <code>GET /pr-text?pr=&lt;n&gt;</code>, so a person's edit between rounds reaches the next brief.
+    They sit in a fenced block, marked as the PR's title and body to review, whose fence is longer than any backtick run in them, and the brief says the cell has no <code>gh</code> and the title and body in the brief are the PR's.
+    The cell API answers a run's own PR only, and turns down any other PR, or a run with no PR, with a 400 before it asks the repo host.
+    A read that still fails after the client's retries fails the attempt before the reviewer is called.
+    One still refused for GitHub's rate limit on the last try stops the attempt instead, as any other call's refusal does (#1167), and spends no retry (PBI 838).
 
     The repo host posts its findings as one review at that commit,
 
@@ -12353,7 +12380,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       One row per commit a cell asked about,
 
-      which starts that commit's 10-minute clock for "no CI ran".</td></tr>
+      which starts that commit's 10-minute clock for "no CI ran".
+
+      The clock starts again, for every commit of the run, when the run's PR is first recorded,
+
+      since CI that runs only on <code>pull_request</code> starts once the PR is open (#701).</td></tr>
 
       <tr><td>event</td>
 

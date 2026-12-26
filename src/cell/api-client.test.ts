@@ -85,7 +85,7 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
-const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold"]);
+const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold", "prText"]);
 test("every report method of the client has a 4xx test through the shared rejected-report handler (#806)", () => {
   const methods = Object.keys(httpCellApi(cfg)).filter((m) => !NOT_REPORTS.has(m)).sort();
   assert.deepEqual(methods, REPORTS.map((r) => r.method).sort(), "a report method of the client has no entry in REPORTS");
@@ -142,6 +142,15 @@ test("lease({ once: true }) tries once, for the renewal loop's own tolerance", a
   assert.deepEqual(await s.api.lease(), { stop: false });
 });
 
+test("#701: checks and ciChecks with { once: true } fail at once on a GitHub error, with one try and no wait", async () => {
+  for (const read of [(s: ReturnType<typeof scripted>) => s.api.checks("abc", { once: true }), (s: ReturnType<typeof scripted>) => s.api.ciChecks!("abc", undefined, { once: true })]) {
+    const s = scripted([502]);
+    await assert.rejects(read(s), /502/);
+    assert.equal(s.tries.length, 1);
+    assert.deepEqual(s.slept, []);
+  }
+});
+
 test("lease passes on restarting from the cell API's reply, so the cell ends at the stage boundary (PBI 301)", async () => {
   const fetch = (async () => json(200, { ok: true, stop: false, restarting: true })) as unknown as typeof globalThis.fetch;
   assert.deepEqual(await httpCellApi(cfg, { fetch }).lease(), { stop: false, restarting: true });
@@ -150,6 +159,29 @@ test("lease passes on restarting from the cell API's reply, so the cell ends at 
 test("lease passes on mainRed from the cell API's reply, so the cell ends its claim before asking for sign-off (PBI 562)", async () => {
   const fetch = (async () => json(200, { ok: true, stop: false, restarting: true, mainRed: true })) as unknown as typeof globalThis.fetch;
   assert.deepEqual(await httpCellApi(cfg, { fetch }).lease(), { stop: false, restarting: true, mainRed: true });
+});
+
+test("prText reads the run's own PR's title and body from GET /pr-text, word for word (PBI 838)", async () => {
+  const urls: string[] = [];
+  const fetch = (async (url: string) => {
+    urls.push(url);
+    return json(200, { title: "Fix `x` — naïve", body: "" });
+  }) as typeof globalThis.fetch;
+  const api = httpCellApi(cfg, { fetch, sleep: async () => {}, log: () => {} });
+  assert.deepEqual(await api.prText(57), { title: "Fix `x` — naïve", body: "" });
+  assert.deepEqual(urls, ["http://cell-api.test/internal/cells/r1/pr-text?pr=57"]);
+});
+
+test("prText is tried again after a 5xx, and a 4xx turns it down at once (PBI 838)", async () => {
+  const s = scripted([503, 400]);
+  await assert.rejects(s.api.prText(57), (e: unknown) => e instanceof Rejected && e.route === "GET /pr-text" && e.status === 400);
+  assert.equal(s.tries.length, 2);
+  assert.equal(s.slept.length, 1);
+});
+
+test("prText turns down an answer that holds no title and body (PBI 838)", async () => {
+  const s = scripted([200]);
+  await assert.rejects(s.api.prText(57), /no title and body/);
 });
 
 test("#1167: the cell API's 503 for GitHub's rate limit on every try ends with RateLimitedCall naming the reset", async () => {

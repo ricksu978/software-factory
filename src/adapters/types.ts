@@ -381,6 +381,8 @@ export interface RepoHost {
     body?: string | null;
   }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
+  /** PBI 838: a PR's title and body as the repo host has them now, word for word, with an empty body as "". */
+  prText(repo: string, prNumber: number): Promise<{ title: string; body: string }>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
   /**
    * PBI 365: commits `files` to `branch` in one commit on top of the branch's head, each file's text its whole new

@@ -1,6 +1,6 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
 import { createSdkMcpServer, query, tool, type AgentDefinition, type Options, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
@@ -78,6 +78,12 @@ export type AgentArgs = {
    */
   interrupt?: AbortSignal;
   /**
+   * #701: the session's CI status tool, which the cell hands an open-pr session. It reads CI on `sha` once and answers
+   * at once, without waiting, sleeping or polling: `pending` while CI there is queued or in progress. A session told
+   * CI is pending ends its claim through CI pending, and the item isn't failed. A call given none has no such tool.
+   */
+  ciStatus?: (sha: string) => Promise<CiStatusAnswer>;
+  /**
    * #1247: the clock a call waits on once its agent's turn has ended while a background command it started still runs,
    * so the cell stops a command still running BACKGROUND_WAIT_MS after the turn ended. setTimeout's when absent.
    */
@@ -88,6 +94,9 @@ export type AgentArgs = {
    */
   onWaiting?: () => void;
 };
+
+/** #701: what the CI status tool answers about CI on `sha`, read once. */
+export type CiStatusAnswer = { sha: string; status: "pending" | "success" | "failure" | "cancelled" | "none" };
 
 /** #1247: how long a call whose agent's turn has ended waits on a background command before the cell stops it. */
 export const BACKGROUND_WAIT_MS = 30 * 60_000;
@@ -110,6 +119,39 @@ export const BACKGROUND_STOPPED = (commands: string[]): string => {
 export const BACKGROUND_WAIT_LINE = `worker: an agent call whose turn has ended waits on the background commands its agent started, reporting progress, and the cell stops one still running ${BACKGROUND_WAIT_MS / 60_000} minutes after the turn ended (#1247)`;
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
+
+/**
+ * #701: the in-process MCP server that holds the CI status tool, and the tool's name as the session sees it. It's
+ * the same `factory` server that holds PBI 636's background_output tool.
+ */
+export const CI_STATUS_SERVER = "factory";
+export const CI_STATUS_TOOL = `mcp__${CI_STATUS_SERVER}__ci_status`;
+
+/** #701: what the CI status tool tells the session. A pending answer says not to wait or ask again. */
+export function ciStatusText(a: CiStatusAnswer): string {
+  if (a.status === "pending") {
+    return `CI on ${a.sha} is pending: a check there is queued or in progress. Don't wait for it, poll it, sleep or ask again. Finish your reply now: the factory ends this claim without failing it and comes back once CI has finished.`;
+  }
+  if (a.status === "none") return `No CI has reported on ${a.sha}.`;
+  return `CI on ${a.sha} has finished: ${a.status}.`;
+}
+
+/**
+ * #701: the CI status tool's handler. It reads the commit the session's checkout is at, asks the cell once, and
+ * answers at once: no wait, sleep or poll.
+ */
+export function ciStatusHandler(ciStatus: (sha: string) => Promise<CiStatusAnswer>, head: () => Promise<string>) {
+  return async () => ({ content: [{ type: "text" as const, text: ciStatusText(await ciStatus(await head())) }] });
+}
+
+const gitHead = (cwd: string) => () => new Promise<string>((ok, fail) =>
+  execFile("git", ["rev-parse", "HEAD"], { cwd }, (e, out) => (e ? fail(e) : ok(out.trim()))));
+
+function ciStatusTool(ciStatus: (sha: string) => Promise<CiStatusAnswer>, cwd: string) {
+  return tool("ci_status",
+    "Reads CI on the commit your checkout is at (HEAD), once, and answers at once with pending, success, failure, cancelled or none. A local commit not pushed yet has no CI, so it answers none. It never waits for CI.",
+    {}, ciStatusHandler(ciStatus, gitHead(cwd)));
+}
 
 /** A script, make target or tool subcommand named for a test suite (PBI 437). */
 const TEST_NAME = /(^|[^a-z0-9])(test|tests|bdd|spec|specs|e2e|cucumber)([^a-z0-9]|$)/i;
@@ -357,13 +399,14 @@ export function agentOptions(a: AgentArgs): Options {
   // start under Docker Desktop, so the egress proxy enforces the allowlist locally. Azure's probe is Task 19 Step 9.
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
   const agents = withBackgroundOutput(factoryAgent(a.agent), a.readBackground !== undefined);
+  // #701 and PBI 636: the call's in-process tools, on one `factory` server, so their answers come from the cell.
+  const factoryTools = [...(a.ciStatus ? [ciStatusTool(a.ciStatus, a.cwd)] : []), ...(a.readBackground ? [backgroundOutputTool(a.readBackground)] : [])];
   // #842: the CLI's `idle`, which tells runAgent when a cell's session is done, reaches the caller only with this set.
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
     env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
     disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}),
     ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}),
-    // PBI 636: the tool that reads the call's background runs, in process, so its answers come from the cell's record.
-    ...(a.readBackground ? { mcpServers: { factory: createSdkMcpServer({ name: "factory", tools: [backgroundOutputTool(a.readBackground)] }) } } : {}) };
+    ...(factoryTools.length ? { mcpServers: { [CI_STATUS_SERVER]: createSdkMcpServer({ name: CI_STATUS_SERVER, tools: factoryTools }) } } : {}) };
 }
 
 /** Folds a call's messages into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */
