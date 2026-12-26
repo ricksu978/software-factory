@@ -28,8 +28,6 @@ export type CloseReason = "completed" | "not_planned" | "duplicate";
 /**
  * What an item's own issue says about its place in the backlog (PBI 520), and, once it's closed, how it was closed
  * where the backlog says (PBI 426). A deleted issue counts as closed, with no labels, and says it was deleted (PBI 579).
- */
-/**
  * #879: a closed issue's read also gives who closed it and when, and the comments on it, so the withdrawal can record the
  * person and the comment they closed it with (src/core/issue-close.ts).
  */

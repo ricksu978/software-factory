@@ -197,6 +197,41 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await row(unlabelled.ext)).state, "Abandoned");
   });
 
+  test("a withdrawal records who closed the issue and the comment they closed it with, whether or not the board read lists it (#879)", async () => {
+    const listed = await held("SignOff");
+    const leftOut = await held("SignOff");
+    const prClosed = await held("InReview", { pr: true });
+    const unlabelled = await held("SignOff");
+    const unread = await held("SignOff");
+    const closedAt = "2026-12-20T10:15:00Z";
+    for (const i of [listed, leftOut, prClosed, unread]) await fake.adapter.close(i.ext);
+    await seed({ externalId: unlabelled.ext, labels: [] });
+    host.prs.find((p) => p.number === prClosed.pr)!.open = false;
+    const read: string[] = [];
+    fake.adapter.readIssue = async (ext) => {
+      read.push(ext);
+      if (ext === unread.ext) throw new Error("502");
+      return { closed: true, labels: ["factory"], closedBy: "maria", closedAt, comments: [{ login: "maria", body: `Dropped ${ext}`, postedAt: closedAt }] };
+    };
+    await db.pool.query("update item set repo = $1", [REPO]);
+    boardReads(() => wholeBoard([listed.ext, prClosed.ext, unlabelled.ext, unread.ext]));
+    const error = console.error;
+    console.error = () => {};
+    try {
+      await poll();
+    } finally {
+      console.error = error;
+    }
+    const recorded = async (id: string) => {
+      const p = (await db.pool.query("select payload from event where item_id = $1 and payload->>'event' = 'withdrawn'", [id])).rows[0]?.payload;
+      return p && [p.to, p.closedBy, p.closeComment];
+    };
+    for (const i of [listed, leftOut, prClosed]) assert.deepEqual(await recorded(i.id), ["Abandoned", "maria", `Dropped ${i.ext}`]);
+    // An issue still open has no close to record, and a failed read never holds the withdrawal up.
+    for (const i of [unlabelled, unread]) assert.deepEqual(await recorded(i.id), ["Abandoned", undefined, undefined]);
+    assert.ok(!read.includes(unlabelled.ext));
+  });
+
   test("a Failed item's issue closing and reopening is kept on the item by the next poll, and the item stays Failed (PBI 474)", async () => {
     const item = await held("Failed");
     const issueClosed = async () => (await db.pool.query<{ issue_closed: boolean }>("select issue_closed from item where id = $1", [item.id])).rows[0].issue_closed;

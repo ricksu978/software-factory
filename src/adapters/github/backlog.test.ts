@@ -337,6 +337,40 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     assert.deepEqual(await adapter.readIssue!("143", "acme/gadgets"), { closed: true, labels, closedAs: "duplicate" });
   });
 
+  test("readIssue names who closed a closed issue and when, with the comments posted around the close (#879)", async () => {
+    const asked: Record<string, any>[] = [];
+    let comments: () => unknown = () => [{ body: "Not needed.", created_at: "2026-12-20T10:15:00Z", user: { login: "maria" } }, { created_at: "2026-12-20T10:15:01Z", user: null }];
+    const client = {
+      async request(route: string, params: Record<string, any> = {}) {
+        if (route.endsWith("/comments")) {
+          asked.push(params);
+          return { data: comments() };
+        }
+        return { data: { number: 7, state: "closed", state_reason: "not_planned", labels: [], closed_by: { login: "maria" }, closed_at: "2026-12-20T10:15:00Z" } };
+      },
+      async graphql() {
+        throw new Error("reads no board");
+      },
+    };
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
+    const close = { closed: true, labels: [], closedAs: "not_planned", closedBy: "maria", closedAt: "2026-12-20T10:15:00Z" };
+    assert.deepEqual(await adapter.readIssue!("7", "acme/gadgets"), {
+      ...close, comments: [{ login: "maria", body: "Not needed.", postedAt: "2026-12-20T10:15:00Z" }, { login: "", body: "", postedAt: "2026-12-20T10:15:01Z" }],
+    });
+    assert.deepEqual(asked, [{ owner: "acme", repo: "gadgets", issue_number: 7, since: "2026-12-20T10:14:00.000Z", per_page: 100 }]);
+    // Comments that can't be read don't hide that the issue is closed.
+    comments = () => {
+      throw new Error("502");
+    };
+    const error = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(await adapter.readIssue!("7", "acme/gadgets"), close);
+    } finally {
+      console.error = error;
+    }
+  });
+
   test("readIssue with no repo given or known throws, and reads no board for it (PBI 520)", async () => {
     const { adapter, pages, rest } = pagedBoard(many(150));
     await assert.rejects(adapter.readIssue!("131", null), /no repo known for issue 131/);

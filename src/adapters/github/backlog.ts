@@ -2,6 +2,7 @@
 // board and the App on an org one. Issue comments, labels and closing always go through the App.
 import { TimedOctokit } from "./timed.ts";
 import { boardKey, githubOctokit, type GitHubRateLimits } from "./rate-limit.ts";
+import { CLOSE_COMMENT_MS, type IssueClose } from "../../core/issue-close.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
@@ -143,7 +144,27 @@ const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "dupl
 const deleted = (): IssueStanding => ({ closed: true, labels: [], deleted: true });
 
 type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
-  state?: string; state_reason?: string | null; labels?: (string | { name?: string })[] };
+  state?: string; state_reason?: string | null; closed_by?: { login?: string } | null; closed_at?: string | null; labels?: (string | { name?: string })[] };
+
+/**
+ * #879: who closed the issue and when, and the comments posted around the close, which are all withdrawalDetail reads.
+ * `since` skips the older ones, so one page holds them on an issue of any length. Comments that can't be read are left
+ * out and logged: how the issue stands matters more than the comment it closed with.
+ */
+async function closeOf(gh: GitHubClient, at: { owner: string; repo: string; issue_number: number }, found: RestIssue): Promise<IssueClose> {
+  const closedBy = found.closed_by?.login;
+  const closedAt = found.closed_at;
+  if (!closedBy || !closedAt) return {};
+  try {
+    const since = new Date(Date.parse(closedAt) - CLOSE_COMMENT_MS).toISOString();
+    const list = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...at, since, per_page: 100 })).data as
+      { body?: string; created_at: string; user?: { login?: string } | null }[];
+    return { closedBy, closedAt, comments: list.map((c) => ({ login: c.user?.login ?? "", body: c.body ?? "", postedAt: c.created_at })) };
+  } catch (e) {
+    console.error(`reading the comments issue ${at.issue_number} in ${at.owner}/${at.repo} closed with failed:`, e);
+    return { closedBy, closedAt };
+  }
+}
 
 export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   if (cfg.owner.type === "user" && !cfg.projectToken) {
@@ -380,7 +401,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       const labels = (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? ""));
       // How a closed issue was closed (PBI 426). An issue closed before GitHub kept a reason has none, and says nothing.
       const reason = closed && CLOSE_REASONS.find((r) => r === found.state_reason);
-      return { closed, labels, ...(reason ? { closedAs: reason } : {}) };
+      return { closed, labels, ...(reason ? { closedAs: reason } : {}), ...(closed ? await closeOf(gh, { owner: o, repo: r, issue_number: Number(externalId) }, found) : {}) };
     },
 
     async openDependencies(externalId, repo) {

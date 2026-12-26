@@ -60,8 +60,8 @@ export type RetroRecord = { stage: string; record: string; detail?: string; clos
  * #879: how the item closed, which the close record carries. `event` is the transition that closed it, such as
  * `withdrawn`, `timed_out` or `dod_verified`, `from` the state it left and `to` the state it reached, Done or Abandoned,
  * and `at` when. `by` says who closed it: a person, for a withdrawal, since only someone closing the item's issue or PR
- * or taking its label off withdraws it, or the factory, for any other move. `login` and `comment` are the person's who
- * closed the issue, and the comment they closed it with, where the withdrawal recorded them (src/core/issue-close.ts).
+ * or taking its label off withdraws it, or for a person's override, whose event is `override`, or the factory, for any
+ * other move. `login` and `comment` are the person's who closed the issue, and the comment they closed it with, where the withdrawal recorded them (src/core/issue-close.ts).
  */
 export type ClosedHow = { event: string; from: string; to: string; at: Date; by: "person" | "factory"; login?: string; comment?: string };
 
@@ -293,6 +293,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * - Each commit whose failed checks were re-run, under CI, with the checks and when.
  * - (PBI 917) Each feature change request, under "Feature change", with when it was made, each file's reason, before
  *   and after, and the owner's decision on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
+ * - (#879) Last, for a closed item, its close record: see closeRecord.
  * A record is named by its run when the item has had more than one.
  * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, each base
  * merge, and the stage transcripts themselves.
@@ -381,17 +382,36 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string): 
       detail: `re-ran ${x.checks.join(", ") || "no checks"} at ${iso(x.requested_at)}`,
     });
   }
+  const close = await closeRecord(c, itemId);
+  if (close) out.push(close);
   return out;
 }
 
 /**
  * #879: the close record of a closed item, the last of the records stageRecords builds for its Retro: under the stage
  * "Close", named "Close record", it carries how the item closed (ClosedHow), read from the item's latest transition to
- * Done or Abandoned, and its detail says the same in words, so the Retro's prompt shows who closed it and how. An item
- * not closed has none.
+ * Done or Abandoned, an operator's override included, and its detail says the same in words, so the Retro's prompt shows
+ * who closed it and how. An item not closed has none.
  */
-export async function closeRecord(_c: pg.Pool | pg.PoolClient, _itemId: string): Promise<RetroRecord | null> {
-  return null;
+export async function closeRecord(c: pg.Pool | pg.PoolClient, itemId: string): Promise<RetroRecord | null> {
+  const e = (await c.query<{
+    actor: string; kind: string; at: Date; payload: { event?: string; from: string; to: string; closedBy?: string; closeComment?: string };
+  }>(
+    `select e.actor, e.kind, e.at, e.payload from event e join item i on i.id = e.item_id
+     where e.item_id = $1 and e.kind in ('transition', 'override') and i.final_stage is not null
+       and i.state in ('Done', 'Abandoned') and e.payload->>'to' = i.state
+     order by e.at desc, e.id desc limit 1`, [itemId],
+  )).rows[0];
+  if (!e) return null;
+  const { from, to, closedBy, closeComment } = e.payload;
+  const event = e.payload.event ?? e.kind;
+  const by = event === "withdrawn" || (e.kind === "override" && e.actor === "human") ? "person" : "factory";
+  const close: ClosedHow = {
+    event, from, to, at: e.at, by, ...(closedBy ? { login: closedBy } : {}), ...(closeComment ? { comment: closeComment } : {}),
+  };
+  const who = by === "factory" ? "The factory closed it"
+    : `Closed by a person${closedBy ? `, ${closedBy}` : ""}${closeComment ? `, with the comment ${JSON.stringify(clip(closeComment))}` : ""}`;
+  return { stage: "Close", record: "Close record", detail: `${event}: the item went from ${from} to ${to} at ${iso(e.at)}. ${who}`, close };
 }
 
 type Verdict = { outcome?: string; lines?: { criterion?: string; reason?: string }[]; flags?: unknown[] };
