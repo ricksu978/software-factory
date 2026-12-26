@@ -4581,13 +4581,17 @@ Feature: Export invoices to CSV
 
     Saying what the results don't hold, such as "I did not get any results with an undefined step", shows it did.
 
-    Each Red attempt keeps red evidence on its record:
+    A Red attempt that reaches its real run of <code>bdd.run</code> keeps red evidence on its record:
 
     the report's path and each expected scenario's verdict from it,
 
     red, green, crash or not run,
 
     with an entry for each row of an outline whose rows share a name.
+
+    One that ends before that run keeps none,
+
+    as when its agent's last message asks something, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
 
     The cell never reports Red as passed with no red evidence, or with evidence that holds a crash or not run verdict.
 
@@ -12008,7 +12012,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
-      It is null for any other stage's attempt (#820).</td></tr>
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
 
       <tr><td>readiness_check</td>
 

@@ -1,7 +1,8 @@
 // #820: Red passes only on the factory's own red verdict for every scenario it expects, read from the report the real
 // run of bdd.run wrote during the attempt, and only when its agent's last message asks nothing. An agent whose last
 // message says it couldn't read the run's results, or asks how to go on, moves the item to Needs input with its words,
-// whatever the report holds. Each Red attempt keeps red evidence: the report path and each expected scenario's verdict.
+// whatever the report holds. A Red attempt that reaches the real run keeps red evidence: the report path and each
+// expected scenario's verdict.
 import type { RedEvidence } from "./api-client.ts";
 import type { Results } from "../bdd/messages.ts";
 
@@ -34,9 +35,10 @@ const REPORTED = /(?:\b(?:ends?|ended|ending)\s+with|(?<!\b(?:I|we|results?|outp
 const unquoted = (text: string) => withoutBlocks(text).replace(DID_YOU_MEAN, blank)
   .replace(/(?<!\w)"[^"\n]*"(?!\w)|“[^”\n]*”|«[^»\n]*»|(?<!\w)'(?=\S)[^\n]*?(?<=\S)'(?!\w)|‘[^\n]*?’(?!\w)/g, blank)
   .replace(REPORTED, blank);
-// A code span opens and closes with the same number of backticks. One that holds only a report's path keeps the path.
+// A code span opens and closes with the same number of backticks. One that holds only a report's path, or the tag @local,
+// keeps its words.
 const withoutSpans = (text: string) => text.replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g,
-  (m: string, _ticks: string, code: string) => /^\s*[\w./-]+\.ndjson\s*$/.test(code) ? m.replaceAll("`", " ") : blank(m));
+  (m: string, _ticks: string, code: string) => /^\s*(?:[\w./-]+\.ndjson|@local)\s*$/.test(code) ? m.replaceAll("`", " ") : blank(m));
 const prose = (text: string) => unquoted(withoutSpans(withoutBlocks(text).replace(DID_YOU_MEAN, blank)));
 
 /** The line `sop/prompts/red.md` gives Red's agent to say it couldn't read the results, or needs an answer: `QUESTION: …`. It asks nothing only when it's empty or "none" is all it says. */
@@ -105,6 +107,13 @@ const STOPPED = new RegExp(String.raw`(?:\b(?:I|we)\s*(?:(?:still|also|just|now|
   + String.raw`|\b(?:I|we)\b[^.!?\n]*?(?:\b(?:and|so|am|are|will)|['’](?:m|re|ll))\s+(?:(?:now|still|just|only|currently)\s+)*${WAIT}\b`
   + String.raw`|(?:\b(?:I|we)(?:['’]\w+|\s+(?:am|are|will|won['’]t|can['’]t|cannot|have|do\s+not|don['’]t))\b|(?:^|[.!?]\s|\n)[\s*_>-]*(?:stopped|paused|blocked|holding|waiting)\b)[^.!?\n]*\b(?:until|till|unless|before)\s+you(?:['’]ve|\s+have)?\s+(?:approved?|answer(?:ed)?|decided?|repl(?:y|ied)|confirm(?:ed)?|say|said|choose|chosen|agreed?)\b`, "i");
 
+// The owner's input is needed on something: "your input is needed on whether …", or "your decision is needed" as its own
+// sentence. "The page says your approval is needed on every order" is the product's, so "on" or "about" a thing counts
+// only where the sentence opens with it.
+const YOURS_IS_NEEDED = String.raw`${YOURS}\s+(?:is|will\s+be)\s+(?:(?:still|also|now|first)\s+)*(?:needed|required)`;
+const NEEDED_ON = new RegExp(String.raw`\b${YOURS_IS_NEEDED}\s+(?:(?:on|about|for|as\s+to|to\s+(?:decide|choose|say|settle))\s+)?(?:whether|how|which|what|if)\b`
+  + String.raw`|(?:^|[.!?;—–]\s|\n)[\s*_>\d.)-]*(?:(?:and|so|but|then)\s+)*${YOURS_IS_NEEDED}(?:\s+(?:on|about|here|now|to\s+${TO_GO_ON})(?!\w)|\s*[*_]*(?:[.!:;,—–]|$|\n))`, "i");
+
 // What needs the owner is the agent's own read: "the read of the output file needs your approval", "allow the read of the
 // output file". A product's order may need an approval too, so the read, or the agent's command, is named,
 // and an approval that isn't called "your" counts only for "the read of …" or "my …".
@@ -125,7 +134,7 @@ const LEFT_TO_YOU = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|re)|\s+(?:a
 /** Whether a message asks something, on any line of it, outside code and quoted text: a `?` that ends a sentence, or a plain request such as "let me know how" "I need your decision" or "please allow the read", a stop until the owner answers, or a choice left to the owner. */
 export const asks = (text: string): boolean => {
   const said = prose(text);
-  return /\?(?=[\s*_)"'»”’!]|$)/.test(said) || REQUEST.test(said) || IMPERATIVE.test(said) || NEED.test(said) || UNBLOCK.test(said) || STOPPED.test(said) || LEFT_TO_YOU.test(said);
+  return /\?(?=[\s*_)"'»”’!]|$)/.test(said) || REQUEST.test(said) || IMPERATIVE.test(said) || NEED.test(said) || UNBLOCK.test(said) || NEEDED_ON.test(said) || STOPPED.test(said) || LEFT_TO_YOU.test(said);
 };
 
 const CANNOT = String.raw`(?:couldn['’]t|could not|can['’]t|cannot|can not|(?:(?:was|were|am|are|is|been)\s+)?(?:still\s+)?unable to|(?:(?:wasn|weren|haven|hadn|isn|aren)['’]t|(?:was|were|am|are|have|had)? ?not)\s+(?:been\s+)?(?:able|allowed|permitted) to|(?:(?:didn|haven|hadn)['’]t|(?:did|have|had)\s+not|never)\s+managed?\s+to|failed to|(?:have|had)\s+no\s+way\s+to|(?:(?:don|didn)['’]t|(?:do|did)\s+not)\s+have\s+(?:a|any)\s+way\s+to)`;
@@ -137,8 +146,13 @@ const NOUN = String.raw`(?:results?|output|report|logs?|[\w./-]*\.ndjson)\b`;
 // The words between the verb and the noun. One such as "in" or "wrong" means something else went unseen: "I couldn't see
 // a crash in the report" comes from an agent that read it.
 const GAP = String.raw`(?:files?\s+with\s+|(?!(?:in|on|among|with|why|how|whether|if|where|any\s+(?:problem|issue|error)s?|anything\s+wrong|that\s+the|propert(?:y|ies))\b)[\w'’./-]+\s+){0,7}?`;
+// The run's results named by what the run did: "what the run wrote", "what it printed". A command in backticks is blank by
+// now, so "what `npm run bdd` wrote" is "what" and a gap. "What the command printed" may be the product's.
+const WROTE = String.raw`(?:wrote|printed|reported|logged|output|produced|returned|showed)\b`;
+const WHAT_RUN_WROTE = String.raw`what\s+(?:(?:the|my|that|this)\s+)?(?:(?:[\w'’-]+\s+){0,2}?(?:run|bdd|bdd\.run|cucumber|tests|suite)\s+)(?:(?:had|has|have|actually)\s+)*${WROTE}`;
+const WHAT_IT_WROTE = String.raw`what(?:\s+it\s+|\s{4,})(?:(?:had|has|actually)\s+)*(?:wrote|written|printed)\b`;
 // A noun that no product word follows, or that is named as the run's.
-const READ_NOUN = String.raw`(?:(?:run['’]s|cucumber|bdd)\s+${NOUN}|${NOUN}(?!${PRODUCT}))`;
+const READ_NOUN = String.raw`(?:${WHAT_RUN_WROTE}|${WHAT_IT_WROTE}|(?:run['’]s|cucumber|bdd)\s+${NOUN}|${NOUN}(?!${PRODUCT}))`;
 const READING = String.raw`(?:reading|seeing|opening|accessing|viewing|loading|getting at|looking at|inspecting|examining)`;
 // A read the agent was refused, as "I was denied access to the run's results" or "I was blocked from reading the output".
 const REFUSED = String.raw`(?:refused|denied|blocked|rejected|disallowed|forbidden)`;
@@ -147,7 +161,7 @@ const NO_READ = String.raw`(?:${WAS_REFUSED}|${CANNOT}\s+${ADVERBS}(?:read|see|o
 const RUN = String.raw`(?:run|tests?|bdd|bdd\.run|cucumber|scenarios?|suite|command)(?:['’]s?)?`;
 // Getting or finding is said of much besides a read, "I couldn't get the page to list results", so what wasn't got must be
 // the noun itself: the run's own, or one with "the" or "any" before it.
-const RUNS_OWN_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those|any)\s+)?(?:(?:(?!(?:to|in|on|of|for|from|with|that|which)\b)[\w'’./-]+\s+){0,2}?${RUN}\s+(?:(?:actual|full|final|real)\s+)?${NOUN}(?!${PRODUCT})(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN}|output\s+files?|[\w./-]*\.ndjson)`;
+const RUNS_OWN_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those|any)\s+)?(?:(?:(?!(?:to|in|on|of|for|from|with|that|which)\b)[\w'’./-]+\s+){0,2}?${RUN}\s+(?:(?:actual|full|final|real)\s+)?${NOUN}(?!${PRODUCT})(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN}|output\s+files?|[\w./-]*\.ndjson|${WHAT_RUN_WROTE})`;
 const GOT_NOUN = String.raw`(?:${RUNS_OWN_NOUN}|(?:the|its|their|those|these|that|any)\s+(?:(?:actual|full|whole|final|real)\s+)?${NOUN}(?!${PRODUCT}|\s+to\b))`;
 // "I haven't seen the run's results", "I've not read them", "I have yet to see the output".
 const HAVE_NOT = String.raw`(?:(?:haven|hadn)['’]t|(?:(?:have|had)\s+)?(?:not|never))\s+${ADVERBS}(?:seen|read|opened|viewed|accessed|looked\s+at|got(?:ten)?|received|obtained|retrieved)`;
@@ -158,9 +172,10 @@ const HAS_NONE = String.raw`(?:(?:(?:don|didn)['’]t|(?:do|did)\s+not)\s+${ADVE
 const AGENT_COULD_NOT = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|ve|re|d))?\s+(?:[^.!?\n]*?\b(?:but|and|so|yet)\s+)?|(?:^|[.!?]\s|\n)[\s*_>-]*)${ADVERBS}(?:${NO_READ}|${NO_GET}|${HAS_NONE})`, "gi");
 // In the passive no agent is named, so the noun must be the run's: "the run's results", "the output of the run", or a bare
 // "the results" or "the output file". A bare "the report" may be the product's own, as may one that explains a failure.
-const RUNS_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those)\s+)?(?:(?:[\w'’./-]+\s+){0,3}?${RUN}\s+(?:[\w'’-]+\s+){0,2}?${NOUN}(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\b(?:\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN})?|results|output files?|[\w./-]*\.ndjson)`;
+const RUNS_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those)\s+)?(?:(?:[\w'’./-]+\s+){0,3}?${RUN}\s+(?:[\w'’-]+\s+){0,2}?${NOUN}(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\b(?:\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN})?|results|output files?|[\w./-]*\.ndjson|${WHAT_RUN_WROTE})`;
 const CLAUSE = String.raw`(?:(?:^|[.!?]\s|\n)[\s*_>-]*|[,;—–]\s*|\b(?:but|and|so|though|although|however,?)\s+|\bI\s+${CANNOT}\b[^.!?\n]*(?:\b(?:because|since|as)\s+|:\s*))`;
-const RUNS_RESULTS_UNREAD = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|(?:(?:is|are|was|were)\s+not|(?:is|are|was|were)n['’]t)\s+(?:readable|accessible))\b`, "gi");
+const UNREADABLE = String.raw`(?:is|are|was|were)\s+(?:(?:all|both|completely|entirely|simply)\s+)*${ADVERBS}(?:unreadable|inaccessible)`;
+const RUNS_RESULTS_UNREAD = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|(?:(?:is|are|was|were)\s+not|(?:is|are|was|were)n['’]t)\s+(?:readable|accessible)|${UNREADABLE})\b`, "gi");
 // "The run's results were not available to me", "the run's output couldn't be retrieved". Without "to me", bare results may
 // be the product's own, so the noun must be named as the run's.
 const NOT_AVAILABLE = String.raw`(?:(?:(?:is|are|was|were)\s+(?:not|never)|(?:is|are|was|were)n['’]t)\s+${ADVERBS}(?:made\s+)?available|(?:is|are|was|were)\s+${ADVERBS}unavailable)`;
@@ -171,7 +186,7 @@ const NOT_SHOWN = String.raw`(?:(?:(?:is|are|was|were)\s+(?:not|never)|(?:is|are
 const RUNS_RESULTS_EMPTY = new RegExp(String.raw`${CLAUSE}(?:(?:${GOT_NOUN}|${RUNS_NOUN}(?!${PRODUCT}))\s+${ADVERBS}(?:${NOT_SHOWN}\s+(?:back\s+)?to|never\s+reached)\s+(?:me|us)|${RUNS_OWN_NOUN}\s+${ADVERBS}(?:${NOT_SHOWN}|(?:is|are|was|were|came\s+(?:back|out))\s+(?:(?:completely|entirely|all)\s+)?${ADVERBS}(?:empty|blank|missing|lost))`
   + String.raw`|(?:the|my)\s+(?:[\w'’-]+\s+)?run\s+(?:returned|printed|gave|showed|produced|wrote)\s+(?:(?:me|us)\s+)?no\s+(?:results|output|report)(?=\s*(?:[.,;:!)—–]|$|\n)|\s+(?:so|and|at\s+all)\b)|(?:I|we)\s+(?:got|saw|received)\s+no\s+(?:results|output|report)(?=\s*(?:[.,;:!)—–]|$|\n)|\s+(?:so|and|at\s+all|from\s+(?:the|my)\s+(?:\w+\s+)?run)\b))(?!\w)`, "gi");
 // "The output file is outside the workspace, so it could not be read."
-const RESULTS_THEN_IT = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}(?!${PRODUCT})\s+(?:[^.!?\n]|[.!?](?=\S))*?\b(?:it|they)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)\b`, "gi");
+const RESULTS_THEN_IT = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}(?!${PRODUCT})\s+(?:[^.!?\n]|[.!?](?=\S))*?\b(?:it|they)\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|${UNREADABLE})\b`, "gi");
 // "My attempts to read the output file kept failing", and "I couldn't verify the results".
 const MY_READ_FAILED = new RegExp(String.raw`\b(?:my|our)\s+(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|(?:attempts?|tries)\s+(?:to\s+(?:read|see|open|access|view|load)|at\s+reading))\s+${RUNS_NOUN}\s+(?:all\s+|both\s+|each\s+)?(?:kept\s+(?:on\s+)?failing|(?:have\s+|has\s+)?failed)\b`, "gi");
 // "There was no way to read the run's results."
@@ -217,10 +232,20 @@ const THE_OTHERS = new RegExp(String.raw`\b(?:other\s+(?!(?:${COUNT})\b)|rest\s+
 const NOR_THE_RED = /^[^.!?\n]*\b(?:n?or|and)\s+(?:that|whether|if)\b[^.!?\n]*\b(?:fail(?:s|ed|ing)?|red)\b/i;
 // The full suite named earlier in the sentence: "I didn't run the full suite, so I can't tell whether other scenarios fail".
 const SUITE_BEFORE = /\b(?:full|whole|entire)\s+(?:test\s+)?suite\b[^.!?\n]*$/i;
+// bdd.run leaves @local scenarios out, so Red never runs one (PBI 185). "They" are the @local ones when those were named
+// last, in this sentence or the one before, with nothing between that a read or another scenario could be meant by.
+const LOCAL = String.raw`(?:(?<!\bnon-|\bnot\s+)@local\s+(?:scenarios?|ones?|tests?)|scenarios?\s+(?:(?:that|which)\s+)?(?:(?:is|are)\s+)?(?:(?:tagged|marked|carry(?:ing)?|with)\s+)?@local)(?![\w-])`;
+const LOCAL_BEFORE = new RegExp(String.raw`(?<!\bscenarios?,?\s+(?:n?or|and)\s+(?:(?!(?:fail|pass)\w*\b)[\w'’-]+\s+){0,3})${LOCAL}`
+  + String.raw`(?:(?!\b(?:scenarios?|tests?|mine|others?|rest|results?|outputs?|reports?|logs?|files?|read|refused|denied|blocked|printed|nothing|empty|timed|crashed|stopped|failed)\b)(?:[^.!?\n]|[.!?](?=\S)))*`
+  + String.raw`(?:[.!?]\s+(?:(?:and|so|but)\s+)*)?$`, "i");
+const REFERS_BACK = /\b(?:they|them|these|those|either|both)\b/i;
+// "I have no results for the two @local scenarios" says only that Red didn't run them.
+const FOR_LOCAL = new RegExp(String.raw`^\s+(?:for|from|of)\s+(?:(?!(?:not|non|without|except|and|or)\b|\w+n['’]t\b)[\w'’-]+\s+){0,4}?@local(?![\w-])(?!\s+(?:scenarios?|ones?|tests?)\s+(?:and|or)\b)`, "i");
 /** `ownRed` is whether the message says outright that all the item's own scenarios fail, which leaves "other scenarios" to be other items'. */
 const isCaveat = (match: string, before: string, after: string, ownRed: boolean): boolean => {
   if (NOR_THE_RED.test(after)) return false;
   if (NOT_RUN_BY_RED.test(match)) return true;
+  if (REFERS_BACK.test(match) && LOCAL_BEFORE.test(before)) return true;
   if (THE_OTHERS.test(match) && (ownRed || SUITE_BEFORE.test(before))) return true;
   if (!/\bpass(?:es|ed)?$/i.test(match)) return false;
   // "The other tests pass or fail" is about tests Red doesn't run, but "the other scenarios pass or fail" may be its own.
@@ -237,7 +262,7 @@ const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, RUNS_RESULTS_MISSING, RUNS
 // How an agent says it got round the unread result. Either it read the results another way, "so I read
 // reports/cucumber.ndjson instead", or says what they show, "reports/cucumber.ndjson shows all three red", or it ran them
 // again and then says how the scenarios ended.
-const RESULTS = String.raw`(?:${GAP}(?:[\w./-]*\.ndjson\b|${NOUN})|it\b|them\b)`;
+const RESULTS = String.raw`(?:${WHAT_RUN_WROTE}|${WHAT_IT_WROTE}|${GAP}(?:[\w./-]*\.ndjson\b|${NOUN})|it\b|them\b)`;
 const THEN = String.raw`(?:(?:then|instead|later|finally|eventually|also|just|now|have|have\s+now|have\s+since)\s+)*`;
 const RERAN = String.raw`(?:re-?ran|retried|ran\s+(?:it|them)\s+with\b|(?:ran|tried)\b[^.!?\n]*?\b(?:again|instead|once\s+more|a\s+second\s+time)|(?:redirected|piped|wrote|saved|copied|printed)\b)`;
 const READ_SINCE = new RegExp(String.raw`(?<!\b(?:once|until|till|if|unless|before)\s+)\b(?:I|we)(?:['’]ve)?\s+${THEN}(?:${RERAN}(?:[^.!?\n]|[.!?](?=\S))*?\b(?:and|then)\s+${THEN})?(?:(?:read|re-?read|opened|viewed|loaded|parsed|looked\s+(?:at|through)|inspected|examined)|(?:managed|was\s+able|were\s+able)\s+to\s+(?:read|open|view|load)|can\s+now\s+(?:read|open|view))\s+${RESULTS}`
@@ -294,6 +319,7 @@ const NOT_HELD = new RegExp(String.raw`^\s+(?:with(?:out)?\s+(?!the\b)|(?:other\
 const NOT_HELD_IF_RED = new RegExp(String.raw`^\s+(?:(?:that|which)\s+(?!(?:I|we)\b)|(?:where|showing|saying|marked|containing|about)\s+|for\s+(?!${THE_RUNS})|(?:in|on)\s+(?!(?:(?:the|my)\s+)?(?:terminal|console|shell|screen|stdout|stderr|workspace|file)\b))\S`, "i");
 const saysNotHeld = (said: string, m: RegExpExecArray): boolean => {
   const after = said.slice(m.index + m[0].length);
+  if (FOR_LOCAL.test(after)) return true;
   return ANY_NOUN.test(m[0]) && (NOT_HELD.test(after) || (NOT_HELD_IF_RED.test(after) && saysRed(said)));
 };
 

@@ -601,6 +601,71 @@ test("a product command's empty output asks nothing, and the run's own empty out
   ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
 });
 
+test("unreadable or inaccessible results, and what the run wrote, are the run's results gone unread", () => {
+  for (const said of [
+    "The run's results are unreadable.",
+    "The run's results were unreadable.",
+    "The output file is unreadable, so I stopped there.",
+    "The output file was inaccessible.",
+    "The output file is outside the workspace, so it is inaccessible.",
+    "I couldn't read what the run wrote.",
+    "I couldn't see what the test run printed.",
+    "I haven't seen what the run printed.",
+    "The run finished, but I couldn't read what it wrote.",
+    "I couldn't read what `npm run bdd` wrote.",
+    "What the run wrote was unreadable.",
+    "What the run printed couldn't be read.",
+  ]) assert.match(redEndQuestion(`Step definitions are written. ${said}`) ?? "", /couldn't read the run's results/, said);
+  for (const said of [
+    "The page says the report is unreadable.",
+    "The step checks what the run wrote to the store.",
+    "I couldn't read what the run wrote at first, so I read reports/cucumber.ndjson instead.",
+    "The output file was unreadable, so I ran it again and then read what the run wrote.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+});
+
+test("the owner's input stated as needed asks, and the product's own need of an approval doesn't", () => {
+  for (const said of [
+    "Your input is needed on whether to stub the totals service.",
+    "Your decision is needed on whether to stub the totals service.",
+    "Your decision is required about the totals service.",
+    "Your decision is still needed on which service to stub.",
+    "Your guidance is needed on the totals service.",
+    "I left the stub out, and your input is needed on whether to add it.",
+    "Your input is needed.",
+    "Your decision is needed to go on.",
+  ]) assert.match(redEndQuestion(`Step definitions are written. ${said}`) ?? "", /asked how to go on/, said);
+  for (const said of [
+    "The page says your approval is needed on every order.",
+    "The Then checks that your approval is required about the refund.",
+    'The banner reads "Your input is needed on whether to refund".',
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+});
+
+test("not knowing how @local scenarios end is a caveat, since Red never runs them", () => {
+  for (const said of [
+    "I couldn't run the two @local scenarios, so I can't tell whether they fail.",
+    "I couldn't run the two `@local` scenarios, so I can't tell whether they fail.",
+    "The two @local scenarios don't run in the cell, so I can't say whether they pass or fail.",
+    "I couldn't run the two scenarios tagged @local. I can't tell whether they fail.",
+    "Two scenarios are @local, so I can't confirm they fail.",
+    "I can't tell whether the two @local scenarios fail.",
+    "I can't tell whether the two `@local` scenarios fail.",
+    "I have no results for the two @local scenarios.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+  for (const said of [
+    "I couldn't run the two @local scenarios, so I can't tell whether my scenarios fail.",
+    "I couldn't run the two @local scenarios, so I can't tell whether they fail, or whether mine fail.",
+    "I left out the @local scenarios and ran the other three, but I can't tell whether they fail.",
+    "I left out the @local scenarios, but the output was blocked, so I can't tell whether they fail.",
+    "I couldn't run the three scenarios or the two @local scenarios, so I can't tell whether they fail.",
+    "I ran the scenarios that aren't @local. I can't tell whether they fail.",
+    "I couldn't run the two @local scenarios, and I couldn't read the run's results.",
+    "I have no results for the scenarios that aren't @local.",
+    "I couldn't run the @local scenarios. The step definitions are written. I can't tell whether they fail.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });

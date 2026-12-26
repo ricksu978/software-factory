@@ -153,7 +153,7 @@ export type StageReport = {
   /** PBI 545: set on an address attempt, each tool call its agent was denied, empty when none was. */
   deniedTools?: DeniedCall[];
   /**
-   * #820: set on a Red attempt, the red evidence it keeps: the report path the real run of bdd.run wrote during the
+   * #820: set on a Red attempt that reached its real run, the red evidence it keeps: the report path the real run of bdd.run wrote during the
    * attempt, and each expected scenario's verdict from it, `not run` for one with none.
    */
   redEvidence?: RedEvidence;
