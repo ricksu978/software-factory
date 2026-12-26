@@ -1826,6 +1826,11 @@ A task that touches one of them follows this section and does not restate it.
       The engine wraps it in `PushFailed` as any failed push (#634),
       and the claim ends with the attempt's failed report.
       A failure GitHub didn't answer, such as a `NetworkError` or a fence that fired, is rethrown as it is.
+      Before the second push it runs the fence's `beforeRetry`, the engine's lease check.
+      `knownTip` is the engine's pushed tip:
+      when the fetched branch no longer holds it, someone removed that commit,
+      so the step merges and pushes nothing and its `PushFailure` has `dropped` set.
+      `onTaken` hands the engine a remote commit once it's merged in, which becomes the pushed tip.
       The step returns the commit the branch on GitHub then points at, HEAD or the merge,
       which the engine keeps as the pushed tip (#614).
       A commit the step took in may edit a locked feature file,
@@ -1838,14 +1843,17 @@ A task that touches one of them follows this section and does not restate it.
       A branch that moves once more fails the attempt as a failed push, and no PR opens.
       `CellDeps.onPush` is told each `push` and `integrate` event,
       and `CellDeps.pushIntegration: false` turns the integration off, as the replay of #680 and #634's and #259's scenarios do.
-      The push-path guard, `src/cell/push-path.test.ts`, reads every file under `src/cell` but the tests and its own reader `src/cell/push-path.ts`.
+      The push-path guard, `src/cell/push-path.test.ts`, reads every file under `STAGE_AND_CELL_CODE` but the tests and its own reader `src/cell/push-path.ts`.
+      Those folders are `src/cell` and the shared ones the cell runs code from:
+      `src/agent`, `src/bdd`, `src/config`, `src/core`, `src/gate`, `src/policy` and `src/risk`.
       Comments blanked, it fails on any line outside `src/cell/push.ts` that runs `git push`,
       calls a git helper's `push` or `pushRef`,
-      or calls GitHub's API to create or move a ref.
+      or calls GitHub's API to create or move a ref or to write a commit to a branch.
     - **A self-review retry reuses a passed review (#713).**
       Once the self-reviewer answers APPROVED,
-      the attempt records `passedReview` `{ attempt, sha, scenarioNotes, ref? }` on its reports,
-      `sha` being HEAD before the push.
+      the attempt records `passedReview` `{ attempt, sha, scenarioNotes, ref?, tip? }` on its reports,
+      `sha` being HEAD before the push and `tip` the pushed tip when the push failed.
+      A retry whose branch no longer holds `tip` reviews again, and an attempt whose push failure is `dropped` keeps no review.
       Each claim clones the branch from GitHub into a new checkout,
       so when the push fails the attempt keeps `sha` on GitHub first,
       through `keepReviewed` in `src/cell/push.ts`:
