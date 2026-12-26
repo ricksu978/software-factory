@@ -1833,6 +1833,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
   });
+  // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
+  // does. It commits nothing when the lock held. True when it restored one.
+  const restoreOutsideEdit = async (): Promise<boolean> => {
+    const restored = ctx.lockSha && ctx.lockedFiles.length ? await restoreLock(dir, ctx.lockSha, ctx.lockedFiles) : [];
+    if (!restored.length) return false;
+    await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+    restoredNote(restored, []);
+    return true;
+  };
   // #1132: the commits it adds lose any skip-CI marker in their messages first, so CI runs on them, and it returns the
   // commit GitHub's branch points at afterwards, whose SHA then differs from the head the caller read before.
   const push = async (): Promise<string> => {
@@ -1866,11 +1875,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     pushedTip = tip;
     // #713: a commit the push step took in may have edited a locked feature file, and no keepLock ran since. The file is
     // put back in a commit of its own, as keepLock does, and pushed, so no push leaves such an edit at the branch's head.
-    while (tip !== head && ctx.lockSha) {
-      const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
-      if (!restored.length) break;
-      await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
-      restoredNote(restored, []);
+    while (tip !== head && await restoreOutsideEdit()) {
       await guard();
       await afterReset(once);
       pushedTip = tip;
@@ -3285,6 +3290,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       console.log(`self-review attempt ${attempt} reuses attempt ${reused.attempt}'s passed review at ${reused.sha.slice(0, 7)}, so it asks the self-reviewer nothing and pushes again`);
       scenarioNotes = reused.scenarioNotes;
       if (current) Object.assign(current, { scenarioNotes, passedReview: reused });
+      // The claim's clone may hold someone's commit that edits a locked feature file. The push restores one only when it
+      // took a commit in itself, so it's put back here, before the push, as keepLock does before a fresh review's push.
+      await restoreOutsideEdit();
       await push();
       // The claim's setup ran before the reviewed commit was taken in. It runs again after the push, so once for both that
       // commit and any the push took in, and a setup that fails leaves the reviewed commit on the branch.

@@ -4284,6 +4284,34 @@ describe("runCell", () => {
     for (const c of [taken, sha]) assert.throws(() => git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`));
   });
 
+  test("a retry that reuses a passed review restores a locked feature file its clone holds an outside edit to, before self-review passes (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    const landed = landOther(h, FEATURE, "@pbi-482\nFeature: Edited elsewhere\n");
+    const dir = join(h.root, "retry");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, dir);
+    git(dir, "config", "user.email", "c@example.com");
+    git(dir, "config", "user.name", "c");
+    Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+    // Every head the branch on GitHub had after a push, and the one it had as self-review passed.
+    const lock = git(h.origin, "show", `${h.lockSha}:${FEATURE}`);
+    const own = h.deps.git;
+    const pushed: string[] = [];
+    h.deps.git = { ...own, push: async (f) => { await own.push(f); pushed.push(git(h.origin, "show", `${BRANCH}:${FEATURE}`)); } };
+    let atPass = "";
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (r) => {
+      if (r.stageId === "self-review" && r.status === "passed") atPass = git(h.origin, "rev-parse", BRANCH);
+      return stage(r);
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0, "the retry reviewed again");
+    assert.equal(git(h.origin, "show", `${atPass}:${FEATURE}`), lock, "self-review passed with the locked feature file edited");
+    assert.equal(pushed[0], lock, "the first push left the edit at the branch's head");
+    for (const c of [sha, landed]) git(h.origin, "merge-base", "--is-ancestor", c, atPass);
+    assert.match(selfReviewsPassed(h)[0].message, /The factory undid an edit to/);
+  });
+
   /** Runs `land` as each of open-pr's Definition of Done verdicts are stored, and returns the commits they checked. */
   const duringDod = (h: ReturnType<typeof harness>, land: (n: number) => void) => {
     const checked: string[] = [];
