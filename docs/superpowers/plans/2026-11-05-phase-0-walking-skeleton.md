@@ -589,6 +589,9 @@ A task that touches one of them follows this section and does not restate it.
    The control plane polls the checks on each sha it has been asked about,
    and on every merge commit.
    A sha with no checks reported 10 minutes after the control plane first saw it returns `none`.
+   Those 10 minutes start again when the run's PR is first recorded through `POST /pr` (#701),
+   since open-pr reads CI before its PR is open and CI that runs only on `pull_request` starts once it is.
+   Recording the PR again doesn't start them again.
    A sha CI failed on returns each failed check's name and URL,
    and the last 100 lines of the log of each of the first 5 (`LOGGED_CHECKS`),
    read by the control plane,
@@ -618,7 +621,8 @@ A task that touches one of them follows this section and does not restate it.
    the commit, when the stage began waiting on it,
    and the `ci_pending_minutes` it waits under, from the run's pinned config (PBI 853).
    The next claim's `GET /context` hands it back as `ciWait: { stageId, sha, since }`,
-   and the stage goes on from that read without its agent running again:
+   and the stage goes on from that read without its agent running again,
+   except after an open-pr stop before its summary was done (#701, below):
    open-pr opens no PR,
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
@@ -633,6 +637,72 @@ A task that touches one of them follows this section and does not restate it.
    so address runs the PR addresser again with only those threads in its brief,
    and resolves the threads the earlier claim fixed along with its answers.
    A `ciWait` without `seen` passes as before.
+   Since #701 open-pr reads `/checks` once on the branch head on GitHub before every attempt's agent session,
+   a retry's and a resumed claim's included.
+   `pending` there ends the claim with no session,
+   through the same `stopped` report with `ciPending` and `reason: "CI pending"`,
+   carrying a retry's spent tries as `retryCarry`.
+   Every other stage's stop with `ciPending` gives that `reason` too.
+   `/checks` answers `failure` as soon as one check fails,
+   so on `failure` the cell reads `/ci-checks` too, and a check still pending there counts as `pending`.
+   A `/ci-checks` that can't be read leaves the `failure` as it is.
+   A read before the session that fails on a network or GitHub error on every try counts as `pending` too,
+   as the read after the session does (#1150),
+   so it ends the claim with no session.
+   When the read before the session is refused or fails in any other way,
+   the cell asks `prState` if the run has a PR,
+   and a PR that has merged or closed ends the attempt, saying so.
+   A lost lease, a stop or a refusal for GitHub's rate limit (#1167) ends the attempt with no session, as on any call.
+   Otherwise the cell logs the failed read and starts the session anyway.
+   When that read answers `cancelled` and the branch on GitHub has moved on to another commit,
+   the attempt ends through `ci_superseded` with no session, charging no retry (#423).
+   `cancelled` with the branch still on the commit starts the session, as `success`, `failure` and `none` do.
+   When the cell's head isn't the branch head it knows is on GitHub, as after its base merge,
+   it restores any changed locked feature file and pushes that head before the read,
+   so CI there answers `pending` and the claim ends with no session.
+   Once the wait on that head has passed `ci_pending_minutes`,
+   CI still running there asks the pending-CI question with no session,
+   and CI that has finished starts the session.
+   A re-run an earlier claim asked for on that head (#974) counts as `pending` until every re-run check shows its new run finished.
+   The cell skips the read, and starts the session,
+   when CI already failed on that head in this run,
+   or with `holdClaimOnPendingCi`.
+   CI is read again after the session, since a check may be re-run while it runs.
+   The session gets `ciStatus` in its `AgentArgs`, served as the `ci_status` tool of an in-process MCP server,
+   and its brief says to use that tool and never wait on CI.
+   The tool takes the commit the session's checkout is at.
+   When that is the branch head the cell knows is on GitHub, it reads `/checks` once and answers at once with the status.
+   A `failure` while `/ci-checks` still lists a pending check is answered as `pending`, as in the read before the session.
+   For any other commit, such as a local one not pushed yet, it answers `none` without reading `/checks`.
+   The tool tries each read once, with none of the waits between tries other calls get,
+   so a read that fails in the tool is the tool call's error at once, which the session sees.
+   It doesn't count as `pending` and doesn't end the claim.
+   A session told `pending` ends the claim as the read before the session does, whatever it replied.
+   Both stops come before open-pr's summary is done,
+   so their `ciPending` carries `sessionAgain: true`, and the next claim's `ciWait` hands it back.
+   A claim that ends its wait at open-pr with no PR body written in it, by either stop or by the read before the Definition of Done check,
+   also carries `results: { selfReviewRounds, scenarios }`, in the shapes `pr` holds them,
+   on `ciPending` or on the pending-CI question's `pendingCi`.
+   The next claim takes them up before it writes the PR body,
+   so the body still states the self-review rounds and each scenario's red and green result.
+   The claim leaves `results` out when it holds none.
+   A `ciWait` with `sessionAgain` doesn't take the shortcut above, even with the PR open:
+   the next claim runs open-pr's agent session, its Definition of Done check and the PR body update again,
+   since none of them has run on that head yet.
+   The read after that session keeps the wait's `since`, so the cap counts from when open-pr began waiting,
+   unless the read before the session answered `none`.
+   No CI had run on the head then, so the cell drops the earlier claim's wait,
+   and the cap counts afresh from the first read that answers `pending` after it.
+   A session told `pending` on that head keeps the wait's `since` too, with the same exception,
+   and once the cap has passed, the claim asks the pending-CI question instead of ending with `CI pending`.
+   That question's `pendingCi` carries `sessionAgain: true` as well,
+   so the `ciWait` of the claim after the answer runs the session again too.
+   So does the `ciPending` of a claim that finds there that a person cancelled the run, within its hour (#1040).
+   A wait open-pr ended on its read after the session has no `sessionAgain`,
+   and neither has a question that read asked.
+   Such a wait takes the shortcut as before,
+   unless a `dod.md` line names a `ci:` check, when the next claim runs open-pr's agent session again (PBI 807).
+   The worker prints `OPEN_PR_CI_CHECK_LINE` once as it starts, from `src/worker/start-lines/701.ts`, as #701's live evidence.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.
    A pass holds for that commit alone:
@@ -710,7 +780,8 @@ A task that touches one of them follows this section and does not restate it.
    `{ stageId, sha }`, the stage whose attempt was open and the commit CI stayed pending on,
    and at address the `fixed` and `seen` threads its wait names, as `ciPending` does,
    and the `rerun` the waiting claim had asked for on that commit, as `ciPending.rerun` carries it (#974),
-   so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes.
+   so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes,
+   and `sessionAgain: true` when open-pr asked before its summary was done, with `results` as `ciPending` carries it (#701).
    A question about cancelled CI names none.
    The control plane keeps it in `question.pending_ci` (migration 033),
    moves the run's `next_stage` to that stage, pr-review included, as `ci_pending` does,
@@ -3450,7 +3521,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
-    `{ stageId, sha, fixed?, seen? }` on the pending-CI question,
+    `{ stageId, sha, fixed?, seen?, rerun?, sessionAgain?, results? }` on the pending-CI question,
     the wait the first claim after its answer takes up as its `ciWait`,
     and null on every other.
   - `main_break` and `run.waits_on_branch text`,
@@ -6393,6 +6464,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   which `decide` writes in Task 15 and `/context` returns as `decision.kind`,
   and `check_watch(run_id, sha, first_asked_at)`,
   which starts each sha's 10-minute clock.
+  `POST /pr` starts the clock again for every sha of the run when it first records the run's PR (#701).
   `/context` returns `decision.kind` `unlocked` instead,
   with the override's reason as `text`,
   when the item's latest `unlock_scenarios` override in this run is newer than the run's last decided question (PBI 358).
@@ -6507,6 +6579,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The first request for a sha records it in `check_watch`,
     which starts its 10-minute `none` clock,
     and `none` from the host reads as `pending` until then.
+    The first `POST /pr` that records the run's PR sets `first_asked_at` to its own time on each of the run's rows,
+    so the clock starts again from there (#701).
     A sha that `RepoHost.onBranch` doesn't place on the run's branch gets 400,
     and so does one it places on main,
     since the branch starts from main and main's commits are its ancestors too.
@@ -8908,7 +8982,7 @@ from spec §6 rows 1 to 7:
   - **Open PR.**
     The PR body contains `Refs #482` and never `Closes`,
     and lists each `dod.md` criterion as a `- [ ]` line,
-    `POST /pr` comes before the first `GET /checks`,
+    `POST /pr` comes before the last `GET /checks`, the read after the session (#701),
     and `requestReviewers` is called once with `config.reviewers`,
     after the last `postReview` and before pr-review's `/stage passed`.
     On a repo host with no review methods it is called at the end of open-pr instead,

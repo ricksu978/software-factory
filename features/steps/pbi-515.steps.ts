@@ -72,6 +72,8 @@ type Running = {
   /** How many rules the commit's role held when the checks were set running: a later rule naming one ends it. */
   rulesAt: number;
   done: boolean;
+  /** #701: the checks start running only once the claim's first open-pr session has started. */
+  afterOpenPrSession?: boolean;
 };
 type Answer = { claim: number; sha: string; status: string; at: number };
 type Saved = Pick<CellCtx, "checks" | "apiExtra" | "now" | "sleep">;
@@ -122,9 +124,15 @@ function shaNow(world: object, label: string): string | null {
 /** The checks still running on the commit `r` names: none once CI on it finished or a later rule says how each ended. */
 function stillRunning(world: object, r: Running): Map<string, string> {
   if (r.done) return new Map();
+  if (r.afterOpenPrSession && !openPrSessionStarted(world)) return new Map();
   const role = ci292(world).roles.get(r.label);
   const later = role ? (ci292(world).rules.get(keyOf(role)) ?? []).slice(r.rulesAt) : [];
   return new Map([...r.checks].filter(([name]) => !later.some((x) => x.name === name)));
+}
+
+/** #701: whether an open-pr agent session, the stage's own prompted call, has started in any claim of the run. */
+export function openPrSessionStarted(world: object): boolean {
+  return cell(world).agentCalls.some((a) => a.stage === "open-pr" && a.mode === "cell" && !a.prompt.startsWith("# Definition of Done"));
 }
 
 function runningOn(world: object, sha: string): Map<string, string> {
@@ -255,9 +263,13 @@ export function beginNextClaim(world: object) {
 
 // ---- the first claim, ended while CI still ran ----
 
-/** Runs the first claim, with the check "ci" running on the commit `label` names, whatever its cell ends on. */
-async function firstClaim(world: object, label: string) {
+/**
+ * Runs the first claim, with the check "ci" running on the commit `label` names, whatever its cell ends on. Open-pr's
+ * push starts CI once its session has run: before it, #701's read finds CI on the commit finished, so the session starts.
+ */
+async function firstClaim(world: object, label: string, openPr = false) {
   setRunning(world, label, [["ci", RUNNING_URL]]);
+  if (openPr) for (const r of mine(world).running.values()) r.afterOpenPrSession = true;
   pr128(world);
   prepare(world);
   await runTheCell(world);
@@ -300,7 +312,7 @@ function addresserFixIs(world: object, label: string) {
 Given(/^open-pr (?:pushed|began waiting on CI for) the PR's first head "([^"]+)" and ended its claim while CI on it was still running$/, LONG,
   async function (label: string) {
     headIs(this, label);
-    await firstClaim(this, label);
+    await firstClaim(this, label, true);
   });
 
 Given(/^address (?:pushed|began waiting on CI for) the commit "([^"]+)" and ended its claim while CI on it was still running$/, LONG,
@@ -316,8 +328,10 @@ Given("the PR addresser's fix {string} was pushed and pr-review ended its claim 
 
 // ---- CI on the commit ----
 
-Given(/^the check "([^"]+)" is still running on "([^"]+)" when (?:open-pr|address|pr-review) reads CI on it$/, function (check: string, label: string) {
+// #701: open-pr's read here is the one after its push, so the check starts running once its session has run.
+Given(/^the check "([^"]+)" is still running on "([^"]+)" when (open-pr|address|pr-review) reads CI on it$/, function (check: string, label: string, stage: string) {
   setRunning(this, label, [[check, RUNNING_URL]]);
+  if (stage === "open-pr") mine(this).running.get(label)!.afterOpenPrSession = true;
 });
 
 export function reportTable(world: object, label: string, table: DataTable): [string, string][] {

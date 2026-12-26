@@ -142,6 +142,15 @@ test("lease({ once: true }) tries once, for the renewal loop's own tolerance", a
   assert.deepEqual(await s.api.lease(), { stop: false });
 });
 
+test("#701: checks and ciChecks with { once: true } fail at once on a GitHub error, with one try and no wait", async () => {
+  for (const read of [(s: ReturnType<typeof scripted>) => s.api.checks("abc", { once: true }), (s: ReturnType<typeof scripted>) => s.api.ciChecks!("abc", undefined, { once: true })]) {
+    const s = scripted([502]);
+    await assert.rejects(read(s), /502/);
+    assert.equal(s.tries.length, 1);
+    assert.deepEqual(s.slept, []);
+  }
+});
+
 test("lease passes on restarting from the cell API's reply, so the cell ends at the stage boundary (PBI 301)", async () => {
   const fetch = (async () => json(200, { ok: true, stop: false, restarting: true })) as unknown as typeof globalThis.fetch;
   assert.deepEqual(await httpCellApi(cfg, { fetch }).lease(), { stop: false, restarting: true });

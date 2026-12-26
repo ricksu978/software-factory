@@ -14,6 +14,10 @@
 //   reads CI as the harness has it. Every try is logged with the claim, the stage the cell had last reported started,
 //   the clock, and which call of the cell's it belonged to. A failing try still counts as a read of CI on the commit:
 //   PBI 515's "began waiting on it" and PBI 550's "Green's gate pushed" read it so.
+// - #701's read before open-pr's session. Open-pr reads CI on the branch head before its first session, while the
+//   scenarios here are about the read after its push. Until an open-pr session has started in the run, in any claim, a read at
+//   open-pr reads CI as the harness has it and isn't logged as a try, so plans and counts start at the read after the
+//   session, and a check "still running" on the PR's first head starts running once the session has run (PBI 515's).
 // - "The cell's tries" are the tries of one call. A plan for "the cell's tries" or "the first claim's tries" holds in the
 //   first claim, "the next claim's tries" in the second, "in every claim" in all of them, and "from <time> on" whenever
 //   the clock has reached that time. "The first (two) time(s)" counts the tries at the commit in the claim.
@@ -48,7 +52,7 @@ import { ctx as pr128, raise } from "./pbi-128.steps.ts";
 import { ctx as ci292, checksAt, namesWord } from "./pbi-292.steps.ts";
 import { ctx as ctx259, isPbi259 } from "./pbi-259.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
-import { beginNextClaim, minutesAfter, mine as mine515, pbi515, prepare as prepare515, setRunning } from "./pbi-515.steps.ts";
+import { beginNextClaim, minutesAfter, mine as mine515, openPrSessionStarted, pbi515, prepare as prepare515, setRunning } from "./pbi-515.steps.ts";
 import { enter550 as begin550, m389, mine as mine550, prepare as prepare550, setCi } from "./pbi-550.steps.ts";
 import { pbi389 } from "./pbi-389.steps.ts";
 import { assertRecordedAs, isPbi1320 } from "./pbi-1320.steps.ts";
@@ -80,11 +84,13 @@ type Mine = {
   /** Whether the run is on PBI 550's harness, for Green's gate. */
   green: boolean;
   prFails: boolean;
+  /** #701: whether an open-pr session has started in an earlier claim of the run, since each claim logs its own agent calls. */
+  openPrSession: boolean;
 };
 
 function mine(world: object): Mine {
   const w = world as { pbi1150?: Mine };
-  w.pbi1150 ??= { plans: [], planned: null, tries: [], callIds: 0, claim: 1, claims: [], subject: null, green: false, prFails: false };
+  w.pbi1150 ??= { plans: [], planned: null, tries: [], callIds: 0, claim: 1, claims: [], subject: null, green: false, prFails: false, openPrSession: false };
   return w.pbi1150;
 }
 
@@ -171,6 +177,8 @@ function wrap(world: object) {
       const callId = ++m.callIds;
       if (!m.green) checksAt(world, sha); // gives the commit its PBI 292 role the first time CI is asked about it
       shareLabels(world);
+      // #701: open-pr's read before its first session isn't one of the tries the scenarios plan or count.
+      if (!m.green && run.stage === "open-pr" && !m.openPrSession && !openPrSessionStarted(world)) return inner(sha);
       return withRetries("GET /checks", async () => {
         shareLabels(world);
         const n = m.tries.filter((t) => t.claim === m.claim && t.sha === sha).length;
@@ -224,6 +232,7 @@ function readyNext(world: object) {
   const m = mine(world);
   const run = cell(world);
   if (m.claims.at(-1) !== run.calls) m.claims.push(run.calls);
+  m.openPrSession ||= openPrSessionStarted(world);
   m.claim++;
   if (!m.green) beginNextClaim(world);
   wrap(world);
@@ -354,6 +363,8 @@ Given("CI has passed on {string} by the next claim", function (label: string) {
 
 Given(/^the check "([^"]+)" is still running on "([^"]+)" when the (?:next|first) claim reads CI on it$/, function (check: string, label: string) {
   setRunning(this, label, [[check, "https://github.com/acme/widgets/actions/runs/7000"]]);
+  // #701: on the PR's first head, the read meant is the one after open-pr's push, so the check runs once its session has.
+  if (ci292(this).roles.get(label)?.kind === "head") mine515(this).running.get(label)!.afterOpenPrSession = true;
 });
 
 // ---- When ----
