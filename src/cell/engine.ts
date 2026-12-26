@@ -3218,8 +3218,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
    * branch on GitHub. True when HEAD is then that commit, or that commit merged with the branch's commits on GitHub
    * since, as the shared push step's integration would merge them. False, so the stage reviews again, when the attempt
    * kept no side ref, the ref is gone or moved, the checkout holds work of its own, uncommitted or as commits beyond
-   * the branch head the claim cloned, the merge would clash, or someone has since removed a commit from the branch that
-   * the reviewed commit holds.
+   * the branch head the claim cloned, the merge would clash, or the branch no longer holds the last commit the
+   * failed attempt knew it held, since someone removed it.
    */
   const takeReviewed = async (r: PassedReview): Promise<boolean> => {
     if (r.sha === await git.head()) return true;
@@ -3235,9 +3235,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       console.log(`self-review's side ref ${r.ref} is at ${at.slice(0, 7)}, not attempt ${r.attempt}'s reviewed ${r.sha.slice(0, 7)}, or clashes with the branch, so self-review reviews again`);
       return false;
     }
-    // The side ref's history holds `tip`, so the fetch above brought it even when the branch dropped it.
-    if (r.tip && !await git.holds("HEAD", r.tip)) {
-      console.log(`the branch on GitHub no longer holds ${r.tip.slice(0, 7)}, which attempt ${r.attempt}'s reviewed ${r.sha.slice(0, 7)} would put back, so self-review reviews again`);
+    // The side ref holds `tip` unless the failed push itself had taken `tip` in from GitHub. When this fresh clone then
+    // lacks `tip`, git can't answer and `holds` throws, which means the branch no longer holds it either.
+    if (r.tip && !await git.holds("HEAD", r.tip).catch(() => false)) {
+      console.log(`the branch on GitHub no longer holds ${r.tip.slice(0, 7)}, which it held when attempt ${r.attempt}'s push failed, so self-review reviews again`);
       return false;
     }
     // A fast-forward when the branch on GitHub didn't move since, else a merge of its new commits.

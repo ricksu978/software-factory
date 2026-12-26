@@ -4229,6 +4229,25 @@ describe("runCell", () => {
     git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
     return git(other, "rev-parse", "HEAD");
   };
+  test("a retry reviews again when the commit the failed push took in was removed from the branch and its clone lacks it (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    // Attempt 1's first push took this commit in and its second was rejected, so the side ref doesn't hold it.
+    const taken = landOther(h, "taken.txt", "taken\n");
+    assert.equal(dropLast(h).dropped, taken);
+    h.deps.ctx.passedReview!.tip = taken;
+    const dir = join(h.root, "retry");
+    // A plain clone of a local path copies the removed commit too, unlike a clone from GitHub.
+    git(h.root, "clone", "-q", "--no-local", "-b", BRANCH, h.origin, dir);
+    git(dir, "config", "user.email", "c@example.com");
+    git(dir, "config", "user.name", "c");
+    assert.throws(() => git(dir, "cat-file", "-e", taken), "the clone holds the removed commit, so this test proves nothing");
+    Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    for (const c of [taken, sha]) assert.throws(() => git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`));
+  });
+
   /** Runs `land` as each of open-pr's Definition of Done verdicts are stored, and returns the commits they checked. */
   const duringDod = (h: ReturnType<typeof harness>, land: (n: number) => void) => {
     const checked: string[] = [];
