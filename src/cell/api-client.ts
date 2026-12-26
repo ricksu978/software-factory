@@ -101,6 +101,11 @@ export type StageReport = {
    */
   evidenceBack?: EvidenceBack;
   /**
+   * #1322: set on an Open PR attempt whose body was checked after Green passed since the send-back, whatever its end.
+   * The next claim's context hands it back as `evidenceBack.judged`.
+   */
+  evidenceJudged?: true;
+  /**
    * #1322: the line the branch prints that Green's reply named after the send-back, for Open PR's next brief. Set on a
    * passed Green attempt, or one stopped while CI on its commit runs, since the claim that takes that wait runs no agent.
    */

@@ -8055,7 +8055,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Each Green attempt until one passes has `evidenceBackNote` in its brief, and Green gets a try for it even when it has spent its own.
     Green's reply names the line the branch prints after `LIVE EVIDENCE LINE:`, which its report carries as `evidenceLine`.
     Open PR's briefs after that hold `sinceEvidenceBackNote`: the commits since the one that failed, and the named line once a code file on the branch is found to print it.
-    `stage_run.evidence_back` and `stage_run.evidence_line` (migration 040) store both, and `/context` hands them on for the rest of the run, with `pending` true until a Green attempt passes.
+    Until an Open PR body has been checked since Green passed, the note also says a finding about the earlier commit may no longer hold, and tells the agent to name Green's line.
+    After that it keeps the facts alone and lets the newer finding stand; the attempt that was checked sets `evidenceJudged` on its `/stage` report.
+    `stage_run.evidence_back`, `stage_run.evidence_line` and `stage_run.evidence_judged` (migration 040) store the three, and `/context` hands them on for the rest of the run, with `pending` true until a Green attempt passes and `judged` true once a body has been checked after that.
     The worker prints the line in `src/worker/start-lines/1322.ts` as it starts, as #1322's live evidence.
     Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
     #1202: each attempt that writes the PR's description through `writeDescription` sets `prWrittenFrom` on its `/stage` report, `{ summary, tier, reasons, selfReviewRounds, scenarios }` as a CI wait's `pr` carries it, stored in `stage_run.pr_written_from` (migration 038).

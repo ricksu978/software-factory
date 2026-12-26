@@ -1718,6 +1718,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     bodyFindings?: string[];
     /** #1322: why this failed Open PR attempt sends the item back to Green for its live evidence. */
     evidenceBack?: EvidenceBack;
+    /** #1322: this Open PR attempt's body was checked after Green passed since that send-back. */
+    evidenceJudged?: true;
     /** #1322: the line this Green attempt's reply named as one the branch prints. */
     evidenceLine?: string;
     /** #1202: what this attempt last wrote the PR's description from, so a later claim knows the summary it wrote. */
@@ -1958,6 +1960,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "failed" && c.evidenceBack ? { evidenceBack: c.evidenceBack } : {}),
+      ...(c.evidenceJudged ? { evidenceJudged: true as const } : {}),
       ...(status !== "failed" && c.evidenceLine !== undefined ? { evidenceLine: c.evidenceLine } : {}),
       ...(c.prWrittenFrom ? { prWrittenFrom: c.prWrittenFrom } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
@@ -3659,6 +3662,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       bodyNow = body;
       if (current) current.bodyFindings = body.length ? body : undefined;
     };
+    // #1322: the check judged this attempt's body, so its findings are newer than what Green did after the send-back, and
+    // the next brief lets them stand. The attempt's report carries that to a later claim.
+    const holdJudged = (body: string[]) => {
+      holdBody(body);
+      if (!evidenceBack || evidenceBack.pending) return;
+      evidenceBack = { ...evidenceBack, judged: true };
+      if (current) current.evidenceJudged = true;
+    };
     for (let tried = from.spent + 1, last: string[] = firstBriefed; ; tried++) {
       holdBody(bodyNow);
       // #701: every attempt, a first one, a retry in this claim or one carried from an earlier claim, and one that takes
@@ -3705,7 +3716,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
               await checkDod("open-pr", attempt);
               const { branch, body } = splitFindings();
               heldBodyFindings = body;
-              holdBody(body);
+              holdJudged(body);
               // The failed line goes first in the attempt's message, before the CI failure's findings.
               if (current) current.notes = [...(current.notes ?? []), ...branch];
               return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
@@ -3715,7 +3726,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           await freshDod("open-pr", attempt);
         }
         const { branch, body } = splitFindings();
-        holdBody(body);
+        holdJudged(body);
         if (branch.length) {
           heldBodyFindings = body;
           return failOn(branch);
@@ -3728,7 +3739,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // Open PR's next brief. Green gets a try for it even when it has spent its own.
         const back = evidenceBack ? null : await onlyBranchCanMeet(text);
         if (back) {
-          evidenceBack = { ...back, pending: true };
+          evidenceBack = { ...back, pending: true, judged: false };
           greenTries = Math.min(greenTries, retriesOf("green"));
           heldBodyFindings = body;
           if (current) {

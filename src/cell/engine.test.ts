@@ -1522,6 +1522,39 @@ describe("runCell", () => {
     assert.doesNotMatch(next, /already prints/);
   });
 
+  test("once the judge turns down the line Green named, Open PR's next brief lets that finding stand, in this claim and the next (#1322)", async () => {
+    const named = "orders: batch size is 50";
+    let wrote = 0;
+    const o = { section: "`orders: saved in batches`", green: `Nothing to commit.\n\nLIVE EVIDENCE LINE: \`${named}\``,
+      judge: () => JSON.stringify({ index: 2, status: "failed", reason: "it was printed before this change", needs: "body" }) };
+    const h = evidenceRun({ ...o, get section() { return wrote++ ? `\`${named}\`` : "`orders: saved in batches`"; } });
+    commitWork(h.dir, "app.ts", `console.log("${named}");\n`);
+    await h.run();
+    const [, first, retry] = writerBriefs(h, "open-pr");
+    assert.match(first!, /may no longer hold/);
+    assert.match(first!, /Name it in the "Live evidence" section/);
+    const factsAlone = (b: string) => {
+      assert.ok(b.includes(`The branch already prints the log line \`${named}\``), b);
+      assert.match(b, /Green made no commit/);
+      assert.match(b, /it was printed before this change/);
+      assert.match(b, /a finding above about the live evidence stands/);
+      assert.doesNotMatch(b, /may no longer hold|Name it in the/);
+    };
+    factsAlone(retry!);
+    const ends = openPrEnds(h);
+    assert.deepEqual(ends.slice(0, 2).map((e) => e.evidenceJudged), [undefined, true], "only the attempt after Green says its body was checked since");
+
+    // The same retry in a new claim, whose context holds what the reports said.
+    const next = evidenceRun({ ...o, section: `\`${named}\``, ctx: { evidenceBack: { ...ends[0].evidenceBack, sha: git(h.dir, "rev-parse", "HEAD"), pending: false, judged: true },
+      evidenceLine: named, heldBodyFindings: ends[1].bodyFindings } });
+    commitWork(next.dir, "app.ts", `console.log("${named}");\n`);
+    await next.run();
+    const taken = writerBriefs(next, "open-pr")[0]!;
+    assert.match(taken, /it was printed before this change/);
+    assert.match(taken, /a finding above about the live evidence stands/);
+    assert.doesNotMatch(taken, /may no longer hold|Name it in the/);
+  });
+
   test("Green's retry after a send-back for live evidence still holds why it was sent back (#1322)", async () => {
     const h = evidenceRun({ section: "`orders: saved in batches`" });
     h.deps.config.commands.test = "test -f ok.txt";

@@ -335,7 +335,7 @@ function nextContext(c: CellCtx): { nextStage: string; context: Record<string, u
       retry: last?.status === "failed" && last.retryCarry ? { stageId: last.stageId, ...last.retryCarry } : null,
       gateRuns: closed.flatMap((s) => (s.gateRun ? [s.gateRun] : [])),
       ...(openPrEnded?.bodyFindings?.length ? { heldBodyFindings: openPrEnded.bodyFindings } : {}),
-      ...(back ? { evidenceBack: { ...back, pending: greenPassedAt < backAt } } : {}),
+      ...(back ? { evidenceBack: { ...back, pending: greenPassedAt < backAt, judged: closed.slice(backAt).some((s) => s.evidenceJudged) } } : {}),
       ...(evidenceLine !== undefined ? { evidenceLine } : {}),
     },
   };

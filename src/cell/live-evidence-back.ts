@@ -32,9 +32,10 @@ export type EvidenceBack = {
 
 /**
  * What the next claim's context holds once the run has been sent back for its live evidence. It stays for the rest of
- * the run, so the run is sent back once. `pending` is true until a Green attempt passes after the send-back.
+ * the run, so the run is sent back once. `pending` is true until a Green attempt passes after the send-back. `judged` is
+ * true once an Open PR attempt's body has been checked after that, so the findings Open PR holds are newer than Green's work.
  */
-export type CarriedEvidenceBack = EvidenceBack & { pending: boolean };
+export type CarriedEvidenceBack = EvidenceBack & { pending: boolean; judged: boolean };
 
 /** For the judge, at Open PR: what to add to a failed answer about the "Live evidence" line `index`. */
 export const needsNote = (index: number): string =>
@@ -75,14 +76,18 @@ export function evidenceLineIn(reply: string): string | null {
 /**
  * The section of Open PR's brief that says what Green did since the send-back: the commits on the branch since, each
  * as `<sha> <subject>` (null when git can't tell), and the line it named, with whether a code file on the branch prints it.
+ * Once a body has been checked since Green passed (`judged`), the note gives those facts alone, so it never speaks
+ * against a finding about that body, such as one that turned down the line Green named.
  */
-export function sinceEvidenceBackNote(b: EvidenceBack, commits: string[] | null, named: { line: string; printed: boolean } | null): string {
+export function sinceEvidenceBackNote(b: CarriedEvidenceBack, commits: string[] | null, named: { line: string; printed: boolean } | null): string {
   return [
     "## What Green did about the live evidence",
-    `Open PR sent the item back to Green, since only a change to the branch could meet the "Live evidence" line at \`${b.sha.slice(0, 7)}\`. A finding about that commit may no longer hold.`,
+    `Open PR sent the item back to Green, since only a change to the branch could meet the "Live evidence" line at \`${b.sha.slice(0, 7)}\`. ${b.judged
+      ? "A PR body has been checked since Green finished, so a finding above about the live evidence stands, whatever Green said."
+      : "A finding about that commit may no longer hold."}`,
     commits === null ? "" : commits.length ? `The commits on the branch since:\n\n${fenced(commits.join("\n"))}` : "Green made no commit.",
     named === null ? "Green named no log line."
-      : named.printed ? `The branch already prints the log line \`${named.line}\`, which Green named as the one that shows the change is live. Name it in the "Live evidence" section, in backticks on a line of its own.`
+      : named.printed ? `The branch already prints the log line \`${named.line}\`, which Green named as the one that shows the change is live.${b.judged ? "" : ' Name it in the "Live evidence" section, in backticks on a line of its own.'}`
         : `Green named the log line \`${named.line}\`, but no code file on the branch prints it.`,
   ].filter(Boolean).join("\n\n");
 }

@@ -943,16 +943,18 @@ const routes: Record<string, Route> = {
       [run.run_id],
     )).rows[0]?.body_findings ?? [];
     // #1322: why Open PR sent the run back to Green for its live evidence, for the rest of the run, so it's sent back
-    // once, and whether a Green attempt has passed since. With it, the line Green named then.
-    const sentBack = (await c.query<{ evidence_back: EvidenceBack; pending: boolean; line: string | null }>(
+    // once, whether a Green attempt has passed since, and whether an Open PR body has been checked after that. With it, the
+    // line Green named then.
+    const sentBack = (await c.query<{ evidence_back: EvidenceBack; pending: boolean; judged: boolean; line: string | null }>(
       `select b.evidence_back,
          not exists (select from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.status = 'passed' and g.started_at >= b.started_at) as pending,
+         exists (select from stage_run o where o.run_id = b.run_id and o.stage_id = 'open-pr' and o.evidence_judged and o.started_at >= b.started_at) as judged,
          (select g.evidence_line from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.evidence_line is not null
           order by g.started_at desc, g.attempt desc limit 1) as line
        from stage_run b where b.run_id = $1 and b.evidence_back is not null order by b.started_at desc, b.attempt desc limit 1`,
       [run.run_id],
     )).rows[0];
-    const evidenceBack: CarriedEvidenceBack | null = sentBack ? { ...sentBack.evidence_back, pending: sentBack.pending } : null;
+    const evidenceBack: CarriedEvidenceBack | null = sentBack ? { ...sentBack.evidence_back, pending: sentBack.pending, judged: sentBack.judged } : null;
     // #1202: what the factory last wrote the PR's description from: the newest attempt that wrote it, whatever its end.
     const prWrittenFrom = (await c.query<{ pr_written_from: CarriedPr }>(
       `select pr_written_from from stage_run where run_id = $1 and pr_written_from is not null
@@ -1377,6 +1379,8 @@ const routes: Record<string, Route> = {
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
     // #1322: why a failed Open PR attempt sends the item back to Green, and the line a Green attempt that didn't fail named.
     const evidenceBack = body.evidenceBack === undefined || status !== "failed" || stageId !== "open-pr" ? null : JSON.stringify(evidenceBackOf(body.evidenceBack));
+    if (body.evidenceJudged !== undefined && typeof body.evidenceJudged !== "boolean") throw new BadRequest("evidenceJudged must be true or false");
+    const evidenceJudged = body.evidenceJudged === true && stageId === "open-pr" && status !== "started" ? true : null;
     if (body.evidenceLine !== undefined && typeof body.evidenceLine !== "string") throw new BadRequest("evidenceLine must be text");
     const evidenceLine = typeof body.evidenceLine === "string" && stageId === "green" && (status === "passed" || status === "stopped") ? storable(body.evidenceLine) : null;
     // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
@@ -1401,7 +1405,7 @@ const routes: Record<string, Route> = {
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
       bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom,
-      evidenceBack, evidenceLine];
+      evidenceBack, evidenceLine, evidenceJudged];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
@@ -1409,14 +1413,15 @@ const routes: Record<string, Route> = {
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
          answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
          briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from),
-         evidence_back = coalesce($26::jsonb, evidence_back), evidence_line = coalesce($27, evidence_line)
+         evidence_back = coalesce($26::jsonb, evidence_back), evidence_line = coalesce($27, evidence_line),
+         evidence_judged = coalesce($28, evidence_judged)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, evidence_back, evidence_line)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, evidence_back, evidence_line, evidence_judged)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27, $28)`,
         values,
       );
     }
