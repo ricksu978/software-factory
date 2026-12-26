@@ -63,7 +63,7 @@ export const evidenceBackNote = (b: EvidenceBack): string => [
     ? `The factory looked for the log line \`${b.lookedFor}\`, which the body names, and no code file on the branch prints it.`
     : `The line's judge says only a change to the branch can meet it. Its answer:\n\n${fenced(b.answer ?? "")}`,
   `The body's "Live evidence" section:\n\n${fenced(b.section, "markdown")}`,
-  "Code that prints a line as the worker starts fixes it: add one that names this change, the way the repo adds such lines, and commit it. If the branch already prints a line that shows the change is live, make no commit and name that line instead.",
+  "Code that prints a line as the worker starts fixes it: add one that names this change, the way the repo adds such lines, and commit it. The factory reads only the worker's own output, so a line another process prints, such as the cell API or a cell, doesn't count, nor does one the worker prints only on a rare event. If the worker already prints a line that shows the change is live, make no commit and name that line instead.",
   `Either way, end your reply with the line Open PR should name, on a line of its own:\n\n${EVIDENCE_LINE_MARK} \`<the line, as the worker prints it>\``,
 ].join("\n\n");
 
@@ -84,10 +84,10 @@ export function sinceEvidenceBackNote(b: CarriedEvidenceBack, commits: string[] 
     "## What Green did about the live evidence",
     `Open PR sent the item back to Green, since only a change to the branch could meet the "Live evidence" line at \`${b.sha.slice(0, 7)}\`. ${b.judged
       ? "A PR body has been checked since Green finished, so a finding above about the live evidence stands, whatever Green said."
-      : "A finding about that commit may no longer hold."}`,
+      : "A finding about the live evidence at that commit may no longer hold. Any other finding still does."}`,
     commits === null ? "" : commits.length ? `The commits on the branch since:\n\n${fenced(commits.join("\n"))}` : "Green made no commit.",
     named === null ? "Green named no log line."
-      : named.printed ? `The branch already prints the log line \`${named.line}\`, which Green named as the one that shows the change is live.${b.judged ? "" : ' Name it in the "Live evidence" section, in backticks on a line of its own.'}`
+      : named.printed ? `The branch already prints the log line \`${named.line}\`, which Green named as the one that shows the change is live.${b.judged ? "" : ' Name it in the "Live evidence" section, in backticks on a line of its own, if the worker prints it. The factory reads only the worker\'s own output, so if only another process prints it, name a line the worker prints instead.'}`
         : `Green named the log line \`${named.line}\`, but no code file on the branch prints it.`,
   ].filter(Boolean).join("\n\n");
 }

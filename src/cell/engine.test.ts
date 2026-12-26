@@ -1466,8 +1466,8 @@ describe("runCell", () => {
   });
 
   // #1322: a run at Open PR whose Definition of Done has a line about the branch and the "Live evidence" line.
-  const evidenceRun = (o: { ctx?: Partial<CellContext>; section: string; judge?: (prompt: string) => string | undefined; green?: string; dod?: string }) => {
-    const h = harness({ nextStage: "open-pr", ctx: o.ctx, script: (a, s) => {
+  const evidenceRun = (o: { nextStage?: "green"; ctx?: Partial<CellContext>; section: string; judge?: (prompt: string) => string | undefined; green?: string; dod?: string }) => {
+    const h = harness({ nextStage: o.nextStage ?? "open-pr", ctx: o.ctx, script: (a, s) => {
       if (a.prompt.startsWith("# Definition of Done")) {
         const text = o.judge?.(a.prompt);
         return text === undefined ? undefined : { text };
@@ -1502,7 +1502,28 @@ describe("runCell", () => {
     assert.ok(first.bodyFindings.some((f: string) => f.includes("Rollback")), JSON.stringify(first.bodyFindings));
     const green = writerBriefs(h, "green")[0]!;
     assert.ok(!green.includes('has no "Rollback" section'), "Green isn't told of the body's other finding");
-    assert.ok(writerBriefs(h, "open-pr")[1]!.includes('has no "Rollback" section'), "Open PR's next brief holds it");
+    const next = writerBriefs(h, "open-pr")[1]!;
+    assert.ok(next.includes('has no "Rollback" section'), "Open PR's next brief holds it");
+    assert.match(next, /A finding about the live evidence at that commit may no longer hold\. Any other finding still does\./);
+  });
+
+  test("Green gets a try for the live evidence send-back once it has spent its own (#1322)", async () => {
+    const h = evidenceRun({ nextStage: "green", section: "`orders: saved in batches`" });
+    h.deps.sop = structuredClone(SOP);
+    h.deps.sop.stages.find((s) => s.id === "green")!.retries = 0;
+    await h.run();
+    assert.equal(openPrEnds(h)[0].evidenceBack.lookedFor, "orders: saved in batches");
+    assert.equal(writerBriefs(h, "green").length, 2, h.started().join(" "));
+    assert.ok(!h.transitions().some((t) => t.event === "retries_exhausted"), JSON.stringify(h.transitions()));
+  });
+
+  test("both briefs say only the worker's own output counts, so a line another process prints won't do (#1322)", async () => {
+    const named = "orders: the cell API is ready";
+    const h = evidenceRun({ section: "`orders: saved in batches`", green: `Nothing to commit.\n\nLIVE EVIDENCE LINE: \`${named}\`` });
+    commitWork(h.dir, "app.ts", `console.log("${named}");\n`);
+    await h.run();
+    assert.match(writerBriefs(h, "green")[0]!, /reads only the worker's own output, so a line another process prints, such as the cell API or a cell, doesn't count/);
+    assert.match(writerBriefs(h, "open-pr")[1]!, /if the worker prints it\. The factory reads only the worker's own output/);
   });
 
   test("a failed line about the branch goes to Green as before and doesn't spend the live evidence send-back (#1322)", async () => {
