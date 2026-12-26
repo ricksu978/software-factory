@@ -4986,6 +4986,10 @@ describe("runCell", () => {
     const carried = await atPassedHead({ retry: { stageId: "green", tried: 0, findings: ["rename the flag"] } });
     assert.equal(carried.ran, 1);
     assert.match(carried.prompts[0]!, /rename the flag/);
+    const stopped = await atPassedHead({ resume: { stageId: "green", attempt: 1, stop: { cause: "pause" } }, retry: { stageId: "green", tried: 0, findings: ["the merge check failed"] } });
+    assert.equal(stopped.ran, 1);
+    assert.match(stopped.prompts[0]!, /## What the earlier attempt still had to fix[\s\S]*- the merge check failed/);
+    assert.doesNotMatch(stopped.prompts[0]!, /Your last attempt failed/);
     const answered = await atPassedHead({ answered: { question: "Which flag?", answer: "The short one", at: "2026-12-01T00:00:00Z" } as never });
     assert.equal(answered.ran, 1);
     assert.match(answered.prompts[0]!, /The short one/);

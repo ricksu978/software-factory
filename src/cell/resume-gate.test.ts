@@ -74,6 +74,7 @@ test("resumeNote after a lost lease doesn't claim the earlier work is on the bra
 test("resumeNote gives each cause, and a general one when the control plane recorded none", () => {
   assert.match(resumeNote("main", { cause: "restart" }), /because of a restart of the factory\./);
   assert.match(resumeNote("main", { cause: "pause", reason: "quiet hour" }), /a pause of the factory, for "quiet hour"/);
+  assert.match(resumeNote("main", { cause: "kill", reason: "runaway spend" }), /because of the factory's kill switch, for "runaway spend"\./);
   assert.match(resumeNote("main", { cause: "operator" }), /an operator's stop of the item's run/);
   assert.match(resumeNote("main", { cause: "lease-lost" }), /the cell's lease being lost/);
   assert.match(resumeNote("main", { cause: "rate-limit" }), /because of GitHub's rate limit refusing the factory's calls\./);

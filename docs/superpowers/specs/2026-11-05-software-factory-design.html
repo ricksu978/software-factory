@@ -6273,6 +6273,10 @@ Feature: Export invoices to CSV
 
     and so does one whose head CI failed on.
 
+    An attempt stopped before its gate passed hands on the findings it was briefed with, such as a failed merge check's,
+
+    so the next claim runs the agent on them.
+
     An earlier attempt's gate run that passed at the head comes first.
 
     Next comes each CI check a <code>dod.md</code> <code>ci:</code> line names that passed on the head,
@@ -6291,7 +6295,7 @@ Feature: Export invoices to CSV
 
     The resume brief of every stage now names the factory as the source of the stop, with its reason,
 
-    such as a drain with the operator's reason, a restart, a pause, an operator's stop or the cell's lease being lost.
+    such as a drain with the operator's reason, a restart, a pause, the kill switch, an operator's stop or the cell's lease being lost.
 
     It tells the agent to carry on without waiting for a go-ahead,
 

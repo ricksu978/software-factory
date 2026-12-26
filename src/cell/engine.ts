@@ -136,7 +136,8 @@ export type CellContext = {
    * retries left, so its cell ended the claim at that attempt boundary. `tried` is how many of the stage's tries it had
    * spent, and `findings` are that attempt's, for the next attempt's brief. A pass back to green from open-pr, pr-review
    * or address runs while the run is still at that stage, so its carry names green while `nextStage` names that stage.
-   * Absent or null otherwise.
+   * #850: also the findings a stopped Green attempt was briefed with and may not have acted on, with `tried` 0, next to
+   * its `resume` when it has one. Absent or null otherwise.
    */
   retry?: RetryCarry | null;
   /**
@@ -1214,11 +1215,11 @@ export type GateRun = {
 };
 
 /**
- * #850: what stopped an attempt the next claim resumes: a drain or a pause of the factory, each with the operator's
- * reason when one was given, a Prepare restart, an operator's stop of the item's run, the cell's lease being lost,
+ * #850: what stopped an attempt the next claim resumes: a drain or a pause of the factory or its kill switch, each with
+ * the operator's reason when one was given, a Prepare restart, an operator's stop of the item's run, the cell's lease being lost,
  * GitHub's rate limit refusing a call, or a red main, which stops a stage that waits on CI.
  */
-export type ResumeStop = { cause: "drain" | "restart" | "pause" | "operator" | "lease-lost" | "rate-limit" | "main-red"; reason?: string };
+export type ResumeStop = { cause: "drain" | "restart" | "pause" | "kill" | "operator" | "lease-lost" | "rate-limit" | "main-red"; reason?: string };
 
 /** #850: how a resume brief names what stopped the earlier attempt, such as `a drain of the factory, for "upgrading Docker"`. */
 export function stopCause(stop: ResumeStop | undefined): string {
@@ -1227,6 +1228,7 @@ export function stopCause(stop: ResumeStop | undefined): string {
     case "drain": return `a drain of the factory${why}`;
     case "restart": return "a restart of the factory";
     case "pause": return `a pause of the factory${why}`;
+    case "kill": return `the factory's kill switch${why}`;
     case "operator": return "an operator's stop of the item's run";
     case "lease-lost": return "the cell's lease being lost";
     case "rate-limit": return "GitHub's rate limit refusing the factory's calls";
@@ -2329,6 +2331,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const missingNote = async (who: "reviewer" | "addresser") => missingTextBlock(await missingApprovedText(ctx.itemBody,
     (path) => isRulesFile(path) ? readFile(join(dir, path), "utf8").catch(() => null) : Promise.resolve(null)), who);
   const retryNote = (findings: string[]) => findings.length ? `## Your last attempt failed\n\n${findings.map((f) => `- ${f}`).join("\n")}` : "";
+  // #850: the findings a stopped Green attempt was briefed with, for the claim that resumes it.
+  const owedNote = (findings: string[]) => `## What the earlier attempt still had to fix\n\nThe earlier attempt was given these findings and was stopped before it finished. Check each one against the branch, and fix any that still stands:\n${findings.map((f) => `- ${f}`).join("\n")}`;
   const brief = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
   // #1102: the question and the owner's answer, for the brief of the agent the attempt in flight runs, which the attempt
   // then records. Empty when there's none to brief.
@@ -3223,6 +3227,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const told = new Set(from.findings.map(ciShaOf).filter(Boolean));
       carried = [...new Set([...from.findings, ...carried.filter((f) => !told.has(ciShaOf(f)))])];
     }
+    // #850: findings carried next to a resumed Green attempt are the ones that attempt was stopped on.
+    const owedByStopped = ctx.resume?.stageId === "green" && from.findings.length > 0;
     if (greenTries >= max) throw new Exhausted(`Green failed after ${max} attempts:\n${carried.map((f) => `- ${f}`).join("\n")}`);
     fixing = fix;
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
@@ -3230,7 +3236,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let wait = takeWait("green");
     // #850: a claim that starts at Green after an earlier Green attempt first looks for a gate pass at the branch's
     // head, whether or not it resumes that attempt. One that owes Green work the gate can't judge, such as a CI failure
-    // to fix, findings an earlier attempt or stage left, or the owner's answer, runs the agent. So does one whose head CI
+    // to fix, findings an earlier attempt or stage left or a stopped one was briefed with, or the owner's answer, runs the agent. So does one whose head CI
     // failed on, whatever the cell's own gate said there, and one with no Green attempt yet, whose head is Red's.
     let looksForPass = ctx.nextStage === "green" && greenTries === from.spent && (ctx.stageAttempts.green ?? 0) > 0
       && !wait && !fix && !answered && !carried.length && !failedHeads.has(await git.head());
@@ -3248,7 +3254,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (!waited) {
         const tree = await treeSnapshot();
         const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"),
-          earlier ? earlierDodNote(earlier) : retryNote(briefed)));
+          earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);

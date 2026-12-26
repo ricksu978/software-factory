@@ -568,7 +568,8 @@ A task that touches one of them follows this section and does not restate it.
      `rate-limit` when a `rate_limited` event ended the attempt's claim,
      then, for an attempt whose message says its lease ran out, whatever override stood,
      `restart` when a restart's `lease_expired` ended its claim and `lease-lost` otherwise,
-     then `operator` for an item's `stop_run`, then `pause`, with the operator's reason,
+     then `operator` for an item's `stop_run`, then `kill` for the kill switch, then `pause`,
+     each of those two with the operator's reason,
      then `main-red` at `open-pr`, `address` or `pr-review`, when its claim's `lease_expired` records a red main,
      since each of those cuts a stage short,
      then `restart` or `drain`, the latter with its reason, since those only end a claim at a stage boundary.
@@ -600,6 +601,11 @@ A task that touches one of them follows this section and does not restate it.
      green's goes to the pass back to green,
      and pr-review's to pr-review,
      which runs while the run is still at open-pr or address (PBI 365).
+     Since #850, at green, `retry` is also `{ stageId: "green", tried: 0, findings }`
+     when the last green attempt was stopped with `briefed_findings` and reported no passed gate run,
+     so the findings it may not have acted on, such as a failed merge check's, reach the next attempt that runs the agent.
+     A claim with a `ciWait`, or one after an unlock, gets none.
+     Next to a `resume`, the brief carries them under "What the earlier attempt still had to fix".
 6. **CI status.**
    Only the control plane reads checks,
    with the App's own `RepoHost`.

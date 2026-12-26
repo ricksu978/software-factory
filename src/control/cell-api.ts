@@ -127,8 +127,8 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
  * what the attempt's own records say. GitHub's rate limit comes first, since only an attempt it stopped ends its claim
  * through rate_limited. Then, for an attempt whose message says its lease ran out, the restart that ended its claim, or
  * else the lost lease, whatever override stood, since the cell never wrapped up for one and may have pushed nothing.
- * Then what cuts a stage short (leaseAnswer): an operator's stop of the item's run, a pause, with the operator's reason,
- * and a red main at a stage it stops. A restart or a drain, the latter with its reason, only ends a claim at a stage
+ * Then what cuts a stage short (leaseAnswer): an operator's stop of the item's run, the kill switch or a pause, each of
+ * those two with the operator's reason, and a red main at a stage it stops. A restart or a drain, the latter with its reason, only ends a claim at a stage
  * boundary, so it's named only when none of those did: a claim that a restart ended may hold an attempt a pause cut
  * short. Undefined when none of them shows.
  */
@@ -139,13 +139,13 @@ export function resumeStopOf(
   const find = (kind: string) => overrides.find((x) => x.kind === kind);
   if (o.rateLimited) return { cause: "rate-limit" };
   if (o.leaseRanOut) return { cause: o.restarted ? "restart" : "lease-lost" };
-  const withReason = (cause: "pause" | "drain"): ResumeStop | undefined => {
+  const withReason = (cause: "kill" | "pause" | "drain"): ResumeStop | undefined => {
     const x = find(cause);
     return x && { cause, ...(x.reason.trim() ? { reason: Array.from(x.reason.trim()).slice(0, 500).join("") } : {}) };
   };
   if (find("stop_run")) return { cause: "operator" };
-  const pause = withReason("pause");
-  if (pause) return pause;
+  const cut = withReason("kill") ?? withReason("pause");
+  if (cut) return cut;
   if (o.mainRed) return { cause: "main-red" };
   return find("restart") ? { cause: "restart" } : withReason("drain");
 }
@@ -990,8 +990,8 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null; ended_at: Date }>(
-      `select s.stage_id, s.attempt, s.status, s.message, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
+    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; briefed_findings: string[] | null; gate_passed: boolean; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null; ended_at: Date }>(
+      `select s.stage_id, s.attempt, s.status, s.message, s.briefed_findings, s.gate_run is not null as gate_passed, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
@@ -1058,7 +1058,7 @@ const routes: Record<string, Route> = {
     const stopOf = async (x: { message: string | null; restarted: boolean; main_red: boolean; rate_limited: boolean; ended_at: Date }): Promise<ResumeStop | undefined> => resumeStopOf(
       (await c.query<{ scope: string; kind: string; reason: string }>(
         `select scope, kind, reason from override
-         where ((scope = 'factory' and kind in ('restart', 'drain', 'pause')) or (scope = 'backlog' and target_id = $2 and kind = 'pause')
+         where ((scope = 'factory' and kind in ('restart', 'drain', 'pause', 'kill')) or (scope = 'backlog' and target_id = $2 and kind = 'pause')
                 or (scope = 'item' and target_id = $3 and kind = 'stop_run'))
            and created_at <= $1 and (cleared_at is null or cleared_at >= $1)
          order by created_at desc`,
@@ -1126,6 +1126,14 @@ const routes: Record<string, Route> = {
       );
       const findings = failed.rows[0]?.findings;
       if (Array.isArray(findings) && findings.length) retry = { stageId: "green", tried: 0, findings };
+    }
+    // #850: a Green attempt stopped before it passed the gate may not have acted on the findings its brief held, such as
+    // the merge check's above, so the next claim's Green gets them again and runs its agent, rather than pass on a gate
+    // run or CI check at the head, which may not cover them. One that reported a passed gate was done with them. The
+    // stop spent no try. A claim that takes up a CI wait reads CI on the finished commit, and an unlock threw away what
+    // the findings were about, so neither gets them.
+    if (!retry && !ciWait && run.next_stage === "green" && l?.status === "stopped" && !l.gate_passed && l.message !== UNLOCK_STOPPED && l.briefed_findings?.length) {
+      retry = { stageId: "green", tried: 0, findings: l.briefed_findings };
     }
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
