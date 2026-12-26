@@ -11,6 +11,7 @@ import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
+import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -31,7 +32,7 @@ import { failureReason, limitText, type FailureDetail } from "../core/failure-re
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
-import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
@@ -1727,13 +1728,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
     addressEnd?: AddressEnd;
+    /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
+    redEvidence?: RedEvidence;
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
     failure?: FailureDetail;
     /** #1102: when the owner answered, when this attempt's agent was briefed with the question and the answer. */
     answeredAt?: string;
   } | null = null;
   // #1102: the question and the owner's answer the claim's next agent that can change the branch is briefed with:
-  // Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
+  // Red's, Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
   // Each attempt whose agent runs gets them until one passes, so a failed attempt's retry gets them again, and no agent
   // after that one is briefed with them.
   let answered: AnsweredQuestion | null = ctx.answered ?? null;
@@ -1913,6 +1916,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const uploadsFirst = status === "stopped" || (status === "failed" && endsClaim);
     const c = current;
     if (!c) return;
+    // #820: a Red pass is recorded only with red evidence that proves it. The attempt is still open here, so the item is
+    // blocked with the reason and the attempt reported failed.
+    const refusal = status === "passed" && c.stageId === "red" ? redPassRefusal(c.redEvidence) : null;
+    if (refusal) throw new Blocked(refusal);
     current = null;
     const m = meter.close()!;
     // PBI 209: an upload of the transcript so far that's still going lands before the complete one, never after it.
@@ -1954,6 +1961,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.rateLimitedUntil ? { rateLimitedUntil: c.rateLimitedUntil, workPushed: c.rateLimitedPushed !== false } : {}),
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
+      ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
       // agent that didn't finish gives its last message, unless the call's own failure detail says more.
@@ -2959,8 +2967,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
       const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
+      // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
+      // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
+      // That holds for one that also edited a locked file, so its ending is read first, and the question says the edit was undone.
+      const titles = [...(await features(dir)).values()].filter((text) => featureTags(text).includes(tag)).flatMap(scenarioTitles);
+      const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "", titles);
+      if (asked) {
+        await push();
+        throw new Blocked([asked, ...undone].join("\n\n"));
+      }
       if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
@@ -2971,8 +2988,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const expected = [...dry.results.values()].filter((r) => r.tags.includes(tag)).map((r) => r.name);
       // PBI 961: only the item's own scenarios run, so another item's scenario that fails or hangs on main can't sway Red.
       const command = itemRun(config.bdd.run, tag);
-      const run = { ...(await exec(command)), report: await readReport() };
+      // #820: the report is removed first, so neither one left from before the attempt nor the dry run's stands in for
+      // a report this run never wrote. A run that writes none has run no expected scenario.
+      const reportPath = join(dir, config.bdd.report);
+      await rm(reportPath, { force: true });
+      const ran = await exec(command);
+      const wrote = existsSync(reportPath);
+      const run = { ...ran, report: wrote ? await readFile(reportPath, "utf8") : "" };
+      const classified = classify(run.report);
       if (current) {
+        current.redEvidence = redEvidence(config.bdd.report, wrote ? classified : null, tag, expected, unfinishedRun(run.report)?.finished);
         current.report = run.report;
         current.notes = [...(current.notes ?? []), `Red ran \`${command}\`: the repo's bdd.run with the item's tag filter added, so only the item's own scenarios ran, and CI runs the rest of the suite.`];
       }
@@ -2980,7 +3005,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // A run that didn't finish proves nothing red: its unfinished scenarios neither failed nor crashed (PBI 399).
       const cut = bddRunUnfinished(run, command, limitMinutes);
       if (cut) return [cut];
-      return redGate(classify(run.report), tag, expected, listed).findings;
+      const gate = redGate(classified, tag, expected, listed).findings;
+      return wrote ? gate : [`bdd.run wrote no Cucumber Messages report to ${config.bdd.report} during the attempt (exit ${ran.code}), so no scenario it expects ran`, ...gate];
     });
     if (findings.length) throw new Blocked(`Red failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await push();

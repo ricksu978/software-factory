@@ -3273,6 +3273,7 @@ stateDiagram-v2
       A claim after an answer to a question that blamed the base still merges the base (PBI 754).
 
       When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
+      Red's agent gets them too, since Red's own question can send the item to Needs input (#820).
 
       The answer holds until an attempt whose agent was briefed with it passes, so a claim that only waited on CI, or an attempt that failed or was stopped, doesn't use it up.
       A push that cancels CI on the waited commit doesn't drop it either.
@@ -4605,6 +4606,88 @@ Feature: Export invoices to CSV
 
     Red's stage on Run detail names the command it ran.
 
+    Red reads only the report that run writes during the attempt (#820).
+
+    The report file is removed just before the run,
+
+    so neither a report left from before the attempt nor the one Red's dry run wrote stands in for it.
+
+    A run that writes no report fails Red,
+
+    and every scenario Red expects is reported as not run,
+
+    whatever the agent says.
+
+    Red passes only on the factory's own red verdict for every scenario it expects,
+
+    and a scenario with no verdict is reported as not run.
+
+    Red also reads how its agent ended.
+
+    An agent whose last message says it couldn't read the run's results,
+
+    or asks anything, on any line of it,
+
+    never passes Red,
+
+    even when the report holds a red verdict for every expected scenario.
+
+    Either ending by itself moves the item to Needs input,
+
+    with the agent's last message whole in the question,
+
+    and pushes the attempt's work first.
+
+    Red's prompt asks an agent that couldn't read the results, or needs an answer, for a line that starts <code>QUESTION:</code>,
+
+    and that line counts whatever the rest of the message says,
+
+    unless it is empty, says only that there is no question, such as "none" or "N/A", or sits inside a code block.
+
+    A message without a line that counts is read for what it says.
+
+    A <code>?</code> inside code, a table, quoted text or the name of one of the item's scenarios asks nothing,
+
+    and nor does a failure in which the product, not the agent, couldn't read something.
+
+    An empty output from the command under test isn't an unread result either.
+
+    A plain request, such as "let me know how you'd like to go on", asks as a question does.
+
+    So does saying the work is stopped until the owner answers, such as "I won't go on without your go-ahead".
+
+    So does leaving a choice to the owner, such as "it's up to you whether I stub the service".
+
+    So does asking the owner to allow a read, or saying the agent needs permission or access.
+
+    An attempt that also edited a locked feature file still moves to Needs input,
+
+    with the file restored and the question saying so.
+
+    An agent refused the results couldn't read them,
+
+    but one that says it then read them another way, or on a later try, did.
+
+    An agent that says it hasn't seen the results, or isn't certain the scenarios fail, didn't read them either.
+
+    Saying what the results don't hold, such as "I did not get any results with an undefined step", shows it did.
+
+    A Red attempt that reaches its real run of <code>bdd.run</code> keeps red evidence on its record:
+
+    the report's path and each expected scenario's verdict from it,
+
+    red, green, crash or not run,
+
+    with an entry for each row of an outline whose rows share a name.
+
+    One that ends before that run keeps none,
+
+    as when its agent's last message asks something, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
+
+    The cell never reports Red as passed with no red evidence, or with evidence that holds a crash or not run verdict.
+
+    The worker prints a line saying so as it starts.
+
     Traceability still counts every scenario,
 
     filtered or not.
@@ -5531,6 +5614,22 @@ Feature: Export invoices to CSV
     so Red fails every expected scenario as not run,
 
     and Green fails too (<a href="https://github.com/cucumber/messages/blob/main/jsonschema/messages.md" target="_blank" rel="noopener">schema</a>).
+
+    Red passes only on verdicts the factory read itself from the report <code>bdd.run</code> wrote in that attempt,
+
+    with a red verdict for every scenario Red expects,
+
+    and never on what the agent says about the run.
+
+    An attempt whose agent ends by saying it couldn't read the run's results,
+
+    or by asking how to go on,
+
+    never passes Red:
+
+    the stage goes to Needs input with the agent's question.
+
+    The red evidence kept for the Increment names the report it was read from and each expected scenario's verdict.
 
     cucumber-js writes <code>testRunStarted</code> first and <code>testRunFinished</code> last,
 
@@ -12160,7 +12259,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       finished,
 
-      denied_tools.
+      denied_tools,
+
+      red_evidence.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -12170,7 +12271,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL or unpaired surrogate replaced by U+FFFD.
 
-      Both are null for any other stage's attempt (#545).</td></tr>
+      Both are null for any other stage's attempt (#545).
+
+      A Red attempt's <code>red_evidence</code> names the report its real run of <code>bdd.run</code> wrote during the attempt and gives each scenario Red expects with its verdict from it, red, green, crash or not run,
+
+      as <code>{ report, scenarios: [{ name, verdict }] }</code>.
+
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
 
       <tr><td>readiness_check</td>
 
