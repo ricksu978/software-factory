@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { keepProcess, type ProcessReader, running, RUN_PROCESSES } from "./scenario-processes.ts";
-import { exactName, notes, parseRepeatArgs, repeat, runArgs, runResult, sweepingRun, type RunResult } from "./repeat.ts";
+import { exactName, notes, parseRepeatArgs, repeat, runArgs, runResult, runScenario, sweepingRun, type RunResult } from "./repeat.ts";
 
 test("--times and --name are read in either order", () => {
   assert.deepEqual(parseRepeatArgs(["--times", "3", "--name", "Counts to three"]), { times: 3, name: "Counts to three" });
@@ -129,6 +133,34 @@ test("a run that throws still has its listed processes killed, and the error com
     /the run broke/,
   );
   assert.ok(!running(pid), `process ${pid} still runs`);
+});
+
+// The leftover writes `expired` if it lives out its own minute, which it does when the sweep waits for the output it holds.
+test("a listed process that holds a killed cucumber-js's output open is killed, not waited for, and the output so far is kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bdd-repeat-held-output-"));
+  const pidFile = join(dir, "pid");
+  const expired = join(dir, "expired");
+  const leftover = `setTimeout(() => { require("node:fs").writeFileSync(${JSON.stringify(expired)}, ""); process.exit(); }, 60_000)`;
+  const bin = join(dir, "cucumber.mjs");
+  writeFileSync(bin, `
+import { spawn } from "node:child_process";
+import { writeFileSync, writeSync } from "node:fs";
+import { keepProcess } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "scenario-processes.ts")).href)};
+const child = spawn(process.execPath, ["-e", ${JSON.stringify(leftover)}], { stdio: ["ignore", "inherit", "inherit"] });
+keepProcess(child);
+writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+writeSync(1, "said before the kill\\n");
+process.kill(process.pid, "SIGKILL");
+`);
+  try {
+    const r = await runScenario({ cwd: dir, env: process.env, bin }, "Leaves a process");
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    assert.ok(!existsSync(expired), "the sweep waited for the process to end by itself");
+    assert.ok(!running(pid), `process ${pid} still runs`);
+    assert.deepEqual(r, { passed: false, output: "said before the kill\n" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a process the run didn't list is left running", async () => {

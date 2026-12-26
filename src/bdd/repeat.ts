@@ -10,12 +10,16 @@
 // seconds: a run that leaves one running by then fails, naming it, and the next run still starts. A listed process the
 // sweep skips, or leaves running because its start time can't be read, is named on stderr with the reason.
 //
+// A process that outlives its cucumber-js may hold its output open, so the sweep doesn't wait for that output to end: it
+// starts once cucumber-js has exited and its output has ended or had a second to (src/bdd/drained.ts).
+//
 // Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
 // (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { drained } from "./drained.ts";
 import { endRunProcesses, type ProcessReader, RUN_PROCESSES } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
 
@@ -102,8 +106,13 @@ export function stepsFor(cwd: string, name: string): string[] {
   }
 }
 
-/** Runs cucumber-js with the step definitions `c` names and `args`, and gives back its exit code and its output. */
-function cucumber(c: Cucumber, args: string[]): Promise<{ code: number | null; output: string }> {
+/**
+ * Runs cucumber-js with the step definitions `c` names and `args`, and gives back its exit code and its output. It
+ * settles `until` cucumber-js has exited and its output has drained, or its output has closed, however long that takes.
+ * A run of a scenario takes "exit", as a process it left running may hold the output open until the sweep kills it.
+ * The dry run starts no such process and needs the whole report, so it takes "close".
+ */
+function cucumber(c: Cucumber, args: string[], until: "exit" | "close"): Promise<{ code: number | null; output: string }> {
   const imports = (c.steps ?? [ALL_STEPS]).flatMap((f) => ["--import", f]);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [c.bin, ...imports, ...args], { cwd: c.cwd, env: c.env, stdio: ["ignore", "pipe", "pipe"] });
@@ -111,13 +120,17 @@ function cucumber(c: Cucumber, args: string[]): Promise<{ code: number | null; o
     child.stdout.on("data", (b: Buffer) => out.push(b));
     child.stderr.on("data", (b: Buffer) => out.push(b));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code, output: Buffer.concat(out).toString() }));
+    child.on(until, (code: number | null) => {
+      const settle = () => resolve({ code, output: Buffer.concat(out).toString() });
+      if (until === "close") settle();
+      else drained(child).then(settle, reject);
+    });
   });
 }
 
 /** How many scenarios, an outline's examples each counted, have exactly this name. A dry run, so nothing runs. The report holds a pickle for every scenario parsed, but a test case only for each one the name selects. */
 export async function countScenarios(c: Cucumber, name: string): Promise<number> {
-  const r = await cucumber(c, ["--dry-run", "--name", exactName(name), "--format", "message"]);
+  const r = await cucumber(c, ["--dry-run", "--name", exactName(name), "--format", "message"], "close");
   if (r.code !== 0) throw new Error(`cucumber-js couldn't list the scenarios:\n${r.output}`);
   return r.output.split("\n").filter((line) => line.startsWith('{"testCase":')).length;
 }
@@ -163,7 +176,7 @@ export function runResult(r: { code: number | null; output: string }, left: numb
 
 /** One run of the scenario, and the sweep of the processes it started. */
 export async function runScenario(c: Cucumber, name: string): Promise<RunResult> {
-  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name)));
+  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name), "exit"));
   return runResult(value, left);
 }
 

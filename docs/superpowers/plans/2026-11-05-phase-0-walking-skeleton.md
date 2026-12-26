@@ -2350,6 +2350,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   where `keepProcess` lists each BFF the run's scenario starts,
   and once cucumber-js has ended, however it ended, `endRunProcesses` kills every process still listed and waits until each is gone,
   before the next run starts.
+  The sweep starts once cucumber-js has exited and its output has ended or had a second to, `drained` in `src/bdd/drained.ts`,
+  as a process left running may hold that output open.
   The wait ends after 10 seconds, `KILL_MS` in `src/bdd/scenario-processes.ts`.
   `runResult` then fails a run that left a process running, even when its scenario passed,
   as `npm run bdd` exits 1 when that cleanup step fails.
