@@ -111,7 +111,7 @@ test("a coordinator that has exited isn't reported as still running while a proc
   const bin = stand(`
 import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
-spawn("sleep", ["2"], { stdio: ["ignore", "inherit", "inherit"], detached: true }).unref();
+spawn("sleep", ["2"], { stdio: ["ignore", "inherit", "inherit"], detached: process.platform !== "win32" }).unref();
 new Worker("", { eval: true }).on("exit", () => setImmediate(() => process.exit(0)));
 `);
   const r = await nestedRun({ bin, cwd: scratch, paths: ["a.feature"], slot: false });

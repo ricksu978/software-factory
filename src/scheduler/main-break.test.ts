@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { bugItem, causeStandsComment, compareWithParent, filedAsIs } from "./main-break.ts";
+import { bugItem, causeStandsComment, compareWithParent, failedOnlyOnMerge, filedAsIs } from "./main-break.ts";
 
 describe("compareWithParent (PBI 255)", () => {
   const run = (name: string, status: "success" | "failure" | "pending" | "cancelled") => ({ name, status, url: `u/${name}` });
@@ -155,5 +155,21 @@ describe("causeStandsComment (#1058)", () => {
     assert.match(body, /m3rg001def/);
     assert.match(body, /cause that broke `main` still stands/);
     assert.equal(body.match(/green at/g)?.length, 1);
+  });
+});
+
+describe("failedOnlyOnMerge (#1019)", () => {
+  const run = (name: string, status: "success" | "failure" | "pending" | "cancelled") => ({ name, status, url: `u/${name}` });
+
+  test("lists the failed checks the first parent passed, never ran or still runs, and leaves out one it failed too", () => {
+    const got = failedOnlyOnMerge(
+      [run("test", "failure"), run("lint", "failure"), run("bdd", "failure"), run("e2e", "failure"), run("ok", "success")],
+      [run("test", "success"), run("lint", "failure"), run("e2e", "pending")],
+    );
+    assert.deepEqual(got.map((r) => r.name), ["test", "bdd", "e2e"]);
+  });
+
+  test("a matrix job counts as its check, so one the first parent failed on another machine is left out", () => {
+    assert.deepEqual(failedOnlyOnMerge([run("tests (1)", "failure")], [run("tests (2)", "failure")]), []);
   });
 });

@@ -198,6 +198,9 @@ async function wire(world: object): Promise<void> {
 const repoId = async () => (await pool().query<{ id: string }>("select id from repo where url = $1", [REPO_URL])).rows[0].id;
 
 Given("item {int} merged into {string} as commit {string}", long, async function (n: number, branch: string, sha: string) {
+  // PBI 618's scenarios record the merge on their own harness, through `mergedInto`.
+  const own = (this as { mergedInto?: (n: number, branch: string, sha: string) => Promise<void> }).mergedInto;
+  if (own) return own(n, branch, sha);
   assert.equal(branch, MAIN);
   await wire(this);
   const id = await newItem(this, String(n), "Failed");
@@ -263,8 +266,13 @@ async function breaks(world: object, sha: string, branch: string, name: string):
 }
 
 Given("commit {string} broke {string} and the factory filed bug item {string} for it", long, async function (sha: string, branch: string, name: string) {
-  // #1165's scenarios record the break on a harness of their own (features/steps/pbi-1165.steps.ts).
-  const own = (this as { brokeMain?: (sha: string, branch: string, name: string) => Promise<void> }).brokeMain;
+  // PBI 618's scenarios record the break on their own harness, through `brokeWithBug`; #1165's through `brokeMain`
+  // (features/steps/pbi-1165.steps.ts).
+  const w = this as {
+    brokeWithBug?: (sha: string, branch: string, name: string) => Promise<void>;
+    brokeMain?: (sha: string, branch: string, name: string) => Promise<void>;
+  };
+  const own = w.brokeWithBug ?? w.brokeMain;
   if (own) return own(sha, branch, name);
   await breaks(this, sha, branch, name);
 });

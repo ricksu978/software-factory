@@ -43,6 +43,8 @@ type Ctx = {
   stepType?: string;
   /** Who the Background signed in to the dashboard, the person whose Floor the link steps read. */
   signedIn?: string;
+  /** #1404: the SOP the factory runs with, whose coding model the page shows while none is set. */
+  sop?: { models: { coding: string; triage: string } };
 };
 
 export function ctx(world: object): Ctx {
@@ -63,16 +65,21 @@ const RUNTIME: Record<string, { column: string; key: string; kind: "text" | "num
   "usage pause": { column: "usage_paused_until", key: "usage_pause", kind: "time" },
   // PBI 319: the effort every agent call names.
   effort: { column: "effort", key: "effort", kind: "text" },
+  // #1404: the coding model every coding call names, null while the SOP's is the one in use.
+  "coding model": { column: "coding_model", key: "coding_model", kind: "text" },
 };
 
+/** A setting's name as a step says it, "the coding model" read as "coding model". */
+const named = (name: string) => name.trim().toLowerCase().replace(/^the /, "");
+
 function runtime(name: string) {
-  const s = RUNTIME[name.trim().toLowerCase()];
+  const s = RUNTIME[named(name)];
   assert.ok(s, `unknown runtime setting "${name}"`);
   return s;
 }
 
 /** A change's key: a runtime setting's own key, or an env-backed setting's env name. */
-const keyOf = (name: string) => RUNTIME[name.trim().toLowerCase()]?.key ?? name.trim();
+const keyOf = (name: string) => RUNTIME[named(name)]?.key ?? name.trim();
 
 const pool = () => need().pool;
 export const decode = (html: string) => html.replace(/&#39;/g, "'").replace(/&#x27;/gi, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -80,13 +87,13 @@ export const text = (html: string) => decode(html.replace(/<[^>]*>/g, " ")).repl
 const unquote = (v: string) => v.trim().replace(/^"(.*)"$/, "$1");
 export const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-BeforeStep({ tags: "@pbi-175 or @pbi-176 or @pbi-178 or @pbi-284 or @pbi-287 or @pbi-319" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-175 or @pbi-176 or @pbi-178 or @pbi-284 or @pbi-287 or @pbi-319 or @pbi-1404" }, function ({ pickleStep }) {
   ctx(this).stepType = pickleStep.type;
 });
 
-// PBI 176, PBI 178 and PBI 319 build on this page, so their scenarios share these hooks and steps. Every PBI 319
+// PBI 176, PBI 178, PBI 319 and #1404 build on this page, so their scenarios share these hooks and steps. Every PBI 319
 // scenario signs people in, its one without @db included, so each gets the database.
-Before({ tags: "((@pbi-175 or @pbi-176 or @pbi-178) and @db) or @pbi-319", ...long }, async function () {
+Before({ tags: "((@pbi-175 or @pbi-176 or @pbi-178) and @db) or @pbi-319 or @pbi-1404", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
@@ -96,7 +103,7 @@ Before({ tags: "((@pbi-175 or @pbi-176 or @pbi-178) and @db) or @pbi-319", ...lo
   );
 });
 
-After({ tags: "@pbi-175 or @pbi-176 or @pbi-178 or @pbi-319", ...long }, async function () {
+After({ tags: "@pbi-175 or @pbi-176 or @pbi-178 or @pbi-319 or @pbi-1404", ...long }, async function () {
   await ctx(this).close?.();
 });
 
@@ -109,6 +116,7 @@ export async function dashboard(c: Ctx): Promise<ReturnType<typeof apiApp>> {
   if (c.api$) return c.api$;
   const api = apiApp({
     pool: pool(), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-175", readBlob: async () => null, env: { ...c.env }, verify: testBearer,
+    ...(c.sop ? { sop: c.sop } : {}),
   });
   c.api$ = api;
   c.close = async () => {
@@ -213,6 +221,11 @@ function rows(html: string): Row[] {
     const inputs = [...m[1].matchAll(/<input\b[^>]*\bvalue\s*=\s*"([^"]*)"/gi)].map((x) => decode(x[1]));
     return [{ name: text(cells[0]), values: [...cells.slice(1).map(text), ...inputs], html: m[1] }];
   });
+}
+
+/** The names of the runtime settings the page on hand lists, in the order it lists them (#1404). */
+export function runtimeNames(c: Ctx): string[] {
+  return rows(section(okPage(c), SECTIONS.runtime)).map((r) => r.name);
 }
 
 const SECTIONS = { runtime: "Runtime settings", env: "Env-backed settings" } as const;

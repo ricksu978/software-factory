@@ -4,24 +4,26 @@
 // points at, and so are its issuer, audience and expiry. The caller is looked up in "user" on every request, so
 // removing someone ends their access on their next request.
 import { createAdaptorServer, type HttpBindings } from "@hono/node-server";
-import { App } from "@octokit/app";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
 import type { Server } from "node:http";
 import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
-import { githubRepoHost } from "../adapters/github/repo-host.ts";
-import { TimedOctokit } from "../adapters/github/timed.ts";
-import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
+import { githubFlakyTracker } from "../adapters/github/retro-tracker.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
+import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
+import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
+import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
-import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
+import { changeSetting, codingModelShown, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
-import { blobReader, githubSources, missing, pacedApps } from "../sources.ts";
+import { blobReader, githubSources, missing, pacedApps, sop } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
 import { setOverride, type OverrideKind } from "../store/overrides.ts";
@@ -50,6 +52,8 @@ export type ApiDeps = {
    * files are committed (PBI 365). Unset, the poller reads CI on its next pass, and such an approval fails.
    */
   repoHost?: RepoHost;
+  /** #1137: where a check suite's delivery files the flaky tests of a re-run the worker asked for that passed. Unset, the poller files them. */
+  flakyTracker?: FlakyTracker;
   /** Reads a stored transcript or report by its blob path, or null when it's missing. */
   readBlob: (path: string) => Promise<string | null>;
   /** The settings the floor reads, such as CLAUDE_TOKEN_CREATED_AT. */
@@ -61,6 +65,8 @@ export type ApiDeps = {
    * Unset, no rewrite can be accepted, and Run detail shows no "Accept rewrite".
    */
   rewrites?: RewriteDeps;
+  /** #1404: the SOP, whose `models.coding` the Configuration page shows as the coding model in use while none is set. */
+  sop?: { models: { coding: string } };
 };
 
 export type Api = { server: Server; stop(): Promise<void> };
@@ -77,7 +83,7 @@ const VIEWER_API_REFUSED = /^\/v1\/(blobs|events)(\/|$)/;
  * answer that takes longer than `timeoutMs` fails.
  */
 export function viewerApi(
-  d: Pick<ApiDeps, "pool" | "repoHost" | "readBlob" | "env" | "now">,
+  d: Pick<ApiDeps, "pool" | "repoHost" | "readBlob" | "env" | "now"> & Required<Pick<ApiDeps, "sop">>,
   timeoutMs = 10_000,
 ): (path: string) => Promise<{ status: number; body: string }> {
   const { app } = apiApp({
@@ -194,7 +200,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     bodyLimit({ maxSize, onError: () => { throw new Refused(413, `the ${what} is over ${maxSize / (1024 * 1024)} MiB`); } });
   app.post("/webhooks/github", capped(MAX_WEBHOOK, "payload"), async (c) => {
     const rawBody = Buffer.from(await c.req.arrayBuffer());
-    const { status } = await webhookIntake({ pool: d.pool, secret: d.webhookSecret, repoHost: d.repoHost }, { headers: c.req.header(), rawBody });
+    const { status } = await webhookIntake({ pool: d.pool, secret: d.webhookSecret, repoHost: d.repoHost, ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}) }, { headers: c.req.header(), rawBody });
     return c.body(null, status);
   });
 
@@ -266,7 +272,13 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
   app.get("/v1/configuration", async (c) => {
     const values = await runtimeValues(d.pool);
     return c.json({
-      runtime: RUNTIME_SETTINGS.map((s) => ({ key: s.key, label: s.label, value: values[s.key], editable: s.editable, clearable: s.clearable ?? false, note: s.note ?? null })),
+      runtime: RUNTIME_SETTINGS.map((s) => {
+        const row = { key: s.key, label: s.label, value: values[s.key], editable: s.editable, clearable: s.clearable ?? false, note: s.note ?? null };
+        if (s.key !== "coding_model") return row;
+        // #1404: the coding model in use, the SOP's while none is set, which the page says it is.
+        const shown = codingModelShown(values.coding_model, d.sop);
+        return { ...row, value: shown.value, fromSop: shown.fromSop };
+      }),
       env: envSettings(startEnv),
       canOperate: requireRole(c.get("user"), "operator"),
       at: now().toISOString(),
@@ -280,10 +292,13 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     if (!requireRole(user, "operator")) throw new Refused(403, "Only an operator can change the factory's settings.");
     const b = await body(c);
     const str = (v: unknown) => (typeof v === "string" ? v : "");
-    const outcome = await changeSetting(d.pool, user.id, str(b.setting), str(b.value), str(b.reason), now());
+    const outcome = await changeSetting(d.pool, user.id, str(b.setting), str(b.value), str(b.reason), now(), d.sop);
     if (!outcome.ok) throw new Refused(400, outcome.message);
+    // #1404: the SOP's own coding model, submitted while none is set, writes nothing.
+    if (outcome.updates.length === 0) return c.json({ ok: true, changed: str(b.setting), notice: "Nothing changed: that's the SOP's coding model, already in use." });
     const changed = RUNTIME_SETTINGS.find((s) => s.key === outcome.updates[0].key)!;
-    return c.json({ ok: true, changed: changed.key, notice: `Setting saved: ${changed.label} ${changed.clearable ? "cleared" : "changed"}.` });
+    const cleared = changed.clearable || (changed.key === "coding_model" && outcome.updates[0].value === null);
+    return c.json({ ok: true, changed: changed.key, notice: `Setting saved: ${changed.label} ${cleared ? "cleared" : "changed"}.` });
   });
 
   // Server-sent events, each stream ended after five minutes.
@@ -475,14 +490,18 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
 
   const pool = createPool(dbUri);
   let stopSharing = () => {};
+  let stopCounting = () => {};
   try {
     // #826: the API's GitHub calls, Floor's CI reads among them, are paced by the installation's rate limit too, and keep
     // to the holds GitHub announced to the worker and the cell API.
-    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
+    const counts = new GitHubRequestCounts({ process: "API", etag: GITHUB_ETAG_CACHE });
+    stopCounting = counts.start();
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
     // The API has no loop of its own, so it reads the other processes' holds in the background.
     stopSharing = limits.share();
     const appFor = pacedApps(limits, appId, appKey);
-    const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
+    const app = jwtApp(appId, appKey);
     const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     // PBI 439: the owner's accepted rewrite is read from and written over the issue by the factory's App, on the one
@@ -495,17 +514,22 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       editBody: (externalId, text) => board.editBody!(externalId, text),
       recheck: async () => {},
     } : undefined;
-    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, rewrites, readBlob: blobReader(blob), env: { ...env } }, port);
+    // #1137: flaky-test issues for the worker's own CI re-runs are filed through the same paced installation.
+    const flakyTracker = installationId === null ? undefined
+      : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
+    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, ...(flakyTracker ? { flakyTracker } : {}), rewrites, readBlob: blobReader(blob), env: { ...env }, sop }, port);
     console.log(`The orchestrator API answers on port ${port}.`);
     return {
       async stop() {
         stopSharing();
+        stopCounting();
         await api.stop();
         await pool.end();
       },
     };
   } catch (e) {
     stopSharing();
+    stopCounting();
     await pool.end();
     throw e;
   }

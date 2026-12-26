@@ -75,5 +75,5 @@ export async function startOnPort<S extends Started>(o: StartOnPortOptions<S>): 
     if (!portTaken(started.output())) throw new Error(`${o.name} exited before it answered: ${started.output()}`);
     taken.push(port);
   }
-  throw new Error(`${o.name} found every port it tried taken: ${taken.join(", ")}`);
+  throw new Error(`${o.name} found every port it tried taken, each one in use (EADDRINUSE): ${taken.join(", ")}`);
 }

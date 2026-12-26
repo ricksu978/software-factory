@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { LeaseLost } from "../../cell/api-client.ts";
 import { RateLimitedCall, Stop } from "../../cell/retry.ts";
 import { cellRepoHost } from "./repo-host.ts";
-import type { CellPacing } from "./cell-pacing.ts";
+import type { CellPacing } from "./rate-limit.ts";
 
 const at = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00Z`);
 

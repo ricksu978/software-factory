@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { ClaimUnreported } from "./engine.ts";
-import { fail, finish, type ExitDeps } from "./exit.ts";
+import { CLAIM_UNENDED_LINE, fail, finish, watchClaim, type ExitDeps } from "./exit.ts";
 
 function deps(flush = true) {
   const seen: string[] = [];
@@ -49,5 +49,44 @@ describe("how the cell's process ends (PBI 503)", () => {
     assert.deepEqual(seen, ["out:done\n"]);
     t.mock.timers.tick(2_000);
     assert.deepEqual(seen, ["out:done\n", "stop", "exit 0"]);
+  });
+});
+
+describe("a cell whose process ends before its claim (#1347)", () => {
+  function watched() {
+    const { d, seen } = deps();
+    let hook: (() => void) | undefined;
+    const claim = watchClaim({ ...d, onBeforeExit: (fn) => { hook = fn; } });
+    return { claim, seen, end: () => hook!() };
+  }
+
+  test("says the claim hadn't ended, names the stage it was at, stops what its run left running, and exits 1", () => {
+    const { claim, seen, end } = watched();
+    claim.stage("red");
+    claim.stage("green");
+    end();
+    assert.equal(seen.length, 3);
+    assert.match(seen[0]!, /^err:.*claim hadn't ended.*\bgreen\b/);
+    assert.doesNotMatch(seen[0]!, /\bred\b/);
+    assert.deepEqual(seen.slice(1), ["stop", "exit 1"]);
+  });
+
+  test("before any stage starts, it still says the claim hadn't ended", () => {
+    const { seen, end } = watched();
+    end();
+    assert.match(seen[0]!, /^err:.*claim hadn't ended.*before any stage/);
+    assert.deepEqual(seen.slice(1), ["stop", "exit 1"]);
+  });
+
+  test("a claim that ended does nothing as the process ends, so finish or fail decides how it exits", () => {
+    const { claim, seen, end } = watched();
+    claim.stage("green");
+    claim.ended();
+    end();
+    assert.deepEqual(seen, []);
+  });
+
+  test("the startup line says a cell whose process ends before its claim exits with an error", () => {
+    assert.match(CLAIM_UNENDED_LINE, /cell.*process ends before its claim.*exits with an error/);
   });
 });

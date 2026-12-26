@@ -2,9 +2,9 @@
 //
 // Every scenario runs the factory's own GitHub client against a stand-in for GitHub: an HTTP server on a free port on
 // 127.0.0.1 that the scenario controls. The factory reads it as it reads GitHub. An `@octokit/app` App, on a key made for
-// the scenario, builds each installation's client from #1106's githubOctokit (src/adapters/github/timed.ts), pointed at
+// the scenario, builds each installation's client from #1106's timedOctokit (src/adapters/github/rate-limit.ts), pointed at
 // the stand-in and given one answer cache for the scenario (etagCache), and githubRepoHost reads CI through it. A cell
-// token is minted by the repo host's cellToken and read with its own client from the same githubOctokit and cache.
+// token is minted by the repo host's cellToken and read with its own client from the same timedOctokit and cache.
 //
 // The stand-in:
 // - answers `POST /app/installations/{id}/access_tokens` with one token per installation, and a new cell token when the
@@ -45,7 +45,7 @@ import type { AddressInfo } from "node:net";
 import type { CiCheck, RepoHost } from "../../src/adapters/types.ts";
 import { etagCache, type EtagCache } from "../../src/adapters/github/etag.ts";
 import { githubRepoHost } from "../../src/adapters/github/repo-host.ts";
-import { githubOctokit } from "../../src/adapters/github/timed.ts";
+import { timedOctokit } from "../../src/adapters/github/rate-limit.ts";
 import { heldOnCi, type CiWait } from "../../src/store/ci-wait.ts";
 
 const REPO = "acme/widgets";
@@ -202,7 +202,7 @@ async function start(world: object): Promise<Ctx> {
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const cache = etagCache();
-  const app = new App({ appId: 1106, privateKey: privateKey(), Octokit: githubOctokit({ baseUrl: base, cache }) as never });
+  const app = new App({ appId: 1106, privateKey: privateKey(), Octokit: timedOctokit({ baseUrl: base, cache }) as never });
   Object.assign(partial, { server, base, cache, app });
   const w = world as { pbi1106?: Ctx; waitsOnCi?: (item: string, sha: string, repo: string) => void; tickTimes?: (n: number) => Promise<void> };
   w.pbi1106 = partial;
@@ -634,7 +634,7 @@ When("the cell token for run {int} reads the check runs on {string}", async func
   let checks: CiCheck[] | null | undefined;
   try {
     const { token } = await host(c, "acme-install").cellToken(REPO);
-    const Cell = githubOctokit({ baseUrl: c.base, cache: c.cache });
+    const Cell = timedOctokit({ baseUrl: c.base, cache: c.cache });
     const { data } = await new Cell({ auth: token }).request(CHECK_RUNS, { owner: "acme", repo: "widgets", ref: sha, per_page: 100 });
     checks = (data as { check_runs: { name: string; status: string; html_url: string }[] }).check_runs
       .map((r) => ({ name: r.name, url: r.html_url, conclusion: r.status === "completed" ? "success" : "pending" }) as CiCheck);

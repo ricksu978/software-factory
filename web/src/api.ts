@@ -197,6 +197,8 @@ export type ItemData = {
   /** True when the stored transcripts can be served, each from /bff/v1/blobs/{transcript_ref}. */
   linkBlobs: boolean;
   fixingCi?: CiFailure | null;
+  /** #950: the message the item's cell handed back its claim with when its context request failed, and when, or null. */
+  handedBack?: { message: string; at: string } | null;
   /** PBI 329: true for a SignOff or NeedsInput item whose question was answered, which waits for a cell. */
   answered?: boolean;
   /** PBI 329: the decision on an answered item's last question, approve, changes or answer, or null. */
@@ -280,11 +282,12 @@ export type Phase0Data = {
 
 export type ActivityData = {
   events: { at: string; external_id: string | null; repo: string | null; title: string | null; kind: string; from: string | null; to: string | null; event: string | null;
-    actor?: string | null; setting?: string | null; reason?: string | null }[];
+    actor?: string | null; setting?: string | null; reason?: string | null; cleared?: boolean }[];
 };
 
 /** One setting as the Configuration page lists it: its value is null when it has none. */
-export type ConfigSetting = { key: string; label: string; value: string | null; editable?: boolean; clearable?: boolean; note?: string | null };
+/** `fromSop` marks the coding model while none is set, so its value is the SOP's `models.coding` (#1404). */
+export type ConfigSetting = { key: string; label: string; value: string | null; editable?: boolean; clearable?: boolean; note?: string | null; fromSop?: boolean };
 
 export type ConfigurationData = {
   runtime: ConfigSetting[];

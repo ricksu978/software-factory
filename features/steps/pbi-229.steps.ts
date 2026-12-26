@@ -96,6 +96,9 @@ Given(/^the repo's Definition of Done line (\d+) is "(.*)"$/, function (num: str
   if (pbi389.active(this)) return pbi389.setLine(this, n, line);
   if (pbi1074.active(this)) return pbi1074.setLine(this, n, line);
   if (pbi980.active(this)) return pbi980.setLine(this, n, line);
+  // #962's Green scenario sets line 2 on #152's run.
+  const own = (this as { pbi962?: { setLine?: (n: number, line: string) => void } }).pbi962?.setLine;
+  if (own) return own(n, line);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
   c.lineText = line;

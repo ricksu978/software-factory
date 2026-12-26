@@ -16,6 +16,14 @@
 // output is, so it keeps that output open; the one @regression scenario's server writes elsewhere, so the run ends.
 // Every process left running writes its pid to the scenario's pid directory, and the After hook stops each one.
 //
+// #1210: a scenario shows the cell didn't wait for what its run left open by keeping it open until it has seen the
+// cell's process exit, not by timing the exit. Nothing the run leaves ends by itself, and should one, it notes so in the
+// scenario's ended directory, PBI503_ENDED, as it ends; one stopped by a signal notes nothing. As the cell's process
+// exits, preload.ts writes there what the run left in that process and whether each was still open. "Exits while what
+// its run left open is still open" is the cell's process exiting after its outcome line, with nothing noted as ended
+// and each thing left in its process still open as it exited. A wait for the outcome or the exit ends as soon as it
+// comes and gives up only after OUTCOME_MS.
+//
 // "Item A is on its last stage" is a run at address, after sign-off, with its PR open and one trusted review comment, so
 // the stand-in addresser runs, and a repo host with no PR review, so the run is done once address passes. "Two stages
 // left" gives the repo host the PR review's calls, so the stand-in PR reviewer approves after address.
@@ -38,29 +46,31 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { loadSop } from "../../src/config/sop.ts";
+import { GROUPS, signalGroup } from "../../src/core/process-group.ts";
 import { CELL_NETWORK, dockerLauncher } from "../../src/scheduler/launcher.ts";
-import { LEAST_LIMIT_MS, tryWaitFor } from "../../src/testing/wait.ts";
+import { tryWaitFor } from "../../src/testing/wait.ts";
 
-const repo = process.cwd();
+export const repo = process.cwd();
 const FIXTURES = join(repo, "features", "fixtures", "pbi-503");
 const IMAGE = "factory-cell:local";
-const ID = "9001";
+export const ID = "9001";
 const TAG = `@pbi-${ID}`;
 const BRANCH = `factory/pbi-${ID}-r1`;
-const FEATURE = `features/pbi-${ID}.feature`;
-const FEATURE_TEXT = `${TAG}\nFeature: Practice\n\n  @ac-1\n  Scenario: It works\n    Given a thing\n    Then it works\n`;
+export const FEATURE = `features/pbi-${ID}.feature`;
+export const FEATURE_TEXT = `${TAG}\nFeature: Practice\n\n  @ac-1\n  Scenario: It works\n    Given a thing\n    Then it works\n`;
 const OUTCOMES = new Set(["done", "waiting", "failed", "stopped", "limited", "restarting"]);
 /** How long a cell may take to reach its outcome before a Then gives up on it. A held command stops at 1 minute. */
-const OUTCOME_MS = 150_000;
-const EXIT_MS = 10_000;
-const slow = { timeout: 240_000 };
+export const OUTCOME_MS = 150_000;
+export const slow = { timeout: 240_000 };
 
 type Line = { text: string; at: number };
 type Call = { method: string; path: string; body: Record<string, any>; at: number };
 
-type Ctx = {
+export type Ctx = {
   root: string;
   pids: string;
+  /** Where what the run left notes that it ended by itself, and preload.ts what was still open as the cell exited. */
+  ended: string;
   /** What the run is at, and its repo. */
   stage: "last" | "two" | "specify";
   repoName: string;
@@ -68,6 +78,13 @@ type Ctx = {
   nextStage?: string;
   /** A pr-review.md the cell can't read, so the item waits for the owner's input. */
   badPolicy: boolean;
+  /** #1347: the practice repo's bdd.parse and bdd.run, in place of copying the dry-run report, and files it adds. */
+  bddConfig?: { parse: string; run: string };
+  files: Record<string, string>;
+  /** #1347: variables the cell's process gets on top of those the When sets, such as what the stand-in agent does. */
+  env: Record<string, string>;
+  /** #1347: the highest attempt the run has recorded per stage, in place of the one the stage gives. */
+  stageAttempts?: Record<string, number>;
   /** The practice repo's BDD run, as lines of tools/bdd.sh after its PIDS line. */
   bdd: string[];
   hold: string[];
@@ -98,10 +115,10 @@ type Ctx = {
   token: string;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi503?: Ctx };
   w.pbi503 ??= {
-    root: "", pids: "", stage: "last", repoName: "practice/repo", badPolicy: false, bdd: [], hold: [], agent: [],
+    root: "", pids: "", ended: "", stage: "last", repoName: "practice/repo", badPolicy: false, files: {}, env: {}, bdd: [], hold: [], agent: [],
     refuseToken: false, connSockets: [], runId: randomUUID(), runToken: randomBytes(16).toString("hex"), calls: [],
     out: [], err: "", local: false, followers: [], token: `pbi503-${randomBytes(6).toString("hex")}`,
   };
@@ -149,8 +166,8 @@ function makePracticeRepo(c: Ctx): { configSha: string; lockSha: string | null }
   writeFileSync(join(work, "README.md"), "# Practice\n\nA repo the cell works on in PBI 503's scenarios.\n");
   writeFileSync(join(work, ".factory", "config.yml"), [
     "bdd:",
-    "  parse: mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson",
-    "  run: mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson",
+    `  parse: ${c.bddConfig?.parse ?? "mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson"}`,
+    `  run: ${c.bddConfig?.run ?? "mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson"}`,
     "  report: reports/bdd.ndjson",
     "commands:",
     "  test: \"true\"",
@@ -161,11 +178,13 @@ function makePracticeRepo(c: Ctx): { configSha: string; lockSha: string | null }
   writeFileSync(join(work, ".factory", "dod.md"), "# Definition of Done\n\n- [ ] The practice suite passes. `run: sh tools/bdd.sh`\n");
   if (c.badPolicy) writeFileSync(join(work, ".factory", "pr-review.md"), "# PR review\n\n- [ ] The suite passes. `run: sh tools/bdd.sh`\n");
   const pids = c.local ? "" : c.pids;
-  writeFileSync(join(work, "tools", "bdd.sh"), [`PIDS='${pids}'`, `TOKEN='${c.token}'`, ...c.bdd, "echo '1 scenario (1 passed)'", ""].join("\n"));
+  const ended = c.local ? "/practice/ended" : c.ended;
+  writeFileSync(join(work, "tools", "bdd.sh"), [`PIDS='${pids}'`, `TOKEN='${c.token}'`, `export PBI503_ENDED='${ended}'`, ...c.bdd, "echo '1 scenario (1 passed)'", ""].join("\n"));
   copyFileSync(join(FIXTURES, "server.mjs"), join(work, "tools", "server.mjs"));
   copyFileSync(join(FIXTURES, "pg.mjs"), join(work, "tools", "pg.mjs"));
   writeFileSync(join(work, "tools", "report.ndjson"), dryRunReport());
   writeFileSync(join(work, ".gitignore"), "reports/\ntools/.pg-ready\n");
+  for (const [path, text] of Object.entries(c.files)) writeFileSync(join(work, path), text);
   git(work, "add", "-A");
   git(work, "commit", "-q", "-m", "practice repo");
   const configSha = git(work, "rev-parse", "HEAD");
@@ -199,7 +218,7 @@ function contextOf(c: Ctx, configSha: string, lockSha: string | null): Record<st
     dodVerdicts: [], dodCheckedSha: null, effort: "medium", scenarioNotes: [],
     trustedComments: past ? [{ threadId: "t1", path: "README.md", line: 1, author: "owner", body: "Please say what the repo is for." }] : [],
     trustedBot: null, trustedLogins: ["owner"],
-    stageAttempts: past ? { understand: 1, specify: 1, red: 1, green: 1, "self-review": 1, "open-pr": 1 } : {},
+    stageAttempts: c.stageAttempts ?? (past ? { understand: 1, specify: 1, red: 1, green: 1, "self-review": 1, "open-pr": 1 } : {}),
   };
 }
 
@@ -243,6 +262,8 @@ async function startApi(c: Ctx, host: string): Promise<void> {
         case "GET /checks": return json(200, { status: "success", failedChecks: [] });
         case "GET /pending-checks": return json(200, { checks: [] });
         case "GET /ci-checks": return json(200, { checks: null });
+        // PBI 838: the PR review round reads its PR's title and body before it briefs the reviewer.
+        case "GET /pr-text": return json(200, { title: "A practice PR", body: "Refs #1" });
         case "POST /upload-url": return json(200, { url: `${at}/blob/${randomUUID()}` });
         case "POST /stage": case "POST /transition": case "POST /policy-results": case "POST /pr":
         case "POST /release": case "POST /sop-move": case "POST /rerun-checks":
@@ -273,6 +294,8 @@ async function prepare(c: Ctx, apiHost: string): Promise<void> {
   c.root = mkdtempSync(join(tmpdir(), "pbi503-"));
   c.pids = join(c.root, "pids");
   mkdirSync(c.pids);
+  c.ended = join(c.root, "ended");
+  mkdirSync(c.ended);
   const { configSha, lockSha } = makePracticeRepo(c);
   c.context = contextOf(c, configSha, lockSha);
   await startApi(c, apiHost);
@@ -343,6 +366,9 @@ Given("the practice repo's BDD run starts a BFF server that keeps running after 
   ctx(this).bdd.push(`node tools/server.mjs "$PIDS" "--token=$TOKEN" &`);
 });
 
+/** Waits for a server's pid file, for up to 60 seconds, when the run has a pid directory. */
+export const SERVER_UP = `i=0; while [ -n "$PIDS" ] && ! ls "$PIDS" | grep -q '^server-' && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done`;
+
 /** Waits for tools/pg.mjs's server to be up, for up to 50 seconds, and fails the run if it never is. */
 const PG_READY = "i=0; while [ ! -f tools/.pg-ready ] && [ $i -lt 500 ]; do sleep 0.1; i=$((i+1)); done; [ -f tools/.pg-ready ] || exit 1";
 
@@ -370,7 +396,8 @@ Given("the practice repo's test command starts a process that keeps writing to t
 
 // The @regression scenario's server writes elsewhere, so the command ends while the server keeps running.
 Given("the practice repo's test command starts a server that keeps running after the command ends", function () {
-  ctx(this).bdd.push(`node tools/server.mjs "$PIDS" "--token=$TOKEN" > /dev/null 2>&1 &`);
+  // It ends once the server has written its pid, so the scenario knows the server was running as the cell went on.
+  ctx(this).bdd.push(`node tools/server.mjs "$PIDS" "--token=$TOKEN" > /dev/null 2>&1 &`, SERVER_UP);
 });
 
 Given("the stand-in cell API fails every call after that stage's command ends", function () {
@@ -397,10 +424,12 @@ When("a cell takes item {string}", slow, async function (_item: string) {
     GIT_CONFIG_KEY_0: `url.${pathToFileURL(join(c.root, "github")).href}/.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/",
     GIT_CONFIG_KEY_1: "safe.directory", GIT_CONFIG_VALUE_1: "*",
     PBI503_HOLD: c.hold.join(","), PBI503_CONNECT: connect, PBI503_AGENT: c.agent.join(","), PBI503_PIDS: c.pids,
+    PBI503_ENDED: c.ended,
     PBI503_REVIEWS: c.stage === "two" ? "1" : "0",
+    ...c.env,
   };
   c.cell = spawn(process.execPath, ["--import", pathToFileURL(join(FIXTURES, "preload.ts")).href, "src/cell/main.ts"],
-    { cwd: repo, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: repo, env, detached: GROUPS, stdio: ["ignore", "pipe", "pipe"] });
   follow(c, c.cell);
   c.cell.on("exit", (code) => { c.exitAt = Date.now(); c.exitCode = code; });
 });
@@ -414,32 +443,34 @@ async function outcome(c: Ctx): Promise<Line | null> {
   return line() ?? null;
 }
 
-/**
- * Whether the cell's process exited by `by`. The wait for it goes on for at least the shared helper's 60 seconds
- * (#1211), so a busy machine can't fail it, and the time it exited is then held against `by`.
- */
-async function exited(c: Ctx, by: number): Promise<boolean> {
-  await tryWaitFor("the cell's process exits", () => c.exitAt !== undefined, { limitMs: Math.max(by - Date.now(), LEAST_LIMIT_MS) });
-  return c.exitAt !== undefined && c.exitAt <= by;
+/** Whether the cell's process has exited, waiting for it until it does or OUTCOME_MS passes. */
+export const exited = (c: Ctx) => tryWaitFor("the cell's process exits", () => c.exitAt !== undefined, { limitMs: OUTCOME_MS });
+
+/** Whether Docker has stopped listing `container`, waiting for it until it does or OUTCOME_MS passes. */
+const unlisted = (container: string) => tryWaitFor("Docker no longer lists the cell's container", () => !listed(container), { limitMs: OUTCOME_MS });
+
+/** What the run left that noted it ended by itself, by file name. */
+const endedBy = (c: Ctx) => (c.ended && existsSync(c.ended) ? readdirSync(c.ended).filter((f) => f.startsWith("ended-")) : []);
+
+/** What the run left in the cell's process and whether each was still open as it exited, as preload.ts wrote it. */
+function openAtExit(c: Ctx): { name: string; open: boolean }[] | null {
+  const f = join(c.ended, "open-at-exit.json");
+  return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : null;
 }
 
-/**
- * Waits for Docker to stop listing `container`, and says when it first saw it gone, and whether it was already gone at
- * the first look. A container gone at the first look left in time however late the step looked (#1211).
- */
-async function unlistedAt(container: string): Promise<{ at: number; first: boolean } | undefined> {
-  let seen: { at: number; first: boolean } | undefined;
-  let looks = 0;
-  await tryWaitFor("Docker no longer lists the cell's container", () => {
-    looks++;
-    if (listed(container)) return false;
-    seen = { at: Date.now(), first: looks === 1 };
-    return true;
-  });
-  return seen;
+/** Asserts that nothing the run left ended by itself before the scenario's check, and all it left in the process was open at exit. */
+function stillOpen(c: Ctx, when: string): void {
+  assert.deepEqual(endedBy(c), [], `what the cell's run left ended by itself ${when}`);
+  const inProcess = c.hold.length + c.agent.filter((a) => a === "server" || a === "claude").length;
+  if (inProcess === 0) return;
+  const state = openAtExit(c);
+  assert.ok(state, `the cell's process noted nothing of what its run left open in it as it exited; ${tail(c)}`);
+  assert.ok(state.length > 0, "the cell's run left nothing open in its process");
+  const closed = state.filter((s) => !s.open).map((s) => s.name);
+  assert.deepEqual(closed, [], `these were closed by the time the cell's process exited: ${closed.join(", ")}`);
 }
 
-const tail = (c: Ctx) => `its output: ${JSON.stringify(c.out.map((l) => l.text).slice(-10))}; its error output: ${c.err.slice(-1500)}`;
+export const tail = (c: Ctx) => `its output: ${JSON.stringify(c.out.map((l) => l.text).slice(-10))}; its error output: ${c.err.slice(-1500)}`;
 
 Then("the cell prints {string}", slow, async function (want: string) {
   const c = ctx(this);
@@ -448,26 +479,24 @@ Then("the cell prints {string}", slow, async function (want: string) {
   assert.equal(o.text, want, `the cell printed "${o.text}", not "${want}"; ${tail(c)}`);
 });
 
-Then("the cell's process exits within 10 seconds of printing {string}", slow, async function (want: string) {
+Then("the cell's process exits after printing {string}, while what its run left open is still open", slow, async function (want: string) {
   const c = ctx(this);
   const o = await outcome(c);
   assert.ok(o && o.text === want, `the cell never printed "${want}"; ${tail(c)}`);
-  const ok = await exited(c, o.at + EXIT_MS);
-  assert.ok(ok, c.exitAt === undefined
-    ? `the cell's process was still running ${EXIT_MS / 1000}s after it printed "${want}"`
-    : `the cell's process exited ${((c.exitAt - o.at) / 1000).toFixed(1)}s after it printed "${want}"`);
+  assert.ok(await exited(c), `the cell's process was still running ${OUTCOME_MS / 1000}s after it printed "${want}"; ${tail(c)}`);
+  stillOpen(c, `before the cell's process exited after printing "${want}"`);
 });
 
 Then("the cell's process exits with status {int}", slow, async function (status: number) {
   const c = ctx(this);
-  await exited(c, Date.now() + LEAST_LIMIT_MS);
-  assert.ok(c.exitAt !== undefined, "the cell's process hasn't exited");
+  assert.ok(await exited(c), "the cell's process hasn't exited");
   assert.equal(c.exitCode, status, `the cell's process exited with ${c.exitCode}; ${tail(c)}`);
 });
 
-Then("{string} is the last line the cell printed", function (want: string) {
+// #1347: a scenario may check the last line first, so this waits for the cell's process to exit.
+Then("{string} is the last line the cell printed", slow, async function (want: string) {
   const c = ctx(this);
-  assert.ok(c.exitAt !== undefined, "the cell's process hasn't exited");
+  assert.ok(await exited(c), `the cell's process hasn't exited; ${tail(c)}`);
   const lines = c.out.filter((l) => l.text !== "");
   assert.equal(lines.at(-1)?.text, want, `the cell's last line was ${JSON.stringify(lines.at(-1)?.text)}; ${tail(c)}`);
 });
@@ -482,8 +511,7 @@ Then("the stand-in cell API recorded the run as done before the cell's process e
 
 Then("the cell's process exits with a status other than {int}", slow, async function (status: number) {
   const c = ctx(this);
-  await exited(c, Date.now() + OUTCOME_MS);
-  assert.ok(c.exitAt !== undefined, `the cell's process hasn't exited; ${tail(c)}`);
+  assert.ok(await exited(c), `the cell's process hasn't exited; ${tail(c)}`);
   assert.notEqual(c.exitCode, status, `the cell's process exited with ${c.exitCode}; ${tail(c)}`);
 });
 
@@ -492,12 +520,14 @@ Then("the cell's error output says why it failed", function () {
   assert.match(c.err, /\/context: 401/, `the cell's error output doesn't say its context call was refused: ${c.err.slice(-1500)}`);
 });
 
-Then("the cell's process exits within 10 seconds of failing", function () {
+Then("the cell's process exits after failing, while the server its run left running is still running", slow, async function () {
   const c = ctx(this);
+  assert.ok(await exited(c), `the cell's process hasn't exited; ${tail(c)}`);
   assert.ok(c.failAfter && existsSync(c.failAfter), "the stage's command never ended, so the stand-in cell API never failed a call");
-  assert.ok(c.firstRefused !== undefined, "the stand-in cell API never failed a call");
-  assert.ok(c.exitAt !== undefined, "the cell's process hasn't exited");
-  assert.ok(c.exitAt - c.firstRefused <= EXIT_MS, `the cell's process exited ${((c.exitAt - c.firstRefused) / 1000).toFixed(1)}s after its first failed call`);
+  assert.ok(c.firstRefused !== undefined && c.firstRefused <= c.exitAt!, "the cell's process exited before the stand-in cell API failed a call");
+  const servers = readdirSync(c.pids).filter((f) => f.startsWith("server-"));
+  assert.ok(servers.length > 0, "the cell's run left no server running");
+  stillOpen(c, "before the cell's process exited after failing");
 });
 
 // ---- @local: a real cell in the owner's Docker ----
@@ -541,7 +571,7 @@ function localLauncher(c: Ctx) {
       NODE_OPTIONS: "--import /fixtures/preload.ts",
       GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "url.file:///practice/github/.insteadOf", GIT_CONFIG_VALUE_0: "https://github.com/",
       GIT_CONFIG_KEY_1: "safe.directory", GIT_CONFIG_VALUE_1: "*",
-      PBI503_HOLD: c.hold.join(","), PBI503_AGENT: c.agent.join(","), PBI503_PIDS: "", PBI503_REVIEWS: c.stage === "two" ? "1" : "0",
+      PBI503_HOLD: c.hold.join(","), PBI503_AGENT: c.agent.join(","), PBI503_PIDS: "", PBI503_ENDED: "/practice/ended", PBI503_REVIEWS: c.stage === "two" ? "1" : "0",
     };
     const full = [...opts, "--add-host", "host.docker.internal:host-gateway", "-v", `${c.root}:/practice`, "-v", `${FIXTURES}:/fixtures:ro`,
       ...Object.entries(extra).flatMap(([k, val]) => ["-e", `${k}=${val}`]), IMAGE];
@@ -574,14 +604,12 @@ Then("the cell's log shows {string}", slow, async function (want: string) {
   assert.equal(o.text, want, `the cell's log shows "${o.text}", not "${want}"; ${tail(c)}`);
 });
 
-Then("within 10 seconds of the cell printing {string}, Docker no longer lists the cell's container", slow, async function (want: string) {
+Then("after the cell prints {string}, Docker no longer lists the cell's container, though what its run left open never ended by itself", slow, async function (want: string) {
   const c = ctx(this);
   const o = c.out.find((l) => l.text === want);
   assert.ok(o && c.container, `the cell never printed "${want}"`);
-  const gone = await unlistedAt(c.container);
-  assert.ok(gone !== undefined && (gone.first || gone.at <= o.at + EXIT_MS), gone === undefined
-    ? `Docker still lists the cell's container ${LEAST_LIMIT_MS / 1000}s after it printed "${want}"`
-    : `Docker still listed the cell's container ${((gone.at - o.at) / 1000).toFixed(1)}s after it printed "${want}"`);
+  assert.ok(await unlisted(c.container), `Docker still lists the cell's container ${OUTCOME_MS / 1000}s after it printed "${want}"`);
+  assert.deepEqual(endedBy(c), [], `what the cell's run left ended by itself before Docker removed the cell's container`);
 });
 
 Then("no process the cell's run started is still running on the owner's machine", function () {
@@ -593,24 +621,22 @@ Then("no process the cell's run started is still running on the owner's machine"
 
 Then("the cell's container exits with a status other than {int}", slow, async function (status: number) {
   const c = ctx(this);
-  await exited(c, Date.now() + OUTCOME_MS);
-  assert.ok(c.exitAt !== undefined, "the cell's container hasn't exited");
+  assert.ok(await exited(c), "the cell's container hasn't exited");
   assert.notEqual(c.exitCode, status, `the cell's container exited with ${c.exitCode}; ${tail(c)}`);
 });
 
 Then("Docker no longer lists the cell's container", slow, async function () {
   const c = ctx(this);
   assert.ok(c.container, "no cell container was started");
-  assert.ok((await unlistedAt(c.container)) !== undefined, "Docker still lists the cell's container");
+  assert.ok(await unlisted(c.container), "Docker still lists the cell's container");
 });
 
 // ---- cleanup ----
 
-After({ tags: "@pbi-503" }, async function () {
+// #1347's scenarios run on this file's cell, so they share its cleanup.
+After({ tags: "@pbi-503 or @pbi-1347" }, async function () {
   const c = ctx(this);
-  if (c.cell?.pid !== undefined && c.exitAt === undefined) {
-    try { process.kill(-c.cell.pid, "SIGKILL"); } catch { /* gone */ }
-  }
+  if (c.cell && c.exitAt === undefined) signalGroup(c.cell, "SIGKILL");
   if (c.container) docker(["rm", "-f", c.container]);
   for (const f of c.followers) f.kill("SIGKILL");
   if (c.pids && existsSync(c.pids)) {

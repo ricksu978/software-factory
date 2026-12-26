@@ -95,7 +95,7 @@ type Ctx = {
   heads: number;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi439?: Ctx };
   if (!w.pbi439) {
     w.pbi439 = { scripts: {}, edited: new Set(), written: new Set(), asks: [], requests: [], reply: { body: REWRITE }, accepting: false, heads: 1 };
@@ -136,7 +136,7 @@ const leadOf = (body: string) => body.split(/\r?\n(?=#{1,6}\s)/)[0].trim();
 const isRewrite = (a: AgentArgs, title: string) =>
   /^Rewrite this\b/.test(a.prompt) && new RegExp(`"title":\\s*${JSON.stringify(title).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(a.prompt);
 
-function rewriteRequests(world: object): AgentArgs[] {
+export function rewriteRequests(world: object): AgentArgs[] {
   const title = item(world).title;
   return ctx(world).requests.filter((a) => isRewrite(a, title));
 }

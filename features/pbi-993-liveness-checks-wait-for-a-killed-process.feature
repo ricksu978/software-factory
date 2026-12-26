@@ -15,14 +15,14 @@ Feature: The #649 unit tests wait for a killed process to be gone, so a loaded r
       Given a process that is running now and ends by itself 1 second from now
       When the liveness check waits for that process to be gone
       Then the check passes
-      And the check passed within 3 seconds of starting
+      And the check asked at most once more whether the process was running after it ended
 
     @ac-1
     Scenario: A process that is already gone passes the check straight away
       Given a process that has already ended
       When the liveness check waits for that process to be gone
       Then the check passes
-      And the check passed within 1 second of starting
+      And the check asked once whether the process was running
 
     @ac-1
     Scenario: A process still running when the deadline passes fails the check, and only once the deadline has passed
@@ -30,7 +30,7 @@ Feature: The #649 unit tests wait for a killed process to be gone, so a loaded r
       When the liveness check waits for that process to be gone
       Then the check fails
       And the check failed no sooner than 2 seconds after it started
-      And the check failed no later than 10 seconds after it started
+      And the check's failure says the process was still running when its deadline passed
 
     @ac-1
     Scenario: Both liveness checks in the #649 unit tests use the waiting check

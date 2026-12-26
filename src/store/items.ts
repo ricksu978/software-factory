@@ -42,8 +42,11 @@ export async function transitionItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, to]);
   }
+  await clearBoardMiss(c, itemId, from, to, event);
   // A withdrawal fences the InProgress item's cell, so its attempts still started are stopped with it (PBI 574).
   if (from === "InProgress" && event === "withdrawn") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_WITHDRAWN);
+  // Taking an InProgress item off the board fences its cell the same way, so its started attempts stop too (PBI 583).
+  if (from === "InProgress" && event === "taken_off_board") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_TAKEN_OFF_BOARD);
   // A merge answers whatever the item waited on, so its open question closes unanswered and nobody is asked any more (PBI 194).
   if (from === "NeedsInput" && to === "Accepted") {
     await c.query("update question set closed_at = now() where item_id = $1 and answer is null and closed_at is null", [itemId]);
@@ -78,6 +81,7 @@ export async function overrideItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, target]);
   }
+  await clearBoardMiss(c, itemId, from, target, "override");
   // An operator's move closes or reopens the item as a transition does (PBI 451).
   await settleFinalStage(c, itemId, from, target, detail.at ?? null);
   // An override into a wait quotes the item's open question on the board, as a transition into one does, so the
@@ -96,6 +100,19 @@ export async function overrideItem(
   await writeOutboxRows(c, CONSUMER.boardMirror, eventId, [itemId]);
   logAfterCommit(c, r.rows[0].external_id, from, target, "override");
   return target;
+}
+
+/**
+ * PBI 583: a board miss counts only while the item stays in a state a miss moves, or waits off the board in NeedsInput.
+ * Leaving NeedsInput, or going anywhere else, clears the recorded miss and the off-board mark, so neither outlives the
+ * wait it was about. Two moves keep the mark: timing out to Abandoned, so a late answer or a re-queue still finds the
+ * item off the board, and `reopened_question`, the move back to NeedsInput that either one makes with the question open
+ * again. Any other move out of Abandoned clears it.
+ */
+async function clearBoardMiss(c: pg.PoolClient, itemId: string, from: ItemState, to: ItemState, event: ItemEvent | "override"): Promise<void> {
+  if (from !== "NeedsInput" && from !== "Abandoned" && ["Queued", "InProgress", "InReview", "NeedsInput"].includes(to)) return;
+  if (event === "timed_out" || event === "reopened_question") return;
+  await c.query("update item set board_missed_at = null, off_board_from = null where id = $1 and (board_missed_at is not null or off_board_from is not null)", [itemId]);
 }
 
 export const LEASE_RENEW_MS = 60_000;
@@ -127,8 +144,9 @@ const QUEUE_RANK = `(case when ${LATEST_MOVE} is null then i.backlog_rank
        when ${LATEST_MOVE} ? 'offset' then i.backlog_rank + (${LATEST_MOVE}->>'offset')::numeric
        else (${LATEST_MOVE}->>'rank')::numeric end)`;
 const QUEUE_TIE = `coalesce((${LATEST_MOVE}->>'tie')::numeric, ${ID_NUM})`;
-// A SignOff or NeedsInput item whose question was answered, and that has no newer open one.
-export const ANSWERED = `(i.state in ('SignOff', 'NeedsInput')
+// A SignOff or NeedsInput item whose question was answered, and that has no newer open one. A NeedsInput item still off
+// the board isn't, whoever answered it, until a board read holds it again (PBI 583).
+export const ANSWERED = `(i.state in ('SignOff', 'NeedsInput') and i.off_board_from is null
            and exists (select from question q where q.item_id = i.id and q.answer is not null)
            and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null))`;
 // The decision on an item's last answered question: approve, changes or answer (PBI 329).
@@ -500,6 +518,8 @@ export async function nextUp(
  */
 export type ClaimFilter = {
   bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string; lentDuringReview?: boolean;
+  /** #725: what the claim's transition records besides, read for the picked item while it is still in its old state. */
+  claimDetail?: (c: pg.PoolClient, itemId: string) => Promise<Record<string, unknown>>;
   /** PBI 1080: only an item that counts as Start now through another item marked Start now, for a free slot. */
   startNowFromOnly?: boolean;
 };
@@ -524,11 +544,12 @@ export const OPEN_FACTORY_PR = `(i.state in ('Queued', 'InProgress', 'SignOff', 
  * item keeps none while it depends on an item the factory holds, which takes the slot in its place, so neither waits
  * on the other. A dependency keeps one only while it can be claimed. `ready` is an item with work to do now, or
  * once CI on its commit finishes: Queued, or SignOff or NeedsInput with an answer. One that isn't waits on a person.
+ * PBI 583: an item waiting off the board keeps no slot, so the slot it held goes to the next claim. Its PR still counts.
  */
 export async function prWork(c: pg.Pool | pg.PoolClient): Promise<{ id: string; pr: boolean; keeps: boolean; ready: boolean }[]> {
   return (await c.query<{ id: string; pr: boolean; keeps: boolean; ready: boolean }>(
     `${CLAIM_KEYS} select i.id, ${OPEN_FACTORY_PR} as pr,
-       i.state <> 'InProgress' and not i.held and (case when ${OPEN_FACTORY_PR}
+       i.state <> 'InProgress' and not i.held and i.off_board_from is null and (case when ${OPEN_FACTORY_PR}
          then not exists (select from item d where d.source_id = i.source_id and d.external_id = any(i.blocked_by)
            and d.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview', 'FeatureChangeRequest'))
          else cardinality(i.blocked_by) = 0 and (i.state = 'Queued' or ${ANSWERED}) end) as keeps,
@@ -643,7 +664,7 @@ export async function claimNext(
   )).rows[0];
   const ciWait = last?.event === "ci_pending" && last.stage_id && last.since ? { stageId: last.stage_id, since: new Date(last.since) }
     : (last?.event === "blocked" || last?.event === "ci_finished") && last.pending_stage ? { stageId: last.pending_stage, since: now } : null;
-  await transitionItem(c, itemId, "claimed", system(owner));
+  await transitionItem(c, itemId, "claimed", system(owner), opts.claimDetail ? await opts.claimDetail(c, itemId) : {});
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
        lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false, lent_during_review = $5
@@ -754,6 +775,12 @@ export async function closeStartedAttempts(
 
 /** The message on an attempt that was still started when its InProgress item was withdrawn to Abandoned (PBI 574). */
 export const ITEM_WITHDRAWN = "The item was withdrawn while this attempt ran, so the factory stopped it.";
+
+/**
+ * The message on an attempt that was still started when its InProgress item was taken off the board to NeedsInput
+ * (PBI 583). Its cell was fenced mid-attempt, so a later claim starts that stage afresh, as after ITEM_WITHDRAWN.
+ */
+export const ITEM_TAKEN_OFF_BOARD = "The item was taken off the board while this attempt ran, so the factory stopped it.";
 
 /** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
 export const CELL_DEATHS_TO_FAIL = 3;

@@ -165,7 +165,7 @@ function beginNext(world: object) {
 }
 
 /** Runs the claim after the latest from green, as PBI 550's next claim does, at `at` on the clock when given. */
-async function claimFromGreen(world: object, at?: number) {
+export async function claimFromGreen(world: object, at?: number) {
   const m5 = mine550(world);
   const n = m5.claim + 1;
   beginNext(world);
@@ -288,9 +288,7 @@ Given("the cell has run", LONG, async function () {
 
 // ---- When ----
 
-When("the cell runs from green", LONG, async function () {
-  await claimFromGreen(this);
-});
+// "The cell runs from green" is #638's step, which hands a scenario of this feature to claimFromGreen.
 
 When(/^(?:the next|a third) claim's cell runs from green, (\d+) minutes after Green began waiting on "([^"]+)"$/, LONG, async function (minutes: string, label: string) {
   await claimFromGreen(this, minutesAfter(this, label, Number(minutes)));

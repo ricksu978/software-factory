@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import { runAgent, type AgentResult } from "../../src/agent/run.ts";
 import { STALL_TIMEOUT_MS, stallMessage } from "../../src/scheduler/stall.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi1247 } from "./pbi-1247.steps.ts";
 import { setUp437, type Ctx as RunCtx, type Stage } from "./pbi-437.steps.ts";
 
 const long = { timeout: 180_000 };
@@ -497,6 +498,8 @@ Given(/^the messages of Green's agent's interrupted call before its result repor
 // "When the cell runs Green" is PBI 399's step, which hands over to run() above.
 
 When(/^the stall check runs (\d+) minutes after Green started$/, function (n: string) {
+  // PBI 1247's feature shares it, and its steps run the stall check on their own clock.
+  if (pbi1247.active(this)) return pbi1247.stallCheckAfterStart(this, Number(n));
   const x = mine(this);
   const c = cell(this);
   const start = greenStart(c);
@@ -568,6 +571,8 @@ function left(world: object, cmd: string): Left {
 }
 
 function recorded(world: object): { status: string; message: string } {
+  // PBI 1247's feature shares the Thens that read the stall check.
+  if (pbi1247.active(world)) return pbi1247.recorded(world);
   const r = mine(world).recorded;
   assert.ok(r, "the stall check never ran");
   return r;
@@ -617,7 +622,7 @@ Then("the message of Green's next call says the cell interrupted the agent", fun
 });
 
 Then(/^that message says the cell stopped "([^"]+)"$/, function (cmd: string) {
-  const text = mine(this).message;
+  const text = pbi1247.active(this) ? pbi1247.message(this) : mine(this).message;
   assert.ok(text !== null, "no step read the message");
   const own = text.split(/\n\s*\n/).filter((p) => p.includes(cmd));
   assert.ok(own.length, `the message doesn't name "${cmd}":\n${text}`);

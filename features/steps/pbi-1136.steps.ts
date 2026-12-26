@@ -15,9 +15,15 @@
 // - "repo": where a practice scenario's root, origin and checkout are, and the commits its origin held as it began.
 // - "checkout" and "origin": what a scenario's checkout or origin held when it began, for "records ... when it begins".
 // - "run": the stages a practice scenario's run went through, its PR bodies, and whether Green's commit reached its origin.
-// Every git process the run starts goes through a stand-in `git` first on PATH, which writes the time it started to
-// the file PBI1136_GIT_LOG names and then runs the real git. A scenario's git processes are those that started between
-// its "start" and its "counted".
+// - "left": the process a practice scenario left running, for #1232's, with its process id and start time, so
+//   runInOneWorker ends it, and never another process that has been given its id since.
+// Every git process the run starts goes through a stand-in `git` first on PATH, which writes the time it started, and
+// its arguments, to the file PBI1136_GIT_LOG names and then runs the real git. src/bdd/git-processes.ts reads that log
+// and counts a scenario's git processes, from its "start" to its "counted", that came from that scenario: a Before hook
+// in the practice steps sets $PBI1136_SCENARIO to the scenario's name, which the processes it starts inherit (#1232).
+//
+// #1232's practice scenarios that start git processes of their own, from a list, and check them against a limit, read
+// that list and limit from the file PBI1136_PRACTICES names.
 //
 // PBI 419's step file defines "the two practice scenarios run one after the other in a single cucumber worker" and
 // "{string} is reported as failed", and PBI 468's "{string} is reported as passed". Those hand a scenario of this item's
@@ -30,8 +36,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { delimiter, join, relative, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
+import { checkGitProcessLimit, countedGitProcesses, gitStandInScript, parseGitLog, type GitStart, type GitWindow } from "../../src/bdd/git-processes.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { nestedRun } from "../../src/bdd/nested-run.ts";
+import { startTime } from "../../src/bdd/scenario-processes.ts";
+import { signalGroup } from "../../src/core/process-group.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -46,8 +55,13 @@ type Change =
   | { kind: "push-commit" }
   | { kind: "push-branch"; branch: string };
 
-type Practice = {
+export type Practice = {
   name: string;
+  /** For #1232: a scenario that runs no cell, but starts these git processes, one after another, in a scratch repo. */
+  git?: { args: string[][]; limit: number };
+  /** For #1232: whether, after its run, it leaves a process running that starts a git process every half second, in
+   * every practice run, or only in the one of this number, counted from 1. */
+  leavesGitRunning?: true | number;
   /** Whether the run resumes at Green, whose agent makes one commit, rather than a signed-off run from Red. */
   green?: boolean;
   /** What the scenario changes after its run, in its checkout or its origin. */
@@ -70,15 +84,16 @@ type Rec =
   | OriginRec
   | RunRec
   | { event: "start"; scenario: string; at: number }
-  | { event: "counted"; scenario: string; at: number };
+  | { event: "counted"; scenario: string; at: number }
+  | { event: "left"; scenario: string; pid: number; started?: string };
 
-type Run = { status: number | null; out: string; results: ScenarioResult[]; records: Rec[]; gitStarts: number[] };
+export type Run = { status: number | null; out: string; report: string; results: ScenarioResult[]; records: Rec[]; gitStarts: GitStart[] };
 
-type Ctx = { practices: Practice[]; dirs: string[]; run?: Run };
+type Ctx = { practices: Practice[]; dirs: string[]; run?: Run; runs: Run[] };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi1136?: Ctx };
-  w.pbi1136 ??= { practices: [], dirs: [] };
+  w.pbi1136 ??= { practices: [], dirs: [], runs: [] };
   return w.pbi1136;
 }
 
@@ -91,35 +106,71 @@ After(function () {
   for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
 });
 
+/** Kills each process a practice scenario left running, with the git processes it started, that's still running, told by its start time (#1409). */
+function endLeftRunning(records: Rec[]): void {
+  for (const r of records) {
+    if (r.event === "left" && r.started !== undefined && startTime(r.pid) === r.started) signalGroup(r.pid, "SIGKILL");
+  }
+}
+
 // ---- the practice project ----
 
 const url = (path: string) => JSON.stringify(pathToFileURL(join(repo, path)).href);
 
-const PRACTICE_STEPS = `import { Given, Then, When } from "@cucumber/cucumber";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+const PRACTICE_STEPS = `import { After, Before, Given, Then, When } from "@cucumber/cucumber";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setUp, runTheCell } from ${url("features/steps/pbi-18.steps.ts")};
 import { branchesOf } from ${url("features/support/starting-repo.ts")};
+import { checkGitProcessLimit, countedGitProcesses, parseGitLog } from ${url("src/bdd/git-processes.ts")};
+import { startTime } from ${url("src/bdd/scenario-processes.ts")};
+import { waitFor } from ${url("src/testing/wait.ts")};
 
 const BRANCH = ${JSON.stringify(BRANCH)};
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const write = (rec) => appendFileSync(process.env.PBI1136_RECORDS, JSON.stringify(rec) + "\\n");
 const pbi18 = (world) => world.pbi18;
 
-function begin(world, name, nextStage) {
-  write({ event: "start", scenario: name, at: Date.now() });
+// #1232: every process this scenario starts, and the git processes they start, carry its name, so the stand-in git
+// logs which scenario each git process came from, and a process an earlier scenario left running carries that one's.
+Before(function ({ pickle }) {
+  process.env.PBI1136_SCENARIO = pickle.name;
+});
+
+/**
+ * For #1232: when an earlier practice scenario in this run left a process running, waits, through the suite's shared
+ * wait helper, until that process has started a git process since \`since\`, so it surely starts git while this
+ * scenario runs. On a busy machine the left-running process can take seconds to start its next one, so it waits as long
+ * as any real wait in the suite does. It starts no git process of its own.
+ */
+async function awaitLeftRunning(since) {
+  const left = readFileSync(process.env.PBI1136_RECORDS, "utf8").split("\\n").filter(Boolean).some((l) => JSON.parse(l).event === "left");
+  if (!left) return;
+  await waitFor("the process an earlier practice scenario left running has started a git process since this scenario began", () =>
+    readFileSync(process.env.PBI1136_GIT_LOG, "utf8").split("\\n").filter(Boolean).map((l) => l.split("\\x1f")).some(([at, by]) => by && Number(at) >= since),
+  );
+}
+
+async function begin(world, name, nextStage) {
+  const at = Date.now();
+  write({ event: "start", scenario: name, at });
   world.pbi1136Name = name;
+  await awaitLeftRunning(at);
   const c = setUp(world, nextStage, true);
   write({ event: "repo", scenario: name, root: c.root, origin: c.origin, dir: c.dir, refs: branchesOf(c.origin, ["main", BRANCH]) });
 }
 
-Given("the PBI 1136 practice scenario {string} sets up a signed-off run", function (name) {
-  begin(this, name, "red");
+// Room for awaitLeftRunning's wait, which can take the wait helper's whole 60 seconds, and the setup after it.
+const SETUP_LIMIT = { timeout: 120_000 };
+
+Given("the PBI 1136 practice scenario {string} sets up a signed-off run", SETUP_LIMIT, async function (name) {
+  await begin(this, name, "red");
 });
 
-Given("the PBI 1136 practice scenario {string} sets up a run that resumes at Green", function (name) {
-  begin(this, name, "green");
+Given("the PBI 1136 practice scenario {string} sets up a run that resumes at Green", SETUP_LIMIT, async function (name) {
+  await begin(this, name, "green");
 });
 
 Given("the PBI 1136 practice scenario records its checkout", function () {
@@ -188,10 +239,59 @@ Then("the PBI 1136 practice scenario pushes the new branch {string} to its origi
 Then("the PBI 1136 practice scenario fails", function () {
   throw new Error("this practice scenario fails on its last step");
 });
+
+// ---- #1232's ----
+
+Then("the PBI 1136 practice scenario leaves a process running that starts a git process every half second for 3 minutes", function () {
+  const loop = 'end=$(( $(date +%s) + 180 )); while [ "$(date +%s)" -lt "$end" ]; do git --version >/dev/null 2>&1 & sleep 0.5; done';
+  const child = spawn("sh", ["-c", loop], { detached: process.platform !== "win32", stdio: "ignore", env: { ...process.env, PBI1232_LEFT_RUNNING: this.pbi1136Name } });
+  child.unref();
+  write({ event: "left", scenario: this.pbi1136Name, pid: child.pid, started: startTime(child.pid) });
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const practice = (name) => JSON.parse(readFileSync(process.env.PBI1136_PRACTICES, "utf8"))[name];
+
+After(function () {
+  if (this.pbi1232Scratch) rmSync(this.pbi1232Scratch, { recursive: true, force: true });
+});
+
+Given("the PBI 1136 practice scenario {string} sets up a scratch repo", SETUP_LIMIT, async function (name) {
+  const dir = mkdtempSync(join(tmpdir(), "pbi1232-scratch-"));
+  this.pbi1232Scratch = dir;
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.name", "Practice");
+  git(dir, "config", "user.email", "practice@example.com");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "first");
+  await sleep(20);
+  this.pbi1232Start = Date.now();
+  write({ event: "start", scenario: name, at: this.pbi1232Start });
+  this.pbi1136Name = name;
+  await awaitLeftRunning(this.pbi1232Start);
+});
+
+When("the PBI 1136 practice scenario starts its git processes", { timeout: 60_000 }, async function () {
+  for (const args of practice(this.pbi1136Name).args) execFileSync("git", args, { cwd: this.pbi1232Scratch, encoding: "utf8" });
+});
+
+Then("the PBI 1136 practice scenario's git processes are within its limit", function () {
+  const end = Date.now();
+  write({ event: "counted", scenario: this.pbi1136Name, at: end });
+  const window = { scenario: this.pbi1136Name, start: this.pbi1232Start, end };
+  const counted = countedGitProcesses(parseGitLog(readFileSync(process.env.PBI1136_GIT_LOG, "utf8")), window);
+  checkGitProcessLimit(this.pbi1136Name, counted, practice(this.pbi1136Name).limit);
+});
 `;
 
-function practiceText(p: Practice): string {
+function practiceText(p: Practice, runNumber: number): string {
   const name = JSON.stringify(p.name);
+  if (p.git) {
+    return `  Scenario: ${p.name}\n${[
+      `Given the PBI 1136 practice scenario ${name} sets up a scratch repo`,
+      "When the PBI 1136 practice scenario starts its git processes",
+      "Then the PBI 1136 practice scenario's git processes are within its limit",
+    ].map((s) => `    ${s}\n`).join("")}`;
+  }
   const steps = [
     p.green
       ? `Given the PBI 1136 practice scenario ${name} sets up a run that resumes at Green`
@@ -218,6 +318,9 @@ function practiceText(p: Practice): string {
         break;
     }
   }
+  if (p.leavesGitRunning === true || p.leavesGitRunning === runNumber) {
+    steps.push("And the PBI 1136 practice scenario leaves a process running that starts a git process every half second for 3 minutes");
+  }
   if (p.fails) steps.push("And the PBI 1136 practice scenario fails");
   return `  Scenario: ${p.name}\n${steps.map((s) => `    ${s}\n`).join("")}`;
 }
@@ -228,19 +331,23 @@ function cleanEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** A stand-in `git` that writes the time it started, in milliseconds, to $PBI1136_GIT_LOG, then runs the real git. */
+/** Writes the stand-in `git`, src/bdd/git-processes.ts's gitStandInScript, to `bin`, running the git now first on PATH. */
 function gitStandIn(bin: string): void {
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   assert.ok(real, "there's no git on PATH");
   mkdirSync(bin, { recursive: true });
   const file = join(bin, "git");
-  writeFileSync(file, `#!/bin/sh\necho "$(date +%s%3N)" >> "$PBI1136_GIT_LOG"\nexec ${JSON.stringify(real)} "$@"\n`);
+  writeFileSync(file, gitStandInScript(real));
   chmodSync(file, 0o755);
 }
 
-/** Runs the practice scenarios one after another in a single cucumber worker, and waits for the run to end. */
-async function runInOneWorker(world: object): Promise<Run> {
+/**
+ * Runs the practice scenarios, the world's unless `practices` names others, one after another in a single cucumber
+ * worker, and waits for the run to end. `runNumber` counts the practice runs a scenario makes, from 1.
+ */
+export async function runInOneWorker(world: object, practices?: Practice[], runNumber = 1): Promise<Run> {
   const c = ctx(world);
+  const ps = practices ?? c.practices;
   const dir = mkdtempSync(join(tmpdir(), "pbi1136-practice-"));
   c.dirs.push(dir);
   for (const d of ["node_modules", "src", "scripts", "sop", "policy", "config"]) {
@@ -251,33 +358,47 @@ async function runInOneWorker(world: object): Promise<Run> {
   symlinkSync(join(repo, "features", "support"), join(dir, "features", "support"), "dir");
   writeFileSync(join(dir, "features", "steps", "practice.steps.ts"), PRACTICE_STEPS);
   const feature = join(dir, "features", "practice.feature");
-  writeFileSync(feature, `Feature: PBI 1136's practice scenarios\n\n${c.practices.map(practiceText).join("\n")}`);
+  writeFileSync(feature, `Feature: PBI 1136's practice scenarios\n\n${ps.map((p) => practiceText(p, runNumber)).join("\n")}`);
   const records = join(dir, "records.ndjson");
   const gitLog = join(dir, "git.log");
   writeFileSync(records, "");
   writeFileSync(gitLog, "");
+  const practiceFile = join(dir, "practices.json");
+  writeFileSync(practiceFile, JSON.stringify(Object.fromEntries(ps.filter((p) => p.git).map((p) => [p.name, p.git]))));
   const bin = join(dir, "bin");
   gitStandIn(bin);
   const env = cleanEnv();
   env.PBI1136_RECORDS = records;
   env.PBI1136_GIT_LOG = gitLog;
+  env.PBI1136_PRACTICES = practiceFile;
   env.PATH = `${bin}${delimiter}${env.PATH ?? ""}`;
-  const { status, out, report: text } = await nestedRun({ cwd: dir, paths: ["features/practice.feature"], env, timeoutMs: RUN_TIMEOUT_MS });
+  const readRecords = () => (existsSync(records) ? readFileSync(records, "utf8") : "").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
+  let result: Awaited<ReturnType<typeof nestedRun>>;
+  try {
+    result = await nestedRun({ cwd: dir, paths: ["features/practice.feature"], env, timeoutMs: RUN_TIMEOUT_MS });
+  } finally {
+    // A process a practice scenario left running has done its part once the run has ended, or failed to finish.
+    endLeftRunning(readRecords());
+  }
+  const { status, out, report: text } = result;
+  const records_ = readRecords();
   const run: Run = {
     status,
     out,
+    report: text,
     results: [...classify(text).values()],
-    records: readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec),
-    gitStarts: readFileSync(gitLog, "utf8").split("\n").filter(Boolean).map(Number),
+    records: records_,
+    gitStarts: parseGitLog(readFileSync(gitLog, "utf8")),
   };
   c.run = run;
-  for (const p of c.practices) {
+  c.runs.push(run);
+  for (const p of ps) {
     assert.ok(run.results.some((r) => r.name === p.name), `the practice run didn't run "${p.name}":\n${tail(run)}`);
   }
   return run;
 }
 
-const tail = (r: Run) => r.out.split("\n").slice(-40).join("\n");
+export const tail = (r: Run) => r.out.split("\n").slice(-40).join("\n");
 
 /** PBI 419's "the two practice scenarios run one after the other in a single cucumber worker", for this item's. */
 export async function runTwoPractices(world: object): Promise<void> {
@@ -285,7 +406,7 @@ export async function runTwoPractices(world: object): Promise<void> {
   await runInOneWorker(world);
 }
 
-function lastRun(world: object): Run {
+export function lastRun(world: object): Run {
   const r = ctx(world).run;
   assert.ok(r, "no practice run ran");
   return r;
@@ -296,8 +417,8 @@ function lastRun(world: object): Run {
  * every step passed. src/bdd/messages.ts's classify counts a step that fails before the Then as a crash, as the Red
  * gate reads it, so that is put back as a failure here.
  */
-export function practiceResult(world: object, name: string): ScenarioResult {
-  const r = lastRun(world).results.find((x) => x.name === name);
+export function practiceResult(world: object, name: string, run: Run = lastRun(world)): ScenarioResult {
+  const r = run.results.find((x) => x.name === name);
   assert.ok(r, `the practice run reported no "${name}"`);
   return r.verdict === "crash" && r.reason.startsWith("FAILED ") ? { ...r, verdict: "red" } : r;
 }
@@ -307,8 +428,7 @@ function passed(world: object, name: string): void {
   assert.equal(r.verdict, "green", `"${name}" is reported ${r.verdict}${r.reason ? `: ${r.reason}` : ""}\n${tail(lastRun(world))}`);
 }
 
-function one<T extends Rec>(world: object, event: T["event"], name: string): T {
-  const run = lastRun(world);
+export function one<T extends Rec>(world: object, event: T["event"], name: string, run: Run = lastRun(world)): T {
   const r = run.records.find((x) => x.event === event && "scenario" in x && x.scenario === name) as T | undefined;
   assert.ok(r, `the practice run has no "${event}" record of "${name}":\n${tail(run)}`);
   return r;
@@ -354,7 +474,7 @@ function distinct(world: object, a: string, b: string): void {
 // ---- Givens ----
 
 /** Adds a practice scenario, asserting no other one already has its name, since one() looks up a practice's records by name. */
-function addPractice(world: object, p: Practice): void {
+export function addPractice(world: object, p: Practice): void {
   const { practices } = ctx(world);
   assert.ok(!practices.some((q) => q.name === p.name), `a practice scenario named "${p.name}" is already set up`);
   practices.push(p);
@@ -527,17 +647,22 @@ Then("{string}'s PR body holds {string}", function (name: string, text: string) 
   assert.ok(r.prBodies.at(-1)!.includes(text), `"${name}"'s PR body doesn't hold "${text}":\n${r.prBodies.at(-1)}`);
 });
 
-/** How many git processes started while `name`'s setup and the engine ran, from its first step until the engine ended. */
-function gitProcesses(world: object, name: string): number {
-  const start = one<{ event: "start"; scenario: string; at: number }>(world, "start", name).at;
-  const end = one<{ event: "counted"; scenario: string; at: number }>(world, "counted", name).at;
-  return lastRun(world).gitStarts.filter((t) => t >= start && t <= end).length;
+/** When `name`'s first step began, and when its setup and the engine were done, in `run`. */
+export function gitWindow(world: object, name: string, run: Run = lastRun(world)): GitWindow {
+  const start = one<{ event: "start"; scenario: string; at: number }>(world, "start", name, run).at;
+  const end = one<{ event: "counted"; scenario: string; at: number }>(world, "counted", name, run).at;
+  return { scenario: name, start, end };
+}
+
+/** The git processes #1136's check counts for `name`'s setup and the engine, in `run`. */
+export function gitProcesses(world: object, name: string, run: Run = lastRun(world)): GitStart[] {
+  return countedGitProcesses(run.gitStarts, gitWindow(world, name, run));
 }
 
 function atMost(world: object, name: string, n: number): void {
-  const count = gitProcesses(world, name);
-  assert.ok(count > 0, `no git process was counted for "${name}", so the stand-in git recorded nothing`);
-  assert.ok(count <= n, `"${name}"'s setup and the cell engine together started ${count} git processes, more than ${n}`);
+  const counted = gitProcesses(world, name);
+  assert.ok(counted.length > 0, `no git process was counted for "${name}", so the stand-in git recorded nothing`);
+  checkGitProcessLimit(name, counted, n);
 }
 
 Then(

@@ -31,6 +31,7 @@ import {
 } from "./pbi-128.steps.ts";
 import { sameWriter } from "./pbi-328.steps.ts";
 import { ownsClaims as ownsClaims315, runFirstClaim as runFirstClaim315 } from "./pbi-315.steps.ts";
+import { pbi1292 } from "./pbi-1292.steps.ts";
 
 const REPO = "acme/app";
 const PR = 57;
@@ -353,6 +354,8 @@ When("the cell runs from the PR review", LONG, async function () {
 });
 
 When("the first claim's cell runs", LONG, async function () {
+  // #1292's first claim is PBI 315's, with a Green attempt that stalls, so its steps run it.
+  if (pbi1292.active(this)) return pbi1292.firstClaim(this);
   // PBI 315's first claim runs from Red to the CI question, with its own CI and Green, so its steps run it.
   if (ownsClaims315(this)) return runFirstClaim315(this);
   const o = own(this);
@@ -459,6 +462,12 @@ function anyThread(c: PrCtx, body: string): string {
   return t.threadId;
 }
 
+/** Each title and body a step set on the scenario's PR (PBI 838). They're in the brief but are no thread's text. */
+export function prTexts(world: object): Set<string> {
+  const w = world as { pbi318PrTexts?: Set<string> };
+  return (w.pbi318PrTexts ??= new Set());
+}
+
 /** The brief's JSON entry for the factory's thread, by its id. */
 function entryFor(prompt: string, threadId: string) {
   return briefEntries(prompt).find((x) => x.threadId === threadId);
@@ -523,7 +532,8 @@ Then(new RegExp(`^the PR reviewer's (first|second) brief doesn't hold "([^"]*)"$
   const { c } = done(this);
   const r = reviewerCall(c, ordinal(which));
   // A reply inside a thread has no thread of its own (PBI 328): only its text can be in the brief.
-  const id = comments(c).some((x) => x.body === body && !c.threads.some((t) => t.threadId === x.threadId && t.body === body)
+  // Nor does a title or body a step set on the PR (PBI 838). Any other text must be a thread on the PR.
+  const id = prTexts(this).has(body) || comments(c).some((x) => x.body === body && !c.threads.some((t) => t.threadId === x.threadId && t.body === body)
     && !c.personThreads.some((t) => t.threadId === x.threadId && t.body === body)) ? null : anyThread(c, body);
   assert.ok(!(id !== null && r.prompt.includes(id)) && !r.prompt.includes(body), `the PR reviewer's ${which} brief holds "${body}"`);
 });

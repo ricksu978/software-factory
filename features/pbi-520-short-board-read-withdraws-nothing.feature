@@ -119,7 +119,8 @@ Feature: A board read that comes back short withdraws nothing, so one bad read c
       When the poller runs 3 times
       Then the factory holds parent "#40" in state "Split"
       And issue "#40" is still open
-      And the factory holds child "#43" in state "Queued"
+      # Since #583, the second read in a row that leaves the child out moves it to NeedsInput, which doesn't close it.
+      And the factory holds child "#43" in state "NeedsInput"
 
     @ac-2
     Scenario: A child a board read leaves out whose issue is closed counts as closed, and its parent closes

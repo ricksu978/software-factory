@@ -18,10 +18,12 @@ Feature: The full BDD suite stays under 4 GiB in one cell, because nested suite 
   Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run them. The ones
   tagged @local need Docker and a cell image built from this checkout's `cell/Dockerfile`, which the owner starts with
   a limit of 2 CPUs and 4 GiB of memory. CI and cells skip those, so the owner runs them and the PR records the run.
+  The practice run of every scenario that starts a nested run is tagged @local too, since it took one of CI's test
+  jobs over 10 minutes. CI runs a sample of them together in its place (#1285).
 
   Rule: The suite's nested runs, run together as a cell runs them, all report a result without an out-of-memory kill
 
-    @ac-1 @serial @db
+    @ac-1 @local @serial @db
     Scenario: Every scenario that starts a nested run reports a result when they all run together in a cell's 2 workers
       Given the worker count setting is 2, as the cell image sets it
       When a practice run runs every scenario that starts a nested run, except this one

@@ -527,3 +527,8 @@ Then("the brief the Green agent got names the repo's rule to reference issues as
   assert.ok(sentences(b).some((s) => s.includes(as) && /\breference issues\b/i.test(s) && /\bcommit messages?\b/i.test(s)),
     `the Green brief doesn't name the repo's rule to reference issues as ${as} in commit messages:\n${b}`);
 });
+
+/** #638: the self-reviewer holds a finding in each of its first `n` rounds, and answers APPROVED after them. */
+export function selfReviewerFindingRounds(world: object, n: number): void {
+  mine(world).findingRounds = n;
+}

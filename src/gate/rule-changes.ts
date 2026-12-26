@@ -31,17 +31,147 @@ export function placeKey(p: RulePlace): string {
   return p.kind === "spec" ? p.section : p.path;
 }
 
-const SECTION = /§\s*(\d+)/;
+/**
+ * "§N" or "§N.M", one section, or "§§N, M", a list naming more than one: each spec section a "§" names. A second number
+ * after a single "§", as in "§6 and 10-minute leases", isn't a section.
+ */
+const SECTIONS = /§§\s*(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and|or)\s*\d+(?:\.\d+)*)*)|§\s*(\d+(?:\.\d+)*)/gi;
+/**
+ * A word that reads as a policy file's path: one under "policy/" or ".factory/", or a bare Markdown file name such as
+ * "dor.md". Any other word with a "/" or a dot, such as "leases/claims", "e.g" or the spec's own path, isn't a place.
+ */
+const PATH_WORD = /^(?:(?:policy|\.factory)\/[\w./-]+|[\w-]+\.md)$/i;
+/**
+ * The factory's rules dor.md's rules line names in words: the state machine and its states, leases, the scenario lock,
+ * red proof, approval counting, path floors, a stage, and a policy file or its format. Text naming one names a rule.
+ * "State" counts only as a noun, as in "the NotReady state" or "a state", so "The item states it ..." names no rule.
+ */
+const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|each|every|which|what|another|one)\s+states?\b|\bstates?\s+(?:transitions?|changes?)\b|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b|\b(?:Eligible|Queued|Accepted|Done|Failed|Abandoned|Split)\s+states?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
 
-/** The judge's `rules` list as places' keys: "§N" for anything naming a spec section, the trimmed path otherwise. */
+/** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
+type EntryPlace = { key: string; match?: string };
+
+/**
+ * PBI 687: every place one entry of the judge's `rules` list names, each its own rule: each spec section any "§" in it
+ * names, as "§N", and each word in it that reads as a path. An entry naming neither is one place, its trimmed text.
+ */
+function entryPlaces(entry: string): EntryPlace[] {
+  const out: EntryPlace[] = [];
+  const add = (p: EntryPlace) => {
+    if (!out.some((o) => o.key === p.key)) out.push(p);
+  };
+  for (const m of entry.matchAll(SECTIONS)) {
+    for (const n of (m[1] ?? m[2]).split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
+  }
+  for (const w of entry.split(/\s+/)) {
+    const word = w.replace(/^[`'"(\[]+|[`'"),;:\].]+$/g, "");
+    if (!word.includes("§") && PATH_WORD.test(word)) add({ key: word });
+  }
+  if (out.length === 0) add({ key: entry.trim().replace(/^`|`$/g, "") });
+  return out;
+}
+
+/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, and each path in it (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   for (const r of raw) {
     if (typeof r !== "string" || !r.trim()) continue;
-    const m = SECTION.exec(r);
-    const key = m ? `§${Number(m[1])}` : r.trim().replace(/^`|`$/g, "");
-    if (!out.includes(key)) out.push(key);
+    for (const p of entryPlaces(r)) if (!out.includes(p.key)) out.push(p.key);
+  }
+  return out;
+}
+
+/**
+ * PBI 687: the spec sections whose changes aren't the factory's rules. dor.md's rules line names WIP and scheduling in
+ * §7 and the dashboard in §8 as needing no "Changes the factory's rules" section.
+ */
+const NOT_RULES = new Set(["§7", "§8"]);
+
+/** True when a change to the place `key` names ("§N" or a policy file's path) is a change to the factory's own rules. */
+export function isFactoryRule(key: string): boolean {
+  return !NOT_RULES.has(key);
+}
+
+/** "§7" or "§8", with any subsection, as a whole token. */
+const OUTSIDE_SECTION = /§+\s*[78](?:\.\d+)*(?![\d.]*\d)/g;
+
+/**
+ * PBI 687: true when the judge's raw `rules` list names at least one rule, and each entry names §7 or §8 and nothing
+ * else that could name a place: no other number or "§", no path or policy file, no stage. "§7", "Spec §7.2" and
+ * "§7 and §8" are such entries; "§7/§6", "§§7, 6" and "policy/dor.md, on WIP in §7" aren't. It reads the raw list, not
+ * its keys, so a reader that drops a key can't leave §7 alone behind.
+ */
+export function onlyOutsideRules(raw: unknown): boolean {
+  if (!Array.isArray(raw)) return false;
+  const entries = raw.filter((r) => typeof r !== "string" || r.trim() !== "");
+  return entries.length > 0 && entries.every((r) => typeof r === "string" && outsideAlone(r));
+}
+
+/** True when `entry` names §7 or §8 and nothing else that could name a place, as onlyOutsideRules reads each entry. */
+function outsideAlone(entry: string): boolean {
+  if (entry.search(OUTSIDE_SECTION) < 0) return false;
+  const rest = entry.replace(OUTSIDE_SECTION, " ");
+  return !/[§\d\/\\]/.test(rest) && !/\.[A-Za-z]/.test(rest) && !RULE_WORDS.test(rest);
+}
+
+/**
+ * PBI 687: true when `text`, such as the judge's reason for failing the rules line, names a rule other than §7 or §8:
+ * another spec section, by "§N" or "section N", a policy file or ".factory/" path, or a rule dor.md's rules line names
+ * in words, such as a stage, the state machine, a lease, the scenario lock or approval counting.
+ */
+export function namesOtherRule(text: string): boolean {
+  for (const m of text.matchAll(/(?:§+\s*|\bsection\s+)(\d+)/gi)) if (!NOT_RULES.has(`§${Number(m[1])}`)) return true;
+  return /(?:^|[\s`'"(])(?:policy|\.factory)\/|\b[\w-]+\.md\b/i.test(text) || RULE_WORDS.test(text);
+}
+
+/**
+ * A rule the judge found, by its place's key, with its name as a finding gives it. `rule` is true when a section has to
+ * cover it: any place but §7 or §8, and §7 or §8 too when its entry says more than §7 or §8 alone, such as
+ * "§7 and the state machine", and names no other place the engine can read (PBI 687). Such an entry may hide another
+ * rule in words, so its key is held to the section like any rule, whatever else the judge named.
+ */
+export type JudgedRule = { key: string; name: string; rule: boolean };
+
+const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
+const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
+const EDGE = /^(?:[\s,:;.()\-–—]|\b(?:and|the|in|of|under|spec|section)\b)+|(?:[\s,:;.()\-–—]|\b(?:in|of|under|spec|section)\b)+$/gi;
+
+/**
+ * The judge's `rules` list as judgedRules reads it, each with its name: "spec section §N", or for a stage in spec §6's
+ * stage table, such as "§6 address stage", "the address stage in spec section §6" (PBI 687). An entry that names one
+ * spec section and says which of its rules in a few words, such as "§5 NotReady state", keeps those words:
+ * "spec section §5 (NotReady state)". Repeats are dropped.
+ */
+export function judgedRuleNames(raw: unknown): JudgedRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: JudgedRule[] = [];
+  // A repeat is dropped, but one that needs cover makes the rule it repeats need cover too.
+  const add = (j: JudgedRule) => {
+    const had = out.find((o) => o.name === j.name);
+    if (had) had.rule ||= j.rule;
+    else out.push(j);
+  };
+  for (const r of raw) {
+    if (typeof r !== "string" || !r.trim()) continue;
+    const places = entryPlaces(r);
+    const hidden = places.every((p) => !isFactoryRule(p.key)) && !outsideAlone(r);
+    for (const p of places) {
+      const rule = isFactoryRule(p.key) || hidden;
+      if (!p.key.startsWith("§")) {
+        add({ key: p.key, name: p.key, rule });
+        continue;
+      }
+      const place = `spec section ${p.key}`;
+      const stage = p.key === "§6" ? STAGE.exec(r) : null;
+      let name = place;
+      if (stage && !NOT_STAGE.has(stage[1].toLowerCase())) name = `the ${stage[1]} stage in ${place}`;
+      else if (places.length === 1 && p.match) {
+        const words = r.replace(p.match, " ").replace(/`/g, "").replace(EDGE, "").replace(/\s+/g, " ").trim();
+        if (words && words.length <= 60) name = `${place} (${words})`;
+      }
+      add({ key: p.key, name, rule });
+    }
   }
   return out;
 }
@@ -56,6 +186,23 @@ export function rulesSection(body: string): string[] | null {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
+/**
+ * `body` without its "Changes the factory's rules" section, each up to the next heading of level one or two as
+ * rulesSection reads it, so its "###" entries and their Before and After go with it (PBI 687).
+ */
+export function withoutRulesSection(body: string): string {
+  const kept: string[] = [];
+  let dropping = false;
+  let dropped = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (line.trim() === RULES_HEADING) dropping = true;
+    else if (/^#{1,2}\s/.test(line)) dropping = false;
+    if (dropping) dropped = true;
+    else kept.push(line);
+  }
+  return !dropped ? body : kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /**
@@ -64,15 +211,38 @@ const squash = (s: string) => s.replace(/\s+/g, " ").trim();
  * quote lines, joined into one line. A part the entry doesn't give is null.
  */
 export function parseRuleChanges(body: string): RuleChange[] {
+  const joined = (p: string[] | null) => (p === null ? null : squash(p.join(" ")) || null);
+  return ruleEntries(body).map((e) => ({ place: e.place, before: joined(e.before), after: joined(e.after) }));
+}
+
+/** One "###" entry of the rules section as written: its heading's text, its place, and its Before and After quote lines. */
+type RawEntry = { heading: string; place: RulePlace; before: string[] | null; after: string[] | null };
+
+/**
+ * #638: each entry's After as the item writes it, in the section's order, one per "###" heading as parseRuleChanges
+ * reads them: its quote lines with only the "> " marker taken off, joined with line breaks and with blank lines at
+ * either end dropped, and its heading's text without code marks. The After is null where parseRuleChanges' is.
+ */
+export function ruleChangeAfters(body: string): { heading: string; after: string | null }[] {
+  return ruleEntries(body).map((e) => {
+    const lines = e.after ?? [];
+    let start = 0;
+    let end = lines.length;
+    while (start < end && !lines[start]!.trim()) start++;
+    while (end > start && !lines[end - 1]!.trim()) end--;
+    const text = lines.slice(start, end).map((l) => l.replace(/\s+$/, "")).join("\n");
+    return { heading: e.heading, after: text.trim() ? text : null };
+  });
+}
+
+function ruleEntries(body: string): RawEntry[] {
   const lines = rulesSection(body);
   if (!lines) return [];
-  const out: RuleChange[] = [];
-  let cur: { place: RulePlace; before: string[] | null; after: string[] | null } | null = null;
+  const out: RawEntry[] = [];
+  let cur: RawEntry | null = null;
   let part: "before" | "after" | null = null;
   const flush = () => {
-    if (!cur) return;
-    const joined = (p: string[] | null) => (p === null ? null : squash(p.join(" ")) || null);
-    out.push({ place: cur.place, before: joined(cur.before), after: joined(cur.after) });
+    if (cur) out.push(cur);
   };
   for (const line of lines) {
     const h = /^###\s+(.+?)\s*#*\s*$/.exec(line);
@@ -82,7 +252,7 @@ export function parseRuleChanges(body: string): RuleChange[] {
       const spec = /^spec\s+§\s*(\d+)/i.exec(name);
       // A policy heading names its file by its first word, so a description may follow it, as one may follow "Spec §N".
       const path = name.split(/\s+/)[0].replace(/[,:;.]+$/, "");
-      cur = { place: spec ? { kind: "spec", section: `§${Number(spec[1])}` } : { kind: "policy", path }, before: null, after: null };
+      cur = { heading: name, place: spec ? { kind: "spec", section: `§${Number(spec[1])}` } : { kind: "policy", path }, before: null, after: null };
       part = null;
       continue;
     }
@@ -157,6 +327,34 @@ function quotes(text: string, quote: string): boolean {
     if (!cut) return true;
   }
   return false;
+}
+
+/**
+ * #638: true when the rule's place in `source` (as ruleText reads it) holds `quote` word for word, as an After is held to
+ * the run's branch. Markdown emphasis and code marks in the quote don't count, nor does markup in the source, nor line
+ * breaks, with one exception for a policy file: a line of a quote of several lines that opens a Markdown block, such as
+ * a `- [ ]` criterion, a list item or a heading, has to open a line of the file too, so a criterion run onto the line
+ * before it doesn't hold.
+ */
+export function placeHolds(source: string, place: RulePlace, quote: string): boolean {
+  // A policy file is Markdown too, so its single-`*` emphasis is stripped as the quote's is: an After written with emphasis holds.
+  const text = place.kind === "policy" ? comparable(plainEmphasis(source)) : ruleText(source, place);
+  // A quote is held as written too, so a `*` that isn't emphasis, as in two globs such as `src/*.ts` and `test/*.ts`, can match the spec's.
+  const held = text !== null && (quotes(text, comparable(quote)) || quotes(text, comparable(plainEmphasis(quote))));
+  if (!held || place.kind !== "policy" || !quote.includes("\n")) return held;
+  const starts = source.split(/\r?\n/).map((l) => comparable(plainEmphasis(l)));
+  return quote.split(/\r?\n/).filter((l) => BLOCK_START.test(l)).every((l) => {
+    const line = comparable(plainEmphasis(l));
+    return starts.some((s) => s.startsWith(line) && !wordChar(s[line.length]));
+  });
+}
+
+/** A Markdown line that opens a block of its own: a list item, a checkbox, a numbered item or a heading. */
+const BLOCK_START = /^\s*(?:[-*+]\s|\d+[.)]\s|#{1,6}\s)/;
+
+/** Markdown text without its single-`*` emphasis marks: "*five*" reads "five"; a list bullet or a lone `*` is kept. */
+function plainEmphasis(s: string): string {
+  return s.replace(/(^|[^\p{L}\p{N}*])\*(?!\s)([^*]*?[^\s*])\*(?![\p{L}\p{N}*])/gu, "$1$2");
 }
 
 /**

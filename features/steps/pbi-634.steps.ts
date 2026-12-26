@@ -14,8 +14,12 @@
 // - the clock: the cell API's `now`, the HTTP client's and git's waits between tries and the engine's clock all read
 //   one clock, which a wait moves on at once, so the retries' minutes take none. "N minutes pass" moves it too.
 //
-// "The failed report" is the cell's /stage report of the attempt as failed, which the cell API answered 200. Its time is
-// the wall clock's when that answer reached the cell, and "within 5 seconds" is measured from it on the wall clock.
+// "The failed report" is the cell's /stage report of the attempt as failed, which the cell API answered 200. The step
+// that waits for the claim to end after it reads the item until the claim has ended, giving up only after WAIT_MS of
+// real time, and moves no clock while it waits. "With the clock not moved on since" is the scenario's clock reading
+// what it read when that answer reached the cell, so the lease, which runs for minutes on that clock, can't have run
+// out and no expiry sweep ran: the claim ended on the failed report (#1210). How long the end took in real time isn't
+// checked, so a busy machine can't fail the step.
 //
 // "The item's history" is its event rows. A claim ends with a `transition` event whose payload is `from` InProgress. One
 // that ends it "because <stage>'s attempt <n> failed" carries that attempt in its payload as `stageId`, `attempt` and
@@ -41,13 +45,17 @@ import { runTheCell, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { ctx as p259, fakeGitExec } from "./pbi-259.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { CELL_SECRET } from "./pbi-89.steps.ts";
+import { assertNoLeaseRanOut, isPbi1320 } from "./pbi-1320.steps.ts";
 
 const run = promisify(execFile);
 const REPO = "acme/app";
 const BRANCH = "factory/pbi-482-r1";
 const CELL = "cell-482";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop", "default.yml"), "utf8");
-const WITHIN_MS = 5_000;
+/** How long, in real time, a step waits for the claim to end before it gives up: well past any machine's slowness. */
+const WAIT_MS = 90_000;
+/** The step limit of a step that waits WAIT_MS, with room for the reads around it. */
+const waits = { timeout: WAIT_MS + 30_000 };
 
 const REJECTED = /\brejected\b/i;
 const DECLINED = /\bdeclined\b/i;
@@ -55,7 +63,7 @@ const NETWORK = /network or GitHub error/i;
 /** Words that say a cell's lease ran out, in a message or an event. */
 const LEASE_OUT = /lease_expired|\blease\b[^"]*\b(ran out|run out|runs out|running out|expired)\b/i;
 
-type Report = { body: Record<string, any>; status: number; wall: number; seq: number };
+type Report = { body: Record<string, any>; status: number; t: number; seq: number };
 type Push = { seq: number; ok: boolean };
 type Event = { kind: string; payload: Record<string, any>; at: Date };
 
@@ -93,7 +101,7 @@ function cell(world: object): Pbi18 {
 const pool = () => need().pool;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-Before({ tags: "@pbi-634 and @db", ...long }, async function () {
+Before({ tags: "(@pbi-634 or @pbi-962) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -111,7 +119,7 @@ After({ tags: "@pbi-634" }, function ({ result }) {
   assert.ok(c.leases.some((l) => l > first && l < last), "the cell API took no renewal of the lease while the cell retried the push");
 });
 
-After({ tags: "@pbi-634" }, async function () {
+After({ tags: "@pbi-634 or @pbi-962" }, async function () {
   const s = (this as { pbi634?: Ctx }).pbi634?.server;
   if (!s) return;
   s.closeAllConnections();
@@ -186,7 +194,7 @@ function cellFetch(c: Ctx, r: Pbi18): typeof fetch {
       r.calls.push({ route, body, at: c.t });
       if (route === "/lease" && res.status === 200) c.leases.push(c.seq++);
       if (route === "/stage") {
-        c.reports.push({ body, status: res.status, wall: Date.now(), seq: c.seq++ });
+        c.reports.push({ body, status: res.status, t: c.t, seq: c.seq++ });
         if (res.status === 200 && body.status === "started") r.stage = body.stageId;
       }
     }
@@ -215,12 +223,18 @@ function cellGit(world: object, c: Ctx): GitExec {
 }
 
 Given("a run for item {int} at {word}, claimed by a cell whose lease runs for another {int} minutes", long, async function (_item: number, stage: string, minutes: number) {
-  const c = ctx(this);
   const r = setUp(this, stage, true);
   // Address has a trusted reviewer's comment to fix, so it changes the code and pushes.
   if (stage === "address") r.trusted.push({ author: "owner", body: "Please say what the app does." });
   await claimedItem(this, stage, minutes);
-  const base = await serve(this);
+  await connect(this, 1);
+});
+
+/** The cell's HTTP client to the cell API, at lease generation `generation`, and its git, on the scenario's clock. */
+async function connect(world: object, generation: number): Promise<void> {
+  const c = ctx(world);
+  const r = cell(world);
+  const base = await serve(world);
   const clock = {
     now: () => new Date(c.t),
     sleep: async (ms: number) => {
@@ -228,22 +242,26 @@ Given("a run for item {int} at {word}, claimed by a cell whose lease runs for an
       await new Promise((res) => setImmediate(res));
     },
   };
-  r.api = httpCellApi({ controlUrl: base, runId: c.runId!, runToken: runToken(CELL_SECRET, c.runId!, 1), generation: 1 },
+  r.api = httpCellApi({ controlUrl: base, runId: c.runId!, runToken: runToken(CELL_SECRET, c.runId!, generation), generation },
     { fetch: cellFetch(c, r), sleep: clock.sleep });
-  r.gitDeps = { exec: cellGit(this, c), sleep: clock.sleep };
+  r.gitDeps = { exec: cellGit(world, c), sleep: clock.sleep };
   r.now = clock.now;
   r.sleep = clock.sleep;
-});
+}
 
 // ---- Given: the push ----
+
+let movesOn = 0;
 
 /** Someone else's commit on the run's branch on the origin, pushed after the cell cloned it. */
 function branchMovesOn(world: object) {
   const r = cell(world);
   const seed = join(r.root, "seed");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: seed, encoding: "utf8" }).trim();
-  git("checkout", "-q", BRANCH);
-  writeFileSync(join(seed, "someone-else.txt"), "a commit pushed after the cell cloned the branch\n");
+  // On top of whatever the branch holds on the origin, as a step may have pushed to it since the seed was made (#962).
+  git("fetch", "-q", "origin", BRANCH);
+  git("checkout", "-q", "-B", BRANCH, "FETCH_HEAD");
+  writeFileSync(join(seed, "someone-else.txt"), `a commit pushed after the cell cloned the branch, ${++movesOn}\n`);
   git("add", "-A");
   git("commit", "-q", "-m", "someone else's commit");
   git("push", "-q", "origin", BRANCH);
@@ -352,13 +370,21 @@ function failedReport(world: object, stage?: string, n?: number): Report {
   return r;
 }
 
-/** Polls `check` until it holds or `by` passes on the wall clock, and returns its last answer. */
-async function until<T>(by: number, read: () => Promise<T>, check: (v: T) => boolean): Promise<T> {
+/** Reads until `check` holds, or WAIT_MS of real time has passed, and returns the last answer read. */
+async function until<T>(read: () => Promise<T>, check: (v: T) => boolean): Promise<T> {
+  const giveUp = Date.now() + WAIT_MS;
   for (;;) {
     const v = await read();
-    if (check(v) || Date.now() > by) return v;
+    if (check(v) || Date.now() > giveUp) return v;
     await sleep(100);
   }
+}
+
+/** Fails unless the scenario's clock still reads what it read when the cell API answered `report`. */
+function clockNotMovedSince(world: object, report: Report): void {
+  const c = ctx(world);
+  assert.equal(new Date(c.t).toISOString(), new Date(report.t).toISOString(),
+    `the scenario's clock moved on ${(c.t - report.t) / 1000}s since the cell's failed report of ${report.body.stageId}'s attempt ${report.body.attempt}`);
 }
 
 /** An optional attempt number a regex step matched, or undefined when the step names none. */
@@ -399,20 +425,21 @@ Then("the cell ran git push at least {int} times before {word}'s attempt {int} e
 
 // ---- Then: the claim ----
 
-Then("within 5 seconds of that failed report, item {int} is no longer InProgress", long, async function (_item: number) {
+Then("after that failed report, item {int} is no longer InProgress, with the clock not moved on since", waits, async function (_item: number) {
   const report = failedReport(this);
-  const s = await until(report.wall + WITHIN_MS, () => stateOf(this), (x) => x.state !== "InProgress");
+  const s = await until(() => stateOf(this), (x) => x.state !== "InProgress");
   assert.notEqual(s.state, "InProgress",
-    `item 482 was still InProgress ${((Date.now() - report.wall) / 1000).toFixed(1)}s after the cell's failed report of ${report.body.stageId}'s attempt ${report.body.attempt}`);
+    `item 482 was still InProgress after the cell's failed report of ${report.body.stageId}'s attempt ${report.body.attempt}, when the wait gave up`);
+  clockNotMovedSince(this, report);
 });
 
-Then("within 5 seconds of {word}'s failed report, no cell holds a lease on item {int}", long, async function (stage: string, _item: number) {
+Then("after {word}'s failed report, no cell holds a lease on item {int}, with the clock not moved on since", waits, async function (stage: string, _item: number) {
   const c = ctx(this);
   const report = failedReport(this, stage);
   const held = (x: { lease_owner: string | null; lease_expires: Date | null }) => x.lease_owner !== null || (x.lease_expires !== null && x.lease_expires.getTime() > c.t);
-  const s = await until(report.wall + WITHIN_MS, () => stateOf(this), (x) => !held(x));
-  assert.ok(!held(s), `${s.lease_owner ?? "a cell"} still holds a lease on item 482, until ${s.lease_expires?.toISOString()}, `
-    + `${((Date.now() - report.wall) / 1000).toFixed(1)}s after the cell's failed report`);
+  const s = await until(() => stateOf(this), (x) => !held(x));
+  assert.ok(!held(s), `${s.lease_owner ?? "a cell"} still holds a lease on item 482, until ${s.lease_expires?.toISOString()}, after the cell's failed report, when the wait gave up`);
+  clockNotMovedSince(this, report);
 });
 
 Then("Floor doesn't count item {int} as running", long, async function (_item: number) {
@@ -461,6 +488,8 @@ Then(/^that history entry carries green's attempt (\d+) message saying the push 
 });
 
 Then("item {int}'s history says nothing about a lease running out", long, async function (_item: number) {
+  // #1320: a cell on the fake control plane, whose lease ran out when its renewals left a gap past the lease's length.
+  if (isPbi1320(this)) return assertNoLeaseRanOut(this);
   const events = await history(this);
   const said = events.filter((e) => e.payload?.event === "lease_expired" || LEASE_OUT.test(JSON.stringify(e.payload ?? {})) || JSON.stringify(e.payload ?? {}).includes(LEASE_RAN_OUT));
   assert.deepEqual(said.map((e) => ({ kind: e.kind, ...e.payload })), [], "item 482's history says its lease ran out");
@@ -479,3 +508,25 @@ Then("item {int}'s history says its claim ended because the cell's lease ran out
   assert.ok(last, `item 482's history holds no entry ending its claim: ${show(events)}`);
   assert.equal(last.payload.event, "lease_expired", `item 482's claim ended by ${last.payload.event}: ${show([last])}`);
 });
+
+// ---- #962: the same harness, for a stage that asks to change a locked feature file ----
+
+export const pbi634 = {
+  /** Item 482, InProgress and claimed by cell-482 until `minutes` from now, with its run at `stage`. */
+  claimedItem,
+  /** The cell's client and git to the cell API, at lease generation `generation`. */
+  connect,
+  branchMovesOn,
+  history,
+  claimEnds,
+  show,
+  attemptOf,
+  stateOf,
+  failedReport,
+  clockNotMovedSince,
+  until,
+  ctx: (world: object) => ctx(world),
+  pool,
+  waits,
+  REJECTED,
+};

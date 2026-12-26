@@ -84,7 +84,7 @@ Feature: The worker reads its timers from a clock it's given, so the worker lock
         | outbox loop    | 1000 ms           |
         | board poll     | 300000 ms         |
         | lock check     | 5000 ms           |
-      And the heartbeat shows a time within 5 seconds of the real time of the worker's tick
+      And the heartbeat shows a time the real clock read during the worker's tick
 
     @ac-1 @db @regression
     Scenario: A standby given no clock asks the real clock to retry the lock every 15 seconds and says so
@@ -103,7 +103,7 @@ Feature: The worker reads its timers from a clock it's given, so the worker lock
       And a second worker on a fake clock, with its default intervals, has started beside it and is standing by
       When the first worker stops
       And the second worker's fake clock moves 15 seconds on
-      Then within 5 real seconds of the first worker stopping, the second worker's log records that it took the lock
+      Then the second worker's log records that it took the lock, with its fake clock moved no further on
       When item "B" is queued
       And the second worker's fake clock moves 15 seconds on
       Then the second worker launched a cell for item "B"
@@ -119,7 +119,7 @@ Feature: The worker reads its timers from a clock it's given, so the worker lock
       Then the second worker is still standing by
       And the second worker launched no cell
       When the second worker's fake clock moves 1 second on
-      Then within 5 real seconds of the first worker stopping, the second worker's log records that it took the lock
+      Then the second worker's log records that it took the lock, with its fake clock moved no further on
 
     @ac-2 @db
     Scenario: A standby whose fake clock stands still doesn't take the lock once the first worker stops
@@ -132,7 +132,7 @@ Feature: The worker reads its timers from a clock it's given, so the worker lock
       And the second worker has tried for the worker lock 1 time
       And the second worker is still standing by
       When the second worker's fake clock moves 15 seconds on
-      Then within 5 real seconds the second worker's log records that it took the lock
+      Then the second worker's log records that it took the lock, with its fake clock moved no further on
 
     @ac-2 @db
     Scenario: A standby whose fake clock moves 15 seconds on while the first worker still runs keeps standing by
@@ -144,7 +144,7 @@ Feature: The worker reads its timers from a clock it's given, so the worker lock
       And the second worker has tried for the worker lock 2 times
       When the first worker stops
       And the second worker's fake clock moves 15 seconds on
-      Then within 5 real seconds of the first worker stopping, the second worker's log records that it took the lock
+      Then the second worker's log records that it took the lock, with its fake clock moved no further on
 
   Rule: Moving a fake clock on fires due timers one at a time, each after the work of the one before
 
@@ -193,7 +193,7 @@ Feature: The worker reads its timers from a clock it's given, so the worker lock
       And the worker has run its scheduler tick 1 time
       And the worker has run its lock check 0 times
       When the worker's lock connection is <closed>
-      Then within 5 real seconds the worker exits with an error saying it lost the worker lock
+      Then the worker exits with an error saying it lost the worker lock, with its fake clock still standing still
       When item "E" is queued
       And the worker settles with the fake clock standing still
       Then the worker has set no timer on the real clock
@@ -216,15 +216,15 @@ Feature: The worker reads its timers from a clock it's given, so the worker lock
       And the second worker has tried for the worker lock 1 time
       And the second worker is still standing by
       When the second worker's lock connection is ended by Postgres
-      Then within 5 real seconds the second worker exits with an error saying its lock connection closed while it stood by
+      Then the second worker exits with an error saying its lock connection closed while it stood by, with its fake clock still standing still
 
   Rule: PBI 157's and PBI 158's steps run their workers on fake clocks, and every scenario of theirs and PBI 376's still passes
 
     @ac-5 @db @local
-    Scenario Outline: PBI <pbi>'s scenario "<scenario>" moves the clock on instead of waiting, and passes in under 10 real seconds
+    Scenario Outline: PBI <pbi>'s scenario "<scenario>" moves the clock on instead of waiting, and passes
       When the owner runs PBI <pbi>'s scenario "<scenario>"
       Then the scenario passes
-      And its steps took less than 10 real seconds in all
+      And none of its workers set a timer on the real clock
 
       Examples:
         | pbi | scenario                                                                                                    |

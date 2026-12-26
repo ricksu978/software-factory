@@ -42,6 +42,9 @@ export type WaitFinding = { kind: "gives-up-early" | "own-helper" | "waits-witho
  * - a date built from a clock reading, or a reading compared with a time, `ended.getTime() <= Date.now() + slack`, is
  *   no deadline, and a call to a wait helper that nothing awaits or returns waits for nothing;
  * - a call to a wait helper gives up after the largest number it's given, and one whose largest is under 50 is a count;
+ *   one whose limit is a name the check can't work out that reads as a limit, such as an imported `WAIT_LIMIT_MS`,
+ *   gives up at that limit, which the check can't tell, so its pause between checks, such as the 50 in
+ *   `waitUntil(ok, WAIT_LIMIT_MS, 50)`, is no limit (#1312);
  * - a timer called on an object in a race, such as a fake clock's `clock.sleep(5_000)`, is no real sleep;
  * - a finding of a wait that gives up early holds `ms`, how long the wait gives up after, when it is known.
  */
@@ -57,6 +60,13 @@ export const WAIT_NAME = /^(wait[A-Z]\w*|waitFor|tryWaitFor|until|within|eventua
 const TIMER: Record<string, number> = { sleep: 0, pause: 0, delay: 0, setTimeout: 1 };
 /** An object property that holds a limit of time. */
 const LIMIT_KEY = /ms|limit|timeout/i;
+/**
+ * A name that reads as a limit of time, unless PAUSE_KEY says it's a pause: it ends in "limit", "timeout" or the word
+ * "ms", as `WAIT_LIMIT_MS`, `waitMs`, `limit` or `ms`, though not `items`, `rateLimits` or `rateLimitLifted`.
+ */
+const LIMIT_NAME = /(?:[Ll]imit|LIMIT|[Tt]imeout|TIMEOUT|(?:^|_)(?:ms|MS)|Ms)$/;
+/** An object property that holds a pause between checks, not a limit, such as `intervalMs` or `pollMs`. */
+const PAUSE_KEY = /interval|poll|pause|every|delay|sleep|backoff|step/i;
 
 /** With `guard`, a wait helper's largest number under this is a count, such as `waitForCalls(2)`, not a time. */
 const COUNT_BELOW = 50;
@@ -93,6 +103,38 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (!found.has(key)) found.set(key, { kind, line, text: (lines[line - 1] ?? "").trim(), ...(guard && ms && ms.hi === ms.lo ? { ms: ms.hi } : {}) });
   };
   const value = (r: Range) => evaluate(toks, match, r, consts);
+  // A range the check can't work out that reads as a limit: a name in it ends in "limit", "timeout" or "ms" and isn't
+  // a pause's, as `WAIT_LIMIT_MS`, `limits.WAIT_LIMIT_MS`, `WAIT_LIMIT_MS * 2` or a parameter `limitMs`. Its
+  // limit is set elsewhere, and the check can't tell it (#1312).
+  const unknownLimit = (r: Range) => value(r) === undefined && toks.slice(r.from, r.to).some((t) => t.k === "id" && LIMIT_NAME.test(t.v) && !PAUSE_KEY.test(t.v));
+  // A call to a wait helper at `i` whose limit the check can't tell: a positional argument after the first, which is
+  // what the helper waits on, that reads as a limit and comes before any number written in the call, as in
+  // `waitUntil(ok, WAIT_LIMIT_MS, 50)`, or a limit option that reads as one, `{ limitMs: WAIT_LIMIT_MS, intervalMs: 50 }`
+  // or `{ limitMs, intervalMs: 50 }`, beside no written limit. A name that doesn't read as a limit, such as a predicate
+  // `isIdle`, a table `TABLE` or a pause `POLL_MS`, isn't one, so a written limit beside it is still read (#1312).
+  // An option counts only under a limit key that isn't a pause key, and a written limit, an option's or a positional
+  // number's, always wins over it. A positional unknown limit wins over the numbers after it, which are pauses, but a
+  // written limit option still wins over it.
+  const limitUnknown = (i: number): boolean => {
+    let written = false;
+    let unknownPositional = false;
+    let unknownOption = false;
+    let writtenOption = false;
+    for (const [n, arg] of args(toks, match, i + 1).entries()) {
+      if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
+        for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
+          if (p.key.startsWith("fake") || !LIMIT_KEY.test(p.key) || PAUSE_KEY.test(p.key)) continue;
+          if (value(p.value) !== undefined) writtenOption = true;
+          else if (unknownLimit(p.value)) unknownOption = true;
+        }
+      } else if (n > 0 && !isFunction(toks, match, arg)) {
+        if (!written && unknownLimit(arg)) unknownPositional = true;
+        else if (value(arg) !== undefined) written = true;
+      }
+    }
+    if (writtenOption) return false;
+    return unknownPositional || (unknownOption && !written);
+  };
   const short = (r: Range) => {
     const v = value(r);
     return v !== undefined && v.hi < LEAST_LIMIT_MS;
@@ -123,8 +165,12 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (guard) {
       // With `guard`, the call's limit is the largest number it's given: a pause between checks beside it, such as the
       // 50 in `waitFor(ok, 90_000, 50)`, is no limit. A largest number under COUNT_BELOW is a count, not a time.
+      // A limit kept in a name the check can't work out is set elsewhere: the check can't tell it, so it names none
+      // (#1312).
+      if (limitUnknown(i)) continue;
+      const ranges = limitRanges(toks, match, i);
       let limit: { at: number; v: Interval } | undefined;
-      for (const r of limitRanges(toks, match, i)) {
+      for (const r of ranges) {
         const v = value(r);
         if (v !== undefined && (!limit || v.hi > limit.v.hi)) limit = { at: r.from, v };
       }
@@ -330,11 +376,15 @@ function split(toks: Tok[], match: number[], r: Range, sep: string): Range[] {
   return out;
 }
 
-/** The properties of an object literal's inside, by key. Shorthand and spread properties are left out. */
+/** The properties of an object literal's inside, by key. A shorthand property, `{ limitMs }`, is its name; spreads are left out. */
 function properties(toks: Tok[], match: number[], r: Range): { key: string; value: Range }[] {
   const out: { key: string; value: Range }[] = [];
   for (const p of split(toks, match, r, ",")) {
     const key = toks[p.from];
+    if (p.to - p.from === 1 && key.k === "id") {
+      out.push({ key: key.v, value: { from: p.from, to: p.to } });
+      continue;
+    }
     if (toks[p.from + 1]?.v !== ":" || (key.k !== "id" && key.k !== "str")) continue;
     out.push({ key: key.k === "str" ? key.v.slice(1, -1) : key.v, value: { from: p.from + 2, to: p.to } });
   }

@@ -61,6 +61,21 @@ test("the split is asked of the SOP's coding model, with no tool, and a failed r
   assert.deepEqual(thrown, { proposed: false, reason: "the coding model gave no answer" });
 });
 
+test("each split call names the coding model setting as it is when it runs, and the SOP's while none is set (#1404)", async () => {
+  const asked: AgentArgs[] = [];
+  const agent = async (a: AgentArgs): Promise<AgentResult> => {
+    asked.push(a);
+    return { ok: true, text: reply(valid), costUsd: 0, tokensIn: 0, tokensOut: 0, model: a.model, limit: null, usage: null, transcript: "" };
+  };
+  const sop = { models: { coding: "claude-opus-5-5" } };
+  let set: string | null = "claude-opus-5-6";
+  const codingModel = async () => set;
+  await proposeSplit(item, { sop, effort, agent, codingModel });
+  set = null;
+  await proposeSplit(item, { sop, effort, agent, codingModel });
+  assert.deepEqual(asked.map((a) => a.model), ["claude-opus-5-6", "claude-opus-5-5"]);
+});
+
 test("each split call reads the effort as it is when it runs, and one that can't be read is no answer (PBI 319)", async () => {
   const asked: AgentArgs[] = [];
   const agent = async (a: AgentArgs): Promise<AgentResult> => {

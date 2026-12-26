@@ -30,6 +30,7 @@ import type { AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
 import pg from "pg";
 import { freePort } from "../../src/bdd/ports.ts";
+import { startOnFreePort } from "../support/port-clash.ts";
 import { ctx as pbi175 } from "./pbi-175.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { isPbi365, person as pbi365Person } from "./pbi-365.steps.ts";
@@ -198,7 +199,7 @@ Given("the fake issuer's discovery document has no jwks_uri", function () {
 
 // ---- the database ----
 
-async function fresh(c: Ctx, items: { name: string; state: string; question?: "sign_off" | "needs_input" }[] = []): Promise<void> {
+export async function fresh(c: Ctx, items: { name: string; state: string; question?: "sign_off" | "needs_input" }[] = []): Promise<void> {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   c.db = true;
@@ -312,7 +313,13 @@ When("{string} is removed from the user table", long, async function (name: stri
 // ---- starting the API ----
 
 When("the API starts from src\\/api\\/main.ts", long, async function () {
-  const c = ctx(this);
+  await startTheApi(this);
+});
+
+/** The step "the API starts from src/api/main.ts": starts the API on apiPort's port, or on another free port when that
+ * one is taken (features/support/port-clash.ts), and keeps what it failed with in `startError`. */
+export async function startTheApi(world: object): Promise<void> {
+  const c = ctx(world);
   assert.ok(c.issuerUrl && c.audience, "the API isn't configured with an issuer and an audience");
   const mod = await load<ApiModule>("src/api/main.ts");
   assert.ok(mod?.startApi, "src/api/main.ts has no startApi");
@@ -323,18 +330,20 @@ When("the API starts from src\\/api\\/main.ts", long, async function () {
   const apiPool = db?.pool ?? new pg.Pool({ connectionString: "postgres://nobody@127.0.0.1:9/none", connectionTimeoutMillis: 1_000 });
   c.started = true;
   try {
-    c.api = await mod.startApi({
+    const { value, port } = await startOnFreePort(world, "the API", (port) => mod.startApi!({
       pool: apiPool, issuer: c.issuerUrl, audience: c.audience, webhookSecret: c.webhookSecret ?? WEBHOOK_SECRET,
       readBlob: async (path: string) => c.blobs.get(path) ?? null,
       env: { ...c.env },
       ...(c.now ? { now: () => c.now! } : {}),
-    }, await apiPort(this));
+    }, port), { first: await apiPort(world) });
+    c.api = value;
+    c.port = port;
   } catch (e) {
     c.startError = e;
   } finally {
     if (!db) await apiPool.end();
   }
-});
+}
 
 Then("it exits with an error naming jwks_uri", function () {
   const c = ctx(this);
@@ -458,7 +467,7 @@ When("{string} answers item {string}'s question through port {int} with a valid 
   await call(this, "POST", `/v1/items/${itemId(c, item)}/decisions`, { auth: bearer(await validToken(c, name)), body: { kind: "answer", text: "Port 7402." } });
 });
 
-async function webhook(world: object, secret: string): Promise<void> {
+export async function webhook(world: object, secret: string): Promise<void> {
   const c = ctx(world);
   c.delivery = randomUUID();
   const body = Buffer.from(JSON.stringify({

@@ -9,8 +9,9 @@ import { cellRepoHost } from "../adapters/github/repo-host.ts";
 import { runAgent } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { httpCellApi } from "./api-client.ts";
+import { contextOrHandBack } from "./context-claim.ts";
 import { loadInputs, runCell } from "./engine.ts";
-import { fail, finish } from "./exit.ts";
+import { fail, finish, watchClaim, type ClaimWatch } from "./exit.ts";
 import { cloneRun, shellGit } from "./git.ts";
 import { RateLimitedCall, rateLimitedLine } from "./retry.ts";
 import { block, resumeOnImageSop } from "./sop-move.ts";
@@ -32,9 +33,12 @@ async function credential(action: string | undefined) {
 }
 
 /** The cell's claim from start to end, and its outcome, which `finish` prints as the cell's last line. */
-async function main(): Promise<string> {
+async function main(claim: ClaimWatch): Promise<string> {
   const cell = api();
-  const ctx = await cell.context();
+  // #950: a context request that fails on every try hands the claim back, so the item waits Queued with no death counted.
+  const ctx = await contextOrHandBack(cell);
+  // #1347: the claim is at the run's next stage from here, before the engine begins an attempt of it.
+  claim.stage(ctx.nextStage);
   const dir = join(await mkdtemp(join(tmpdir(), "cell-")), "repo");
   const helper = `!"${process.execPath}" "${import.meta.filename}" credential`;
   await cloneRun(`https://github.com/${ctx.repo}.git`, ctx.branch, ctx.base, dir, helper);
@@ -66,7 +70,7 @@ async function main(): Promise<string> {
     api: cell, ctx: run, agent: runAgent, git: shellGit(dir, ctx.branch), dir,
     // #1166: the cell's own GitHub calls keep to the factory's rate-limit holds, through the cell API.
     repoHost: cellRepoHost(() => cell.githubToken(), { api: cell }),
-    sop, config: inputs.config, policies: inputs.policies, now: () => new Date(),
+    sop, config: inputs.config, policies: inputs.policies, now: () => new Date(), onStage: claim.stage,
     // PBI 1076: where the launcher mounted the repo's package cache, read-only, when the repo has a filled one.
     ...(process.env[SETUP_CACHE_ENV] ? { setupCache: process.env[SETUP_CACHE_ENV] } : {}),
   });
@@ -83,6 +87,9 @@ if (import.meta.main) {
     });
   } else {
     // PBI 503: once the claim ends the process exits, whatever the run left open in it, so a finished cell stops.
-    main().then((outcome) => finish(outcome), (e) => fail(e));
+    // #1347: a claim left waiting on something that never settles, with nothing holding the process open, exits 1 and
+    // names its stage, instead of ending in silence with status 0.
+    const claim = watchClaim();
+    main(claim).then((outcome) => { claim.ended(); finish(outcome); }, (e) => { claim.ended(); fail(e); });
   }
 }

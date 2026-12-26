@@ -282,6 +282,19 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(d.writes.length, 3);
   });
 
+  test("a credential in an improvement is taken out of the retro PBI and the comment before they're filed (#1052)", async () => {
+    const token = `ghs_${"A1b2".repeat(9)}`;
+    await recorded([{ ...imp, text: `It ran curl -H "Authorization: Bearer ${token}"` }, { ...imp, text: `Again ${token}`, about: "process" }]);
+    const t = fake();
+    t.issues.push({ repo: "acme/factory", number: 300, title: "Other", body: "b", open: true, labels: [RETRO_LABEL], comments: [] });
+    await fileDueRetros(deps(t, [300], at, {}, `Why: ${token}`));
+    const filed = t.issues.find((i) => i.repo === "acme/shop")!;
+    const comment = t.issues.find((i) => i.number === 300)!.comments.join("\n");
+    for (const text of [filed.title, filed.body, comment]) assert.ok(!text.includes(token), text);
+    assert.match(filed.body, /\[removed\]/);
+    assert.match(comment, /\[removed\]/);
+  });
+
   test("the item page's Retro: pending while open or waiting, then both sections with the PBI each improvement went to (PBI 453)", async () => {
     const open = (await db.pool.query<{ id: string }>(
       "insert into item (source_id, external_id, title, state) values ($1, '121', 'Open', 'InProgress') returning id", [sourceId],
@@ -548,6 +561,27 @@ describe("filing a Retro", dbTest, () => {
     }, "m", db.pool);
     assert.deepEqual(await covering(imp, candidates), [1, 101, 201]);
     assert.equal(calls.length, 1);
+  });
+
+  test("#1404: the writer and the coverage check name the coding model set on the page, and the SOP's once it's cleared", async () => {
+    await recorded([imp]);
+    const calls: AgentArgs[] = [];
+    const covering = agentCovering(async (a) => {
+      calls.push(a);
+      return { ok: true, text: JSON.stringify({ covering: [] }), model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null };
+    }, "m", db.pool);
+    await db.pool.query("update wip_policy set coding_model = 'claude-opus-5-6'");
+    try {
+      const d = deps(fake());
+      await fileDueRetros(d);
+      await covering(imp, [{ ...issue(1), labels: [] }]);
+      assert.equal(d.writes[0]!.model, "claude-opus-5-6");
+      assert.equal(calls[0]!.model, "claude-opus-5-6");
+    } finally {
+      await db.pool.query("update wip_policy set coding_model = default");
+    }
+    await covering(imp, [{ ...issue(1), labels: [] }]);
+    assert.equal(calls[1]!.model, "m");
   });
 
   test("a refused filing is tried again after the backoff, and files nothing twice", async () => {

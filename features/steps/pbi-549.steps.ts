@@ -59,7 +59,7 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const naming = (stage: string) => new RegExp(`(^|[^\\w-])${escape(stage)}([^\\w-]|$)`, "i");
 
 /** A cell the scheduler started: its run and the generation its token carries, and the attempt it last started. */
-type Cell = { item: string; runId: string; generation: number; stage?: string; attempt?: number };
+export type Cell = { item: string; runId: string; generation: number; stage?: string; attempt?: number };
 
 type Ctx = {
   /** Cells the feature names, by name. */
@@ -74,7 +74,7 @@ type Ctx = {
   floor: boolean;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi549?: Ctx };
   w.pbi549 ??= { cells: new Map(), current: new Map(), floorStage: new Map(), floor: false };
   return w.pbi549;
@@ -83,19 +83,20 @@ function ctx(world: object): Ctx {
 const pool = () => need().pool;
 
 /** The scheduler's clock, which the cell API reads too. */
-function clock(world: object): Date {
+export function clock(world: object): Date {
   const s = p17(world);
   s.now ??= new Date();
   return s.now;
 }
 
-function setClock(world: object, at: Date): void {
+export function setClock(world: object, at: Date): void {
   p17(world).now = at;
 }
 
 const CONTROL_PLANE = "the control plane is running with a fake board";
 
-Before({ tags: "@pbi-549", ...long }, async function ({ pickle }) {
+// #950's scenarios claim, renew and expire leases through these same helpers, so they share the setup.
+Before({ tags: "@pbi-549 or @pbi-950", ...long }, async function ({ pickle }) {
   setClock(this, new Date());
   // PBI 239's "green allows {int} retries" keeps the setting in PBI 140's context.
   const w = this as { pbi140?: unknown };
@@ -126,7 +127,7 @@ Before({ tags: "@pbi-549", ...long }, async function ({ pickle }) {
   };
 });
 
-After({ tags: "@pbi-549", ...long }, async function () {
+After({ tags: "@pbi-549 or @pbi-950", ...long }, async function () {
   const c = ctx(this);
   const servers = [c.cellServer];
   if (c.floor) {
@@ -144,7 +145,7 @@ After({ tags: "@pbi-549", ...long }, async function () {
 // ---- the factory's side: the scheduler, the cell API and lease expiry ----
 
 /** The control plane's cell API on the shared database, on the scheduler's clock. */
-async function cellServer(world: object): Promise<Server> {
+export async function cellServer(world: object): Promise<Server> {
   const c = ctx(world);
   if (!c.cellServer) {
     const s = p17(world);
@@ -178,7 +179,7 @@ async function report(world: object, cell: Cell, stage: string, attempt: number,
 }
 
 /** The cell starts the stage's next attempt. */
-async function startAttempt(world: object, cell: Cell, stage: string): Promise<void> {
+export async function startAttempt(world: object, cell: Cell, stage: string): Promise<void> {
   const r = await pool().query<{ n: number }>("select coalesce(max(attempt), 0)::int + 1 as n from stage_run where run_id = $1 and stage_id = $2", [cell.runId, stage]);
   cell.stage = stage;
   cell.attempt = r.rows[0].n;
@@ -196,14 +197,14 @@ async function passStage(world: object, cell: Cell, stage: string): Promise<void
   await endAttempt(world, cell, "passed");
 }
 
-function itemId(world: object, name: string): string {
+export function itemId(world: object, name: string): string {
   const id = p17(world).items[name];
   assert.ok(id, `no item "${name}" was set up`);
   return id;
 }
 
 /** Item `name`, Queued with an open run at `stage`, every stage before it passed. */
-async function itemAt(world: object, name: string, stage: string): Promise<void> {
+export async function itemAt(world: object, name: string, stage: string): Promise<void> {
   assert.ok(STAGES.includes(stage), `"${stage}" isn't a stage of the SOP`);
   const id = await newItem(p17(world), name, "Queued");
   const pr = PR_STAGES.has(stage);
@@ -219,12 +220,12 @@ async function itemAt(world: object, name: string, stage: string): Promise<void>
 }
 
 /** Sets the item up at `stage` unless an earlier step did. */
-async function ensureItem(world: object, name: string, stage: string): Promise<void> {
+export async function ensureItem(world: object, name: string, stage: string): Promise<void> {
   if (!p17(world).items[name]) await itemAt(world, name, stage);
 }
 
 /** The scheduler ticks a second on and starts a cell for the item. */
-async function claim(world: object, name: string, cellName?: string): Promise<Cell> {
+export async function claim(world: object, name: string, cellName?: string): Promise<Cell> {
   const id = itemId(world, name);
   setClock(world, new Date(clock(world).getTime() + 1_000));
   const s = p17(world);
@@ -239,20 +240,20 @@ async function claim(world: object, name: string, cellName?: string): Promise<Ce
   return cell;
 }
 
-function current(world: object, name: string): Cell {
+export function current(world: object, name: string): Cell {
   const cell = ctx(world).current.get(name);
   assert.ok(cell, `no cell was started for item ${name}`);
   return cell;
 }
 
-function named(world: object, cellName: string): Cell {
+export function named(world: object, cellName: string): Cell {
   const cell = ctx(world).cells.get(cellName);
   assert.ok(cell, `no cell "${cellName}" was started`);
   return cell;
 }
 
 /** The cell has died: the clock moves past its lease, and the factory finds the lease has run out. */
-async function leaseRunsOut(world: object, name: string): Promise<void> {
+export async function leaseRunsOut(world: object, name: string): Promise<void> {
   const r = await pool().query<{ lease_expires: Date | null }>("select lease_expires from item where id = $1", [itemId(world, name)]);
   const expires = r.rows[0]?.lease_expires;
   assert.ok(expires, `item ${name} holds no lease`);
@@ -262,7 +263,7 @@ async function leaseRunsOut(world: object, name: string): Promise<void> {
 }
 
 /** The scheduler claims the item again, its cell starts an attempt at `stage`, dies, and the lease runs out. */
-async function diesAt(world: object, name: string, stage: string, cellName?: string): Promise<void> {
+export async function diesAt(world: object, name: string, stage: string, cellName?: string): Promise<void> {
   const cell = await claim(world, name, cellName);
   await startAttempt(world, cell, stage);
   await leaseRunsOut(world, name);
@@ -421,7 +422,7 @@ Given(re(`item "([^"]+)"'s claim at green ended because (.+?)(?:, (\\d+) times i
 
 // ---- what the factory did with the item ----
 
-async function itemRun(world: object, name: string): Promise<{ state: string; next_stage: string | null }> {
+export async function itemRun(world: object, name: string): Promise<{ state: string; next_stage: string | null }> {
   const r = await pool().query<{ state: string; next_stage: string | null }>(
     `select i.state, r.next_stage from item i left join lateral (select next_stage from run where item_id = i.id and ended_at is null
        order by started_at desc limit 1) r on true where i.id = $1`, [itemId(world, name)]);

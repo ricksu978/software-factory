@@ -6,7 +6,7 @@
 //
 // "A step moves the scenario's fake clocks N on" hands every fake clock of the scenario to features/support/
 // worker-clocks.ts, the ones PBI 396's steps made as well as its own, and moves them all on together with its pass(),
-// which every worker lock step moves its clocks through. It times the move on the real clock, and reads from
+// which every worker lock step moves its clocks through. It reads from
 // worker-clocks.ts the real pauses the move made and the timers of the scenario's clocks that fired in it, so "the timers
 // that fell due" are counted as they fire, on the clocks themselves. Once the clocks have moved, it lets each of PBI
 // 396's workers settle, so a lock check whose query is on its way is counted.
@@ -42,8 +42,8 @@ const JOBS: Job[] = ["scheduler tick", "outbox loop", "board poll", "lock check"
 /** A run of PBI 377's scenario in cucumber-js loads the whole suite, and its 10-minute step may take minutes. */
 const NESTED = { timeout: 30 * 60_000 };
 
-/** One move of the scenario's fake clocks: what it took on the real clock, what it cost and what it fired. */
-type Move = { realMs: number; pauses: number; fired: number };
+/** One move of the scenario's fake clocks: the real pauses it made and the timers it fired (#1210: not its real time). */
+type Move = { pauses: number; fired: number };
 
 type Ctx = {
   moves: Move[];
@@ -99,13 +99,12 @@ async function moveAll(world: object, ms: number): Promise<void> {
   const stats = clockStats(world);
   const pauses = stats.pauses;
   const fired = stats.fired;
-  const began = Date.now();
   await rehome(world);
   await pass(world, ms);
   for (const w of workers) if (!w.exit) await settle(w);
   await rehome(world);
   await learnItems(world);
-  c.moves.push({ realMs: Date.now() - began, pauses: stats.pauses - pauses, fired: stats.fired - fired });
+  c.moves.push({ pauses: stats.pauses - pauses, fired: stats.fired - fired });
 }
 
 function lastMove(world: object): Move {
@@ -167,9 +166,16 @@ When(/^the second worker's fake clock moves at most (\d+) seconds on until the s
 
 // ---- Then: what a move took and cost ----
 
-Then(/^the step ended within (\d+) real seconds?$/, function (s: string) {
+Then("the move made fewer real pauses than the 2,400 that 10 minutes of 250-millisecond chunks make", function () {
   const m = lastMove(this);
-  assert.ok(m.realMs <= Number(s) * 1_000, `the step took ${(m.realMs / 1_000).toFixed(1)} real seconds, not ${s} or less`);
+  assert.ok(m.pauses < 2_400, `the move made ${m.pauses} real pauses`);
+});
+
+// The 8 timers are the worker's four jobs, each due twice in 10 minutes. Other timers of the scenario's clocks can fire
+// in the same chunk as a job's, so the step holds the move to its pauses, not to a count of the timers that fired.
+Then(/^the move made no more than (\d+) real pauses?(?:, one for each of the \d+ timers that fell due and one more)?$/, function (n: string) {
+  const m = lastMove(this);
+  assert.ok(m.pauses <= Number(n), `the move made ${m.pauses} real pauses, and ${m.fired} timers fell due in it`);
 });
 
 Then("the move made no more real pauses than the timers that fell due in it, plus one", function () {
@@ -305,16 +311,16 @@ When("the owner runs the scenario at `{word}`", NESTED, async function (at: stri
   await runSuite(this, [at], ["--parallel", "0"], false);
 });
 
-Then("its step {string} ended within {int} real seconds", function (text: string, s: number) {
+Then("its step {string} passed under its `long` timeout, the shared {int} seconds", function (text: string, s: number) {
   const suite = suiteOf(this);
   assert.equal(suite.cases.length, 1, `${suite.cases.length} scenarios ran, not one`);
   const step = suite.cases[0].stepTimes.find((t) => t.text === text);
   assert.ok(step, `the scenario has no step "${text}"`);
   assert.equal(step.status, "PASSED", `the step ended ${step.status}`);
-  assert.ok(step.ms <= s * 1_000, `the step took ${(step.ms / 1_000).toFixed(1)} real seconds`);
-  // A step whose timeout is longer than the limit can pass a slow run, so a run holds the step to it only under it.
+  // cucumber-js fails a step that runs past its timeout, so a step that passed under `long` took no longer than it.
+  assert.equal(LONG_MS, s * 1_000, `\`long\` is ${LONG_MS / 1_000} seconds`);
   const d = definitionOf(text);
-  assert.ok((d.timeoutMs ?? 0) <= s * 1_000, `the step ran under a timeout of ${(d.timeoutMs ?? 0) / 1_000} seconds, so the run didn't hold it to ${s}`);
+  assert.equal(d.options.trim(), "long", `the step ran under ${d.options || "cucumber-js's default timeout"}`);
 });
 
 // ---- @ac-4 @local: bdd:repeat ----

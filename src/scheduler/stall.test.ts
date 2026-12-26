@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { checkStalls, STALL_TIMEOUT_MS, stallMessage } from "./stall.ts";
+import { checkStalls, STALL_TIMEOUT_MS, stallFindings, stallMessage } from "./stall.ts";
 
 const t0 = new Date("2026-12-18T10:00:00Z");
 const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
@@ -10,6 +10,13 @@ test("a stall's message names the timeout, and an exit's says the cell exited wi
   assert.match(stallMessage("stalled", STALL_TIMEOUT_MS, t0), /^Stalled: .*since 2026-12-18T10:00:00\.000Z, past the 10-minute stall timeout/);
   assert.match(stallMessage("stalled", 90_000, t0), /1\.5-minute stall timeout/);
   assert.match(stallMessage("exited", STALL_TIMEOUT_MS, t0), /cell exited without reporting a result/);
+});
+
+test("a stall's carry holds its message, then what the attempt was briefed with, without an earlier stall's message (#1292)", () => {
+  const earlier = stallMessage("stalled", STALL_TIMEOUT_MS, t0);
+  const now = stallMessage("exited", STALL_TIMEOUT_MS, at(30));
+  assert.deepEqual(stallFindings(now, [earlier, "CI failed on c0ffee1: the check \"ci\" failed"]), [now, "CI failed on c0ffee1: the check \"ci\" failed"]);
+  assert.deepEqual(stallFindings(now, null), [now]);
 });
 
 describe("checkStalls (PBI 739)", dbTest, () => {
@@ -50,6 +57,17 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     (await db.pool.query("select status, ended_at, message, failure_reason, retry_carry from stage_run where run_id = $1 and attempt = $2", [run, attempt])).rows[0];
   const itemRow = async (id: string) =>
     (await db.pool.query("select state, lease_owner, lease_expires, lease_generation from item where id = $1", [id])).rows[0];
+
+  test("hands the retry the findings the stalled attempt was briefed with, after the stall's message (#1292)", async () => {
+    const a = await running("green", { earlier: [{ status: "failed" }] });
+    const lint = "commands.lint `npm run lint` exited 1: src/totals.ts:12 unused variable";
+    await db.pool.query("update stage_run set briefed_findings = $2::jsonb where run_id = $1 and attempt = 2", [a.run, JSON.stringify([lint])]);
+    await check(at(10));
+    const carry = (await attemptRow(a.run, 2)).retry_carry;
+    assert.equal(carry.findings.length, 2);
+    assert.match(carry.findings[0], /^Stalled: /);
+    assert.equal(carry.findings[1], lint);
+  });
 
   test("leaves an attempt alone until the stall timeout has passed since its last progress", async () => {
     const a = await running("green", { progress: at(8) });

@@ -44,7 +44,7 @@ Feature: A parallel BDD run never hangs: the deadlock is fixed, and a run that g
       When the deadlock's regression test runs 5 times in a row, with the worker count the Green stage uses
       Then the regression test was found, and it drives the shared resource the deadlock came from
       And each of the 5 runs passed
-      And each of the 5 runs finished within 2 minutes
+      And each of the 5 runs ended by itself, without being stopped
 
     @ac-2
     Scenario: The deadlock's regression test hangs or fails once the fix is taken out
@@ -69,7 +69,7 @@ Feature: A parallel BDD run never hangs: the deadlock is fixed, and a run that g
       And the worker count setting is 3
       And the idle window setting is 3 seconds
       When `npm run bdd` runs the practice suite
-      Then the command ends within 30 seconds
+      Then the command ends by itself, stopped by its own watchdog
       And the command exits with a non-zero code
       And the output says the run was stopped because no worker produced output and no scenario finished for 3 seconds
       And no worker process of the run is still running
@@ -85,7 +85,7 @@ Feature: A parallel BDD run never hangs: the deadlock is fixed, and a run that g
       And the worker count setting is 2
       And the idle window setting is 3 seconds
       When `npm run bdd` runs the practice suite
-      Then the command ends within 30 seconds
+      Then the command ends by itself, stopped by its own watchdog
       And the command exits with a non-zero code
       And the output says the run was stopped because no worker produced output and no scenario finished for 3 seconds
       And no worker process of the run is still running
@@ -101,7 +101,7 @@ Feature: A parallel BDD run never hangs: the deadlock is fixed, and a run that g
       And the worker count setting is 1
       And the idle window setting is 3 seconds
       When `npm run bdd` runs the practice suite
-      Then the command ends within 30 seconds
+      Then the command ends by itself, stopped by its own watchdog
       And the command exits with a non-zero code
       And the output says the run was stopped because no worker produced output and no scenario finished for 3 seconds
 

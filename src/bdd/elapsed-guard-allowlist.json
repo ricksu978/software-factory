@@ -1,8 +1,4 @@
 {
-  "features/pbi-1073-merge-check-names-ambiguous-steps.feature": {
-    "checks": 3,
-    "reason": "The merge check runs as a real child process over the suite, and the steps bound how long it ran in real time."
-  },
   "features/pbi-157-worker-lock.feature": {
     "checks": 4,
     "reason": "The step's time runs on a fake clock its step definitions move, though its wording doesn't say so, so the guard can't tell it from a real-time bound."
@@ -15,18 +11,6 @@
     "checks": 1,
     "reason": "The step bounds the time between transcript uploads from below, to show the uploads are throttled, not how long something takes."
   },
-  "features/pbi-280-live-floor-events-heartbeat-outbox.feature": {
-    "checks": 2,
-    "reason": "The step's time runs on a fake clock its step definitions move, though its wording doesn't say so, so the guard can't tell it from a real-time bound."
-  },
-  "features/pbi-290-bff-webhooks-and-events.feature": {
-    "checks": 1,
-    "reason": "The step bounds how soon the API's stream to the BFF closes after the browser's own, the behaviour #290 asks for, written before the guard."
-  },
-  "features/pbi-334-github-body-stall-is-github-failing.feature": {
-    "checks": 2,
-    "reason": "The fake GitHub stalls a real HTTP body, and the steps bound when the cell API's real socket timeout gives up."
-  },
   "features/pbi-376-standby-takeover-passes-every-time.feature": {
     "checks": 2,
     "reason": "The steps quote the failure of #157's takeover check, whose bound runs on #157's fake clock, though the quote doesn't say so."
@@ -34,14 +18,6 @@
   "features/pbi-377-worker-started-again-after-lost-lock.feature": {
     "checks": 15,
     "reason": "The step's time runs on a fake clock its step definitions move, though its wording doesn't say so, so the guard can't tell it from a real-time bound."
-  },
-  "features/pbi-396-worker-fake-clock.feature": {
-    "checks": 1,
-    "reason": "The step shows the heartbeat follows the real clock when no fake clock is set, so it compares to the real time."
-  },
-  "features/pbi-503-cell-exits-when-claim-ends.feature": {
-    "checks": 19,
-    "reason": "A real cell process or Docker container must exit after its claim ends, and the steps bound how soon in real time."
   },
   "features/pbi-515-claim-after-ci-finishes.feature": {
     "checks": 2,
@@ -59,14 +35,6 @@
     "checks": 1,
     "reason": "The step's time runs on a fake clock its step definitions move, though its wording doesn't say so, so the guard can't tell it from a real-time bound."
   },
-  "features/pbi-634-push-failure-ends-claim.feature": {
-    "checks": 6,
-    "reason": "The steps bound how soon the worker ends the claim after the cell's failed report, the behaviour #634 asks for, written before the guard."
-  },
-  "features/pbi-649-bdd-run-never-hangs.feature": {
-    "checks": 4,
-    "reason": "The steps run the BDD command as a real process and bound its run time, to show it never hangs."
-  },
   "features/pbi-739-silent-attempt-fails-on-stall.feature": {
     "checks": 1,
     "reason": "The step bounds when the attempt ended against its recorded last output, read from the attempt's times."
@@ -78,14 +46,6 @@
   "features/pbi-974-ci-rerun-ends-claim-through-ci-pending.feature": {
     "checks": 3,
     "reason": "The steps bound how long the cell waited on a CI re-run, read from the claim's recorded times."
-  },
-  "features/pbi-993-liveness-checks-wait-for-a-killed-process.feature": {
-    "checks": 2,
-    "reason": "The liveness check waits on a real killed process, and the steps bound how soon it passes."
-  },
-  "features/steps/pbi-1073-scratch.steps.ts": {
-    "checks": 1,
-    "reason": "Times the merge check's real child process, for #1073's bound on how long it ran."
   },
   "features/steps/pbi-158.steps.ts": {
     "checks": 1,
@@ -123,17 +83,9 @@
     "checks": 1,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
-  "features/steps/pbi-290.steps.ts": {
-    "checks": 1,
-    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
-  },
   "features/steps/pbi-33.steps.ts": {
     "checks": 1,
     "reason": "Waits for a real gateway container to answer, in a loop that counts its sleeps and gives up after 20 seconds. It held the wait before #1209 read counted loops as waits."
-  },
-  "features/steps/pbi-334.steps.ts": {
-    "checks": 2,
-    "reason": "Times the cell API's real socket timeout against a fake GitHub that stalls a real HTTP body."
   },
   "features/steps/pbi-419.steps.ts": {
     "checks": 1,
@@ -159,10 +111,6 @@
     "checks": 2,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard, and it held more waits before #1209 read races, wait helpers' limits, named deadlines and counted loops as waits."
   },
-  "features/steps/pbi-649.steps.ts": {
-    "checks": 1,
-    "reason": "Waits for a real run's worker processes to end, in a loop that counts its sleeps and gives up after 5 seconds. It held the wait before #1209 read counted loops as waits."
-  },
   "features/steps/pbi-695.steps.ts": {
     "checks": 2,
     "reason": "Waits for a real nested run's processes to end, through the wait helper with a limit under 60 seconds. It held the waits before #1209 read wait helpers' limits as waits."
@@ -171,24 +119,12 @@
     "checks": 1,
     "reason": "Its steps' cucumber time limit is 30 seconds, for pages the real BFF renders. It held the limit before #1209 added option timeouts to the guard."
   },
-  "features/steps/pbi-944.steps.ts": {
-    "checks": 1,
-    "reason": "#944 bounds the real time a fake-clock move takes, to show a move costs time per timer, not per fake second."
-  },
   "src/adapters/github/backlog.contract.test.ts": {
     "checks": 1,
     "reason": "Waits for the real GitHub Project to list a new item, in a loop that counts its sleeps and gives up after 20 seconds. It held the wait before #1209 read counted loops as waits."
   },
-  "src/adapters/github/timed.test.ts": {
-    "checks": 2,
-    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
-  },
   "src/agent/left-task-sdk.test.ts": {
     "checks": 1,
-    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
-  },
-  "src/agent/own-group.test.ts": {
-    "checks": 2,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
   "src/api/main.test.ts": {
@@ -203,22 +139,6 @@
     "checks": 4,
     "reason": "Its nested runs are real child processes, and one test checks that the run's own time limit stops a hung one. It held the limits before #1209 added option timeouts to the guard, and it held more waits before #1209 read races, wait helpers' limits, named deadlines and counted loops as waits."
   },
-  "src/bdd/run.test.ts": {
-    "checks": 1,
-    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
-  },
-  "src/bdd/scenario-processes.test.ts": {
-    "checks": 5,
-    "reason": "Bounds how long real work took with an upper limit on the real clock, and tests the wait helper waitUntilGone on real processes with limits under 60 seconds. It held the checks before #1209 added unit tests to the guard, and the waits before #1209 read wait helpers' limits as waits."
-  },
-  "src/bff/app.test.ts": {
-    "checks": 1,
-    "reason": "Waits for a real stream to close, in a loop that counts its sleeps and gives up after 2 seconds. It held the wait before #1209 read counted loops as waits."
-  },
-  "src/cell/engine.test.ts": {
-    "checks": 4,
-    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
-  },
   "src/cell/live-evidence-check.test.ts": {
     "checks": 1,
     "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
@@ -230,10 +150,6 @@
   "src/scheduler/egress-proxy.test.ts": {
     "checks": 5,
     "reason": "Waits on a real process, server or socket it started, through a timeout option, and gives up after less than 60 seconds. It held the wait before #1209 added option timeouts to the guard, and it held more waits before #1209 read races, wait helpers' limits, named deadlines and counted loops as waits."
-  },
-  "src/store/ci-wait.test.ts": {
-    "checks": 1,
-    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
   },
   "src/store/rate-holds.test.ts": {
     "checks": 1,

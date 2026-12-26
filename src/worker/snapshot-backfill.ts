@@ -6,14 +6,14 @@
 // left unfilled and named in the report, so the next backfill tries it again.
 //
 // Run it once from the operator's checkout, with the worker's settings: `node src/worker/snapshot-backfill.ts`.
-import { App } from "@octokit/app";
 import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { githubRepoHost } from "../adapters/github/repo-host.ts";
-import { TimedOctokit } from "../adapters/github/timed.ts";
+import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
-import { githubSources, missing } from "../sources.ts";
+import { githubSources, missing, pacedApps } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
+import { pgHoldStore } from "../store/rate-holds.ts";
 import { readSnapshot, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName } from "../store/runs.ts";
 
@@ -76,16 +76,24 @@ export async function main(env: NodeJS.ProcessEnv, log: Pick<Console, "log"> = c
   };
   const [dbUri, appId, appKey] = ["FACTORY_DB_URI", "GITHUB_APP_ID", "GITHUB_APP_KEY"].map(need);
   const pool = createPool(dbUri);
+  let stopSharing = () => {};
   try {
-    const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
-    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
+    // #1168: the backfill's GitHub calls keep to the same rate-limit holds as the worker's, through the paced Apps.
+    // The request hook never reads the hold store, so the backfill reads the other processes' holds before its first
+    // request, then in the background while it runs, as the API does.
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    await limits.refresh();
+    stopSharing = limits.share();
+    const appFor = pacedApps(limits, appId, appKey);
+    const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     const backlogFor = (sourceId: string) => sources.find((s) => s.id === sourceId)?.adapter ?? missing<BacklogAdapter>(`no board for backlog source ${sourceId}`);
     const report = await backfillSnapshots({ pool, repoHost, backlogFor });
     log.log(`The snapshot backfill filled ${report.filled.length} run(s) and couldn't fill ${report.unfilled.length}.`);
     for (const u of report.unfilled) log.log(`  run ${u.runId}: ${u.reason}`);
     return report;
   } finally {
+    stopSharing();
     await pool.end();
   }
 }

@@ -28,7 +28,7 @@ import type { AddressInfo } from "node:net";
 import { OPT_IN_LABEL } from "../../src/adapters/contract.ts";
 import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import type { BacklogAdapter, RepoHost } from "../../src/adapters/types.ts";
-import { freePort } from "../../src/bdd/ports.ts";
+import { asStep, clashPlanned, startOnFreePort } from "../support/port-clash.ts";
 import { cellApi, runToken } from "../../src/control/cell-api.ts";
 import { decide } from "../../src/control/decisions.ts";
 import { startServer } from "../../src/http/server.ts";
@@ -80,6 +80,8 @@ type Ctx = {
   firstBackfill: Map<string, string>;
   backfills: BackfillReport[];
   api?: Serving;
+  /** The port the orchestrator API started on for Run detail. */
+  apiPort?: number;
   detail?: Detail;
 };
 
@@ -119,13 +121,7 @@ function ctx(world: object): Ctx {
 const pool = () => need().pool;
 
 After({ tags: "@pbi-224", ...long }, async function () {
-  const c = ctx(this);
-  if (c.server) {
-    c.server.closeAllConnections();
-    await new Promise((resolve) => c.server!.close(resolve));
-  }
-  await c.api?.stop();
-  await stopPbi284(this);
+  await cleanUp(this);
 });
 
 /** The text of `path` the repo holds at `sha`, made up so each file and commit reads differently. */
@@ -159,12 +155,16 @@ function runOf(c: Ctx, title: string): string {
 // ---- the board, the repo and the issues ----
 
 Given("a repo {string} on a board whose opt-in label is {string}", long, async function (repo: string, label: string) {
+  await repoOnBoard(this, repo, label);
+});
+
+async function repoOnBoard(world: object, repo: string, label: string): Promise<void> {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   assert.equal(label, OPT_IN_LABEL, `the fake board's opt-in label is ${OPT_IN_LABEL}`);
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set usage_paused_until = null, current_wip = 1");
-  const c = ctx(this);
+  const c = ctx(world);
   c.repo = repo;
   c.sourceId = (await d.pool.query<{ id: string }>(
     "insert into backlog_source (adapter, url) values ('fake', 'pbi-224:' || gen_random_uuid()) returning id")).rows[0].id;
@@ -178,7 +178,7 @@ Given("a repo {string} on a board whose opt-in label is {string}", long, async f
     webToolsOf: () => [],
   });
   c.server = await startServer([handler], { port: 0 });
-});
+}
 
 async function issue(world: object, title: string, repo: string, criteria: string[]): Promise<void> {
   const c = ctx(world);
@@ -449,23 +449,64 @@ Given("the operator has run the snapshot backfill once", long, async function ()
 // ---- Run detail ----
 
 When("the owner opens Run detail for {string}", long, async function (title: string) {
-  const c = ctx(this);
+  // Under PBI 1198's test a server start that fails is that scenario's outcome, which its Then steps read.
+  if (clashPlanned(this)) await asStep(this, () => openRunDetail(this, title));
+  else await openRunDetail(this, title);
+});
+
+/** The step "the owner opens Run detail for {string}". It starts the orchestrator API on a free port, or another when
+ * that one is taken (features/support/port-clash.ts). */
+export async function openRunDetail(world: object, title: string): Promise<void> {
+  const c = ctx(world);
   const itemId = c.items.get(title);
   assert.ok(itemId, `the factory doesn't hold "${title}"`);
-  const p = p284ctx(this);
+  const p = p284ctx(world);
   await startIssuer(p);
   p.audience = AUDIENCE;
   await pool().query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ($1, $2, $2, 'owner', true)`, [p.issuerUrl, OWNER]);
   const token = await validToken(p, OWNER);
   const mod = await load<ApiModule>("src/api/main.ts");
   assert.ok(mod?.startApi, "src/api/main.ts has no startApi");
-  const port = await freePort();
-  c.api = await mod.startApi({ pool: pool(), issuer: p.issuerUrl, audience: AUDIENCE, webhookSecret: "pbi-224-webhook-secret", readBlob: async () => null, env: {} }, port);
+  const { value: api, port } = await startOnFreePort(world, "the orchestrator API", (port) => mod.startApi!({ pool: pool(), issuer: p.issuerUrl, audience: AUDIENCE, webhookSecret: "pbi-224-webhook-secret", readBlob: async () => null, env: {} }, port));
+  c.api = api;
+  c.apiPort = port;
   const r = await fetch(`http://127.0.0.1:${port}/v1/items/${itemId}`, { headers: { authorization: `Bearer ${token}` } });
   const text = await r.text();
   assert.equal(r.status, 200, `Run detail answered ${r.status}: ${text}`);
   c.detail = JSON.parse(text) as Detail;
-});
+}
+
+/** Whether the owner opened Run detail for `title`: the item it shows, or undefined when it didn't open. */
+export function openedDetail(world: object): { port?: number; opened: boolean } {
+  const c = ctx(world);
+  return { port: c.apiPort, opened: !!c.detail };
+}
+
+const SNAPSHOT_REPO = "acme/shop";
+const SNAPSHOT_FILE = "features/checkout.feature";
+
+/** Sets up item `title` with a run whose cell reported its scenarios written, so the run holds snapshots, as
+ * "the cell has reported its scenarios written at commit {string}, locking {string}" leaves one. */
+export async function runWithSnapshots(world: object, title: string): Promise<void> {
+  await repoOnBoard(world, SNAPSHOT_REPO, OPT_IN_LABEL);
+  await issue(world, title, SNAPSHOT_REPO, ["The shopper pays by card"]);
+  const c = ctx(world);
+  hold(c, SNAPSHOT_FILE, "abc1224");
+  await newItem(c, title, "Queued");
+  await claim(c, title);
+  await reported(world, title, "abc1224", [SNAPSHOT_FILE]);
+}
+
+/** Stops what PBI 224's steps started: the cell API, the orchestrator API and PBI 284's fake issuer. */
+export async function cleanUp(world: object): Promise<void> {
+  const c = ctx(world);
+  if (c.server) {
+    c.server.closeAllConnections();
+    await new Promise((resolve) => c.server!.close(resolve));
+  }
+  await c.api?.stop();
+  await stopPbi284(world);
+}
 
 function detail(c: Ctx): Detail {
   assert.ok(c.detail, "the owner didn't open Run detail");

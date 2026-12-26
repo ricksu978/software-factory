@@ -375,3 +375,85 @@ test("TypeScript's non-null `!` or an index on the earlier reading, or a `!` bef
   assert.deepEqual(clockChecks("const s = d.timeoutMs! / 1_000;\nassert.ok(Date.now() - from < 1500);"), [2]);
   assert.deepEqual(clockChecks("assert.ok(Date.now() - a !== b);"), []);
 });
+
+// #1312: a fixed sleep written with blocks, a wait helper's limit imported, and an allowlist that can only shrink.
+
+test("a timer whose callback resolves inside a block, then an assertion, is a fixed sleep, on one line or several", () => {
+  const assertAfter = (sleep: string) => sleepAsserts(`${sleep}\nassert.ok(world.done);`);
+  assert.deepEqual(assertAfter("await new Promise((resolve) => { setTimeout(() => { resolve(); }, 500); });"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((resolve) => { setTimeout(() => { resolve() }, 500) });"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((resolve) => {\n  setTimeout(() => {\n    resolve();\n  }, 500);\n});"), [2]);
+  assert.deepEqual(sleepAsserts("When('x', async function () {\n  await new Promise((resolve) => { setTimeout(() => { resolve(); }, 500); });\n});"), []);
+  // A callback that does more than resolve may be the behaviour under test, and isn't read as a sleep.
+  assert.deepEqual(assertAfter("await new Promise((resolve) => { setTimeout(() => { world.go(); resolve(); }, 500); });"), []);
+  // A callback that calls anything but the promise's own resolver isn't a sleep: the promise resolves on the event.
+  assert.deepEqual(sleepAsserts('await new Promise((resolve) => { child.once("exit", resolve); setTimeout(() => { stop(); }, 500); });\nassert.equal(child.exitCode, 0);'), []);
+  assert.deepEqual(sleepAsserts('await new Promise((resolve) => { child.once("exit", resolve); setTimeout(() => stop(), 500); });\nassert.equal(child.exitCode, 0);'), []);
+  // A callback that only resolves, as a function expression, an async arrow, or after `return` or `void`, is one.
+  for (const cb of ["function () { resolve(); }", "function later() { resolve(); }", "async () => { resolve(); }", "() => { return resolve(); }", "() => void resolve()"]) {
+    assert.deepEqual(assertAfter(`await new Promise((resolve) => { setTimeout(${cb}, 500); });`), [1], cb);
+  }
+  assert.deepEqual(assertAfter("await new Promise<void>(function (done) { setTimeout(done, 500); });"), [1]);
+  // A resolver typed as a function, or a promise with nested type arguments, is still read.
+  assert.deepEqual(assertAfter("await new Promise((resolve: () => void) => setTimeout(resolve, 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((resolve: (v?: unknown) => void) => setTimeout(resolve, 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise<Map<string, number>>((r) => setTimeout(r, 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((resolve: () => void) => {\n  setTimeout(() => {\n    resolve();\n  }, 500);\n});"), [2]);
+});
+
+test("a timer written in blocks that is a polling loop's pause is no fixed sleep", () => {
+  assert.deepEqual(sleepAsserts("while (!done()) {\n  await new Promise((resolve) => { setTimeout(() => { resolve(); }, 50); });\n  assert.ok(Date.now() < deadline);\n}"), []);
+  assert.deepEqual(sleepAsserts("while (!done()) await new Promise((resolve) => { setTimeout(() => { resolve(); }, 50); });\nassert.ok(x);"), []);
+  assert.deepEqual(sleepAsserts("while (!done()) {\n  await new Promise((r) => { setTimeout(r, 50); });\n  assert.ok(Date.now() < deadline);\n}"), []);
+});
+
+test("a wait helper whose limit is an imported name gives up at that limit, not at its pause between checks", () => {
+  const head = 'import { WAIT_LIMIT_MS } from "../support/limits.ts";\n';
+  assert.deepEqual(shortWaits(`${head}await waitUntil(() => done, { limitMs: WAIT_LIMIT_MS, intervalMs: 50 });`), []);
+  assert.deepEqual(shortWaits(`${head}await waitUntil(() => done, WAIT_LIMIT_MS, 50);`), []);
+  assert.deepEqual(shortWaits(`${head}await waitUntil(() => done, { limitMs: 10_000, intervalMs: 50 });`), [{ line: 2, ms: 10_000 }]);
+  // A limit through a namespace, as a shorthand option, multiplied, or a parameter, is one the guard can't tell.
+  assert.deepEqual(shortWaits(`import * as limits from "./limits.ts";\nawait waitUntil(ok, limits.WAIT_LIMIT_MS, 50);`), []);
+  assert.deepEqual(shortWaits(`import { limitMs } from "./limits.ts";\nawait waitUntil(ok, { limitMs, intervalMs: 50 });`), []);
+  assert.deepEqual(shortWaits(`${head}await waitUntil(ok, WAIT_LIMIT_MS * 2, 50);`), []);
+  assert.deepEqual(shortWaits("async function settled(limitMs: number) { await waitUntil(ok, limitMs, 50); }"), []);
+  // A name that doesn't read as a limit, a predicate, a table or a pause, leaves a written short limit to be read.
+  assert.deepEqual(shortWaits(`import { isIdle } from "./x.ts";\nawait waitFor("the worker is idle", isIdle, { limitMs: 10_000 });`), [{ line: 2, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`import { TABLE } from "./x.ts";\nawait waitForRow(db, TABLE, 10_000);`), [{ line: 2, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`import { POLL_MS } from "./x.ts";\nawait waitFor(ok, POLL_MS, 10_000);`), [{ line: 2, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`import { MSG } from "./x.ts";\nawait waitFor(ok, 10_000, { timeoutMessage: MSG });`), [{ line: 2, ms: 10_000 }]);
+  // A name that holds "limit" or "timeout" without ending in it isn't a limit, and a written limit option always wins.
+  assert.deepEqual(shortWaits('await waitFor("the rate limit lifts", rateLimitLifted, { limitMs: 10_000 });'), [{ line: 1, ms: 10_000 }]);
+  assert.deepEqual(shortWaits('await waitFor("the rate limit lifts", rateLimitLifted, 10_000);'), [{ line: 1, ms: 10_000 }]);
+  assert.deepEqual(shortWaits("await waitForRow(db, rateLimits, 10_000);"), [{ line: 1, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`${head}await waitFor(ok, WAIT_LIMIT_MS, { limitMs: 10_000 });`), [{ line: 2, ms: 10_000 }]);
+  // A local constant is worked out, whatever its name.
+  assert.deepEqual(shortWaits("const LIMIT_MS = 10_000;\nawait waitUntil(ok, LIMIT_MS, 50);"), [{ line: 2, ms: 10_000 }]);
+});
+
+test("an allowlist entry above the file's breaks says the number to write, and one for a file with none or gone says to remove it", () => {
+  const entry = (checks: number) => ({ checks, reason: "real processes" });
+  const root = repoWith({
+    "src/worker/a.test.ts": "// a\nconst deadline = Date.now() + 10_000;\n",
+    "src/worker/b.test.ts": "// b\nconst one = Date.now() + 10_000;\nconst two = Date.now() + 10_000;\n",
+    "src/worker/c.test.ts": "// c\nassert.ok(true);\n",
+    "features/pbi-900-quick.feature": "Feature: x\n  Scenario: y\n    Then it holds\n",
+    [ALLOWLIST_FILE]: JSON.stringify({
+      "src/worker/a.test.ts": entry(2),
+      "src/worker/b.test.ts": entry(2),
+      "src/worker/c.test.ts": entry(1),
+      "features/pbi-900-quick.feature": entry(1),
+      "src/worker/gone.test.ts": entry(1),
+    }),
+  });
+  try {
+    const g = elapsedGuard(root);
+    assert.equal(g.ok, false);
+    const said = new Map(g.findings.map((f) => [f.file, f.message]));
+    assert.deepEqual([...said.keys()].sort(), ["features/pbi-900-quick.feature", "src/worker/a.test.ts", "src/worker/c.test.ts", "src/worker/gone.test.ts"]);
+    assert.match(said.get("src/worker/a.test.ts") ?? "", /holds 1 break of the rule, on line 2, where its allowlist lets it hold 2: write 1 as its allowlist entry/);
+    for (const f of ["src/worker/c.test.ts", "features/pbi-900-quick.feature", "src/worker/gone.test.ts"]) assert.match(said.get(f) ?? "", /remove its allowlist entry/, f);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -53,8 +53,8 @@ type Role = "red" | "green" | "reviewer" | "fix" | "summary" | "address";
 
 type Ctx = {
   wrapped: boolean;
-  /** The report lines each role writes on its nth call. */
-  reports: { role: Role; n: number; line: string }[];
+  /** The report lines each role writes on its nth call, or on every call. */
+  reports: { role: Role; n: number | "every"; line: string }[];
   /** The version of each locked file the agent left, as it proposed it. */
   proposed: Map<string, string>;
   board?: ReturnType<typeof fakeBacklog>;
@@ -85,6 +85,12 @@ const roleOf = (stage: string): Role => {
  * call PBI 152's agent just recorded for its role and count.
  */
 function harness(world: object): { c: CellCtx; m: ReturnType<typeof pbi152>; x: Ctx } {
+  // #962's address scenarios run on #1074's harness, which locks the feature files and scripts the PR addresser itself.
+  if ((world as { pbi962?: { mode?: string } }).pbi962?.mode === "address") {
+    const c = (world as { pbi18?: CellCtx }).pbi18;
+    assert.ok(c, "no run was set up");
+    return { c, m: pbi152(world), x: mine(world) };
+  }
   const { c, m } = ensure(world);
   const x = mine(world);
   if (x.wrapped) return { c, m, x };
@@ -93,7 +99,7 @@ function harness(world: object): { c: CellCtx; m: ReturnType<typeof pbi152>; x: 
   c.agent = async (a, base) => {
     const r = await inner(a, base);
     const seen = m.seen.at(-1);
-    const lines = seen ? x.reports.filter((p) => p.role === seen.role && p.n === seen.n).map((p) => p.line) : [];
+    const lines = seen ? x.reports.filter((p) => p.role === seen.role && (p.n === seen.n || p.n === "every")).map((p) => p.line) : [];
     if (lines.length) {
       const all = String(r.text ?? "").split("\n");
       r.text = seen!.role === "reviewer" ? [...all.slice(0, -1), ...lines, ...all.slice(-1)].join("\n") : [...all, "", ...lines].join("\n");
@@ -118,14 +124,29 @@ function edit(x: Ctx, cwd: string, path: string, from?: string, to?: string) {
   x.proposed.set(path, proposed);
 }
 
-function act(world: object, role: Role, fn: (cwd: string, x: Ctx) => void) {
+function act(world: object, role: Role, fn: (cwd: string, x: Ctx) => void, n: number | "every" = 1) {
   const { m, x } = harness(world);
-  m.actions.push({ role, n: 1, act: (cwd) => fn(cwd, x) });
+  m.actions.push({ role, n, act: (cwd) => fn(cwd, x) });
 }
 
-function asks(world: object, role: Role, path: string, reason: string) {
-  harness(world).x.reports.push({ role, n: 1, line: `FEATURE CHANGE: ${path}: ${reason}` });
+function asks(world: object, role: Role, path: string, reason: string, n: number | "every" = 1) {
+  harness(world).x.reports.push({ role, n, line: `FEATURE CHANGE: ${path}: ${reason}` });
 }
+
+/** #962: this file's scripting of a stage's agent, on a call or on every call, and what it proposed. */
+export const pbi364 = {
+  /** The stage's agent changes `from` to `to` in `path`, on its first call or on every call. */
+  changes(world: object, stage: string, from: string, to: string, path: string, n: number | "every" = 1) {
+    act(world, roleOf(stage), (cwd, x) => edit(x, cwd, path, from, to), n);
+  },
+  /** The stage's report asks to change `path`, on its first call or on every call. */
+  asks(world: object, stage: string, path: string, reason: string, n: number | "every" = 1) {
+    asks(world, roleOf(stage), path, reason, n);
+  },
+  /** The version of each locked file the agent proposed, which a step may set when it edits the file itself. */
+  proposed: (world: object) => mine(world).proposed,
+  propose,
+};
 
 // ---- the run and its agents ----
 

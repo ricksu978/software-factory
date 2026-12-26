@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CellApi } from "../cell/api-client.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "../cell/ci-cap.ts";
-import { basePassedAnswer, CI_BACK_TO_GREEN, CI_TO_GREEN_SINCE, NO_REVIEW_TEXT, olderCiFailedQuestion, onlyCiFailures, pendingCiAnswer, pendingCiShaOf } from "./questions.ts";
+import { BACK_ON_BOARD, basePassedAnswer, CI_BACK_TO_GREEN, CI_TO_GREEN_SINCE, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion, onlyCiFailures, pendingCiAnswer, pendingCiShaOf } from "./questions.ts";
 
 test("an \"Address failed\" question naming one CI failure is one the factory answers (PBI 317)", () => {
   assert.equal(onlyCiFailures("Address failed:\n- CI failed on m3rge01"), true);
@@ -38,6 +38,17 @@ test("only a CI-only question asked before #292 shipped is one the factory answe
 
 test("the poller's answer after the base passed names both commits and the base (PBI 260)", () => {
   assert.equal(basePassedAnswer("b4se002", "main", "b4se001"), "CI passed on b4se002, a newer commit of the base main than b4se001, where the cell failed. The factory picks the item up again at its stage and merges the base first.");
+});
+
+test("the off-board question says the item left the board with its issue open and labelled, and names both ways out (PBI 583)", () => {
+  const q = offBoardQuestion("factory");
+  assert.match(q, /taken off the board while its issue is still open and labelled "factory"\./);
+  assert.match(q, /Put it back on the board to carry on its run\./);
+  assert.match(q, /Close the issue or remove its label "factory" to withdraw it\./);
+});
+
+test("the factory's answer once the item is back on the board says so (PBI 583)", () => {
+  assert.match(BACK_ON_BOARD, /back on the board/);
 });
 
 test("the factory's answer to the pending-CI question names the commit and how CI ended there (#964)", () => {

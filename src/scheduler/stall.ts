@@ -60,7 +60,21 @@ export function stallMessage(reason: Stalled["reason"], timeoutMs: number, lastP
 
 type Candidate = {
   item_id: string; run_id: string; stage_id: string; attempt: number; progress_at: Date; execution_name: string | null;
+  /** #1292: the findings the attempt's brief held, as its `started` report gave them. */
+  briefed_findings: string[] | null;
 };
+
+/** True for the message on an attempt the stall check failed, whichever its reason. */
+const isStallMessage = (f: string) => f.startsWith("Stalled: ") || f.startsWith("The attempt's cell exited without reporting a result");
+
+/**
+ * #1292: the findings a stalled attempt hands its retry: the stall's message, then the findings its own brief held, so
+ * the retry still knows what the stalled attempt was working on, such as the CI failure Green was sent to fix. An
+ * earlier stall's message among them is dropped, so a second stall in a row names only its own.
+ */
+export function stallFindings(message: string, briefed: string[] | null): string[] {
+  return [...new Set([message, ...(briefed ?? []).filter((f) => !isStallMessage(f))])];
+}
 
 /** Fails every started attempt whose cell stalled or exited without a result, and releases its item's lease. */
 export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
@@ -68,7 +82,7 @@ export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
   // the factory stopped, under the kill switch, is marked through run.cell_stopped_generation: its cell's exit is the
   // factory's doing, not the attempt's, so its attempt is left to lease expiry, which stops it and spends no try.
   const r = await d.pool.query<Candidate>(
-    `select i.id as item_id, r.id as run_id, s.stage_id, s.attempt, s.progress_at, r.execution_name
+    `select i.id as item_id, r.id as run_id, s.stage_id, s.attempt, s.progress_at, r.execution_name, s.briefed_findings
      from stage_run s join run r on r.id = s.run_id and r.ended_at is null join item i on i.id = r.item_id
      where s.status = 'started' and i.state = 'InProgress' and s.progress_at is not null
        and r.cell_stopped_generation is distinct from i.lease_generation
@@ -161,7 +175,7 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   const tries = Number(stage?.retries ?? 0) + 1;
   // As the engine does, only an attempt with tries left carries them and its findings to the next claim. An exhausted
   // one carries none, so a re-queue, or an answered question, gives the next claim the stage's full tries.
-  const carry = tried < tries ? JSON.stringify({ tried, findings: [message] }) : null;
+  const carry = tried < tries ? JSON.stringify({ tried, findings: stallFindings(message, a.briefed_findings) }) : null;
   // The attempt's progress was read before the lock, and the cell API moves progress_at under this same item lock, so
   // a stall is decided again here: an attempt that showed progress since the read is no longer silent and isn't failed.
   const silentSince = reason === "stalled" ? new Date(d.now.getTime() - d.stallTimeoutMs) : null;

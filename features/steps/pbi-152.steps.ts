@@ -465,7 +465,11 @@ Then("the branch is pushed at least once", function () {
 Then("every push of the branch has {string} as it was at the lock commit", function (path: string) {
   const c = cell(this);
   const lock = lockText(c, path);
-  for (const sha of pushes(this)) assert.equal(at(c.dir, sha, path), lock, `push ${sha} carried ${path} in its edited form`);
+  // #962's address scenarios log their pushes on #1074's harness, which hands them over.
+  const own = (this as { pbi962?: { pushes?: () => string[] } }).pbi962?.pushes;
+  const all = own ? own() : pushes(this);
+  if (own) assert.ok(all.length > 0, "the branch was never pushed");
+  for (const sha of all) assert.equal(at(c.dir, sha, path), lock, `push ${sha} carried ${path} in its edited form`);
 });
 
 // ---- the PR ----

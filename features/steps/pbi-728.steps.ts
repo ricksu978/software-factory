@@ -214,7 +214,7 @@ After({ tags: "(@pbi-728 or @pbi-783) and @db", ...long }, async function () {
 
 // ---- items ----
 
-const ago = (minutes: number) => new Date(Date.now() - minutes * MIN);
+export const ago = (minutes: number) => new Date(Date.now() - minutes * MIN);
 
 /** The commit an item waits on when it waits on its own. */
 export const ownSha = (name: string) => `c0de${/^\d+$/.test(name) ? name : Buffer.from(name).toString("hex")}`.padEnd(12, "0");
@@ -260,7 +260,7 @@ export const range = (from: number, to: number) => Array.from({ length: to - fro
 /** "701, 702 and 703" or "701 and 702" or "701" as the names they list. */
 export const list = (s: string) => s.split(/, | and | or /).map((x) => x.trim());
 /** Minutes from "5 minutes ago". */
-const minutesAgo = (s: string) => {
+export const minutesAgo = (s: string) => {
   const m = /^(\d+) minutes? ago$/.exec(s.trim());
   assert.ok(m, `"${s}" isn't a time ago`);
   return Number(m[1]);

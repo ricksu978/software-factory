@@ -90,6 +90,20 @@ export async function holdItem(world: object, c: PollCtx, state: string, n: numb
   return ext;
 }
 
+/**
+ * PBI 583: PR `n`, which another feature's steps opened on PBI 12's fake repo host, made like one holdItem opens: a
+ * head, a merge state GitHub hasn't reported yet, and a body with a Definition of Done the factory ticked. Its checks
+ * and approvals are the scenario's to set.
+ */
+export function likeHeld(world: object, n: number): void {
+  const p = prOf(world, n);
+  p.headSha ??= `h${n}`;
+  p.mergeState = "unknown";
+  p.refusals = [];
+  ctx(world).bodies.set(n, { dod: [{ text: "Typecheck, unit tests and scenarios pass", ticked: true, person: false }], outside: [] });
+  writeBody(world, n);
+}
+
 async function itemId(c: PollCtx, ext: string): Promise<string> {
   const r = await need().pool.query<{ id: string }>("select id from item where source_id = $1 and external_id = $2", [c.sourceId, ext]);
   assert.ok(r.rows[0], `the factory doesn't hold item ${ext}`);

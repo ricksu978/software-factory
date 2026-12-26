@@ -361,6 +361,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
         </p>
       )}
       {d.fixingCi && <FixingCi f={d.fixingCi} />}
+      {d.handedBack && <p id="handed-back">Claim handed back at <Time at={d.handedBack.at} zone={zone} />: {d.handedBack.message}</p>}
       <dl className="mt-3">
         <Term name="SOP version">{r?.sop_version ?? "not pinned yet"}</Term>
         <Term name="Config">{r?.config_sha ?? "not pinned yet"}</Term>

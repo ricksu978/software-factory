@@ -323,7 +323,7 @@ Feature: The Floor's concurrent CI reads are shown by a count of reads in flight
     @ac-8
     Scenario: An allowlist entry for one file doesn't let another file hold an elapsed-time check
       Given a scratch repo whose allowlist lets "features/pbi-900-slow.feature" hold 2 elapsed-time checks
-      And the scratch repo's feature file "features/pbi-900-slow.feature" holds 1 step that bounds elapsed time
+      And the scratch repo's feature file "features/pbi-900-slow.feature" holds 2 steps that bound elapsed time
       And the scratch repo's feature file "features/pbi-901-new.feature" holds 1 step that bounds elapsed time
       When the guard test runs over the scratch repo
       Then the guard test fails

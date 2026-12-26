@@ -77,6 +77,11 @@ export type StageReport = {
    */
   ciFailure?: CiFailure;
   /**
+   * #1292: on a `started` report, the findings the attempt's brief holds, such as the failed CI checks Green was sent to
+   * fix. The stall check hands them to the attempt's retry after its own message. Absent when the brief holds none.
+   */
+  briefedFindings?: string[];
+  /**
    * PBI 393: set on a failed attempt that ends the claim at the attempt boundary, under a drain or a restart being
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    */
@@ -89,6 +94,11 @@ export type StageReport = {
    * `heldBodyFindings` for Open PR's next brief.
    */
   bodyFindings?: string[];
+  /**
+   * #1202: set on an attempt that wrote the PR's description: what it wrote it from, the summary and the factory's own
+   * parts. The next claim's context hands the newest back as `prWrittenFrom`.
+   */
+  prWrittenFrom?: CarriedPr;
   /**
    * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
    * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.
@@ -115,8 +125,11 @@ export type StageReport = {
    * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
    * #858: `notOnBranch` says the claim ended on the cell API's 400 that the branch didn't hold `sha` yet, though the
    * cell's own push of it had succeeded, so the next claim takes that 400 for `sha` as CI still running too.
+   * #1040: `cancelledAt` is set when a person cancelled the run on `sha` while the branch still pointed at it: when it was
+   * cancelled, an ISO time, so the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed,
+   * or the hour from the earlier of `since` and this has passed.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; notOnBranch?: boolean };
+  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; notOnBranch?: boolean };
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
@@ -158,7 +171,7 @@ export type TransitionBody = {
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];
@@ -211,10 +224,24 @@ export type CellApi = {
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /**
+   * PBI 838: the title and body of the run's own PR, `prNumber`, as the repo host has them now, read by the control
+   * plane on its own token through `GET /pr-text?pr=<n>`, so the cell needs no gh to put them in the PR reviewer's brief.
+   * Retried as the other calls are. The cell API turns down any other PR with a 400.
+   */
+  prText(prNumber: number): Promise<PrText>;
 };
+
+/** PBI 838: a PR's title and body, word for word. */
+export type PrText = { title: string; body: string };
 
 export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
+  /**
+   * #950: hands the claim back to the factory, by POST /hand-back, when the cell's first call failed on every try. The
+   * item goes back to Queued at the stage it was claimed at, and no cell death is counted.
+   */
+  handBack(b: HandBack): Promise<void>;
   /** Moves the run to SOP `to` from SOP `from` (PBI 173). */
   moveSop(b: { from: string; to: string }): Promise<void>;
   /**
@@ -228,6 +255,13 @@ export type HttpCellApi = CellApi & {
    */
   reportRateLimit(answer: RateLimitReport): Promise<void>;
 };
+
+/**
+ * #950: why a cell hands back its claim: the call that failed on every try, as `GET /context`, the cell API's status
+ * on the last try (null when no answer came), its error, GitHub's reset time as an ISO time when the answer named one,
+ * and the message Run detail shows.
+ */
+export type HandBack = { call: "GET /context"; status: number | null; error: string; resetAt: string | null; message: string };
 
 /** #1166: a hold as the cell API answers it: when requests may go again, as an ISO time, and what GitHub said was left. */
 export type CellRateLimitHold = { until: string; remaining: number | null; limit: number | null };
@@ -292,7 +326,10 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     if (res.status >= 500) {
       const text = await res.text().catch(() => "");
       const resetAt = res.status === 503 ? rateLimitReset(text) : null;
-      throw resetAt ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt) : new Transient(`${method} ${path}: ${res.status} ${text}`);
+      const answer = { status: res.status, why: reasonOf(text) };
+      throw resetAt
+        ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt, answer)
+        : new Transient(`${method} ${path}: ${res.status} ${text}`, answer);
     }
     if (res.status >= 400) {
       const e = rejectedReport(`${method} ${path.split("?")[0]}`, res.status, await res.text().catch(() => ""));
@@ -317,6 +354,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     policyResults: async (b) => void (await call("POST", "/policy-results", b)),
     pr: async (b) => void (await call("POST", "/pr", b)),
     release: async () => void (await call("POST", "/release", {})),
+    handBack: async (b) => void (await call("POST", "/hand-back", b)),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),
     rateLimitHold: async () => {
       const a = await call("GET", "/rate-limit");
@@ -339,6 +377,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
     ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
+    prText: async (prNumber) => {
+      const a = await call("GET", `/pr-text?pr=${encodeURIComponent(String(prNumber))}`);
+      if (typeof a?.title !== "string" || typeof a?.body !== "string") throw new Error(`GET /pr-text: the answer holds no title and body`);
+      return { title: a.title, body: a.body };
+    },
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });
       const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });

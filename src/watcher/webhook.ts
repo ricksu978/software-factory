@@ -2,12 +2,14 @@
 // acted on once, so a redelivery never produces a second event (spec §10).
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { botKey, loginKey, type ChangeCause, type FactoryWebhookEvent, type RepoHost } from "../adapters/types.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
-import { headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
+import { tryFileWorkerReruns } from "./flaky-reruns.ts";
+import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
 import { dropMergeCheckBranch } from "./merge-check.ts";
 import { logAttemptedMerge } from "./merge.ts";
 
@@ -29,6 +31,8 @@ export type WebhookDeps = {
    * the head of an InReview item's PR sends the item back to address. Unset, such a delivery only records its event.
    */
   repoHost?: RepoHost;
+  /** #1137: where a worker re-run that passed files its flaky test, as the poller's `flakyTracker`. Unset, nothing is filed. */
+  flakyTracker?: FlakyTracker;
 };
 
 /**
@@ -79,7 +83,7 @@ export async function handleWebhook(deps: WebhookDeps, req: { headers: Record<st
   // and the poller's next pass catches the same merge, close or review from the PR's state.
   await applyPrEvent(deps.pool, event, deps.repoHost).catch((e) => console.error(`applying ${event.kind} failed, the poller retries it:`, e));
   if (event.kind === "checks_completed" && deps.repoHost) {
-    await applyChecksCompleted(deps.pool, deps.repoHost, event).catch((e) => console.error("applying checks_completed failed, the poller retries it:", e));
+    await applyChecksCompleted(deps.pool, deps.repoHost, event, deps.flakyTracker).catch((e) => console.error("applying checks_completed failed, the poller retries it:", e));
   }
   return { status: 204 };
 }
@@ -142,10 +146,15 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent, host?: RepoHo
 /**
  * PBI 235: checks completed on `sha` in the repo. Each InReview item whose open run's PR in that repo has `sha` as its
  * head, as the PR is read now, and whose CI failed there, goes back to address with the failure detail, as the poller
- * sends it. A delivery about an older commit of the PR, one the PR has since moved past, or a commit on no PR the
- * factory holds sends nothing back.
+ * sends it, a standing break's bug item included when main's head fails the same tests (PBI 618). A delivery about an
+ * older commit of the PR, one the PR has since moved past, or a commit on no PR the factory holds sends nothing back.
  */
-async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<FactoryWebhookEvent, { kind: "checks_completed" }>): Promise<void> {
+async function applyChecksCompleted(
+  pool: pg.Pool, host: RepoHost, e: Extract<FactoryWebhookEvent, { kind: "checks_completed" }>, flakyTracker?: FlakyTracker,
+): Promise<void> {
+  // #1137: a re-run the worker asked for on this commit, on a PR's head or a merge check, that has finished files the
+  // tests its passing checks' first runs failed as flaky. It reads CI only when such a re-run waits to be filed.
+  await tryFileWorkerReruns(pool, host, flakyTracker, e.repo, e.sha);
   // Most deliveries are for CI that passed, so one read of the commit's checks spares reading every PR's head.
   if ((await host.checksOnSha(e.repo, e.sha)) !== "failure") return;
   const rows = (await pool.query<{ item_id: string; external_id: string; run_id: string; pr_number: number }>(
@@ -157,7 +166,7 @@ async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<Fa
   // One PR that can't be read doesn't stop the others; the poller's next pass reads it again.
   for (const row of rows) {
     try {
-      const failed = await headCiFailure(host, e.repo, row.pr_number, { sha: e.sha }, rerunLedger(pool, row.run_id));
+      const failed = await headCiFailure(host, e.repo, row.pr_number, { sha: e.sha, fixesBreak: await fixesStandingBreak(pool, row.item_id) }, rerunLedger(pool, row.run_id));
       if (failed) await sendBackForCi(pool, { itemId: row.item_id, runId: row.run_id, externalId: row.external_id }, failed, github);
     } catch (err) {
       console.error(`reading CI on PR #${row.pr_number} in ${e.repo} failed, the poller retries it:`, err);

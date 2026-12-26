@@ -110,6 +110,8 @@ function fakeApi(world: object, p: Pbi18) {
     async checks() { return { status: "success", failedChecks: [] }; },
     async upload(b: Record<string, any>) { record(p, "/upload-url", { kind: b.kind, stageId: b.stageId, attempt: b.attempt }); },
     async release() { record(p, "/release"); },
+    // PBI 838: each PR review round reads its PR's title and body before it briefs the reviewer.
+    async prText() { return { title: "Item 482", body: "Refs #482" }; },
   };
 }
 

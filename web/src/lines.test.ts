@@ -113,6 +113,8 @@ test("a move between states, and a setting change", () => {
   assert.equal(moveLine({ ...e, kind: "decision" }), "");
   assert.equal(moveLine({ ...e, kind: "setting", from: null, to: "4", actor: "octo", setting: "WIP limit", reason: "more cells free" }),
     "octo changed WIP limit from not set to 4 because more cells free");
+  assert.equal(moveLine({ ...e, kind: "setting", from: "claude-opus-5-6", to: "claude-opus-5-5", actor: "octo", setting: "coding model", reason: "back to the SOP", cleared: true }),
+    "octo cleared coding model from claude-opus-5-6, back to claude-opus-5-5 because back to the SOP");
 });
 
 test("the Phase 0 summary", () => {

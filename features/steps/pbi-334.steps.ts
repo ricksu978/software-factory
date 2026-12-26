@@ -7,8 +7,18 @@
 // - `half`: the status, the headers and the first half of the body, then nothing more.
 // - `cut`: the status, the headers and the first half of the body, then the connection closes.
 // - `slow`: the headers after 1 second, then the body in pieces, the last 20 seconds after the headers.
-// The stand-in records when it sent each answer's headers, so a Then can time a failure from them. The App the adapter
-// is built on hands out TimedOctokit clients with the stand-in's URL as their base, as the real App would with GitHub's.
+// The App the adapter is built on hands out clients built as TimedOctokit is (timedOctokit), with the stand-in's URL as
+// their base, as the real App would with GitHub's.
+//
+// #1210: the factory's 30-second limit runs on a fake clock each scenario keeps, not the real one, so how long the machine
+// takes can't push a question past it. The clock stands still until the test moves it. The adapter's requests go through
+// a fetch that records the fake time each answer's headers reached it, so a Then reads a failure's time from that clock,
+// and the clock moves only once the factory holds the headers and reads the body:
+// - "The factory asks GitHub about ..." waits for the stalled answer's headers, moves the clock to 1 ms short of the limit
+//   and then to the limit, and once a limit falls due waits for the question to end. A question still waiting on a later
+//   limit of the factory's own has the clock moved on to it, so a limit set late ends at once, at its own time.
+// - Every other scenario's stalled or half-sent answer moves the clock on to the next limit due once its headers are out,
+//   so the cell API, the cell's retry and the diff read go on as they would once 30 real seconds had passed.
 //
 // The @db scenarios run the cell API through PBI 222's, PBI 16's and PBI 259's steps, with PBI 222's fake repo host
 // swapped for that adapter. PBI 259's "open PR 57" step names the commit and the run's branch the stand-in answers for.
@@ -16,7 +26,8 @@
 // The PR review scenario runs the engine through PBI 18's harness and PBI 128's scripted reviewer and fake repo host,
 // as PBI 212's "resumes at pr-review" does, with the host's diffLines the adapter's, against the stand-in.
 //
-// The waits are real: a stalled answer takes the adapter's whole 30 seconds, so these steps have long timeouts.
+// The answers that come slowly are real: a body that finishes 20 seconds after its headers takes 20 real seconds, so
+// these steps have long timeouts.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -25,7 +36,8 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { githubFailed } from "../../src/adapters/github/errors.ts";
 import { githubRepoHost, type AppLike } from "../../src/adapters/github/repo-host.ts";
-import { TimedOctokit } from "../../src/adapters/github/timed.ts";
+import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS } from "../../src/adapters/github/timed.ts";
+import { timedOctokit } from "../../src/adapters/github/rate-limit.ts";
 import type { DiffRange } from "../../src/adapters/types.ts";
 import { ctx as p16ctx } from "./pbi-16.steps.ts";
 import { ctx as p222ctx } from "./pbi-222.steps.ts";
@@ -37,8 +49,7 @@ const REPO = "acme/app";
 const PR = 57;
 /** The commit a scenario with no cell API asks about, and PR 57's reviewed head. */
 const HEAD = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d";
-const LIMIT_MS = 30_000;
-const MARGIN_MS = 5_000;
+const LIMIT_MS = GITHUB_REQUEST_TIMEOUT_MS;
 const CELL_WAIT_MS = 90_000;
 const slowStep = { timeout: 180_000 };
 const cellStep = { timeout: 900_000 };
@@ -47,10 +58,39 @@ type Mode = "whole" | "stall" | "half" | "cut" | "slow";
 /** The stand-in's routes: compare for onBranch (`sha...branch`) and for diffLines (`base...sha`), and the rest. */
 type Route = "compare-branch" | "compare-diff" | "check-runs" | "check-suites" | "status" | "pull" | "reviews" | "graphql" | "other";
 type Plan = { status: number; mode: Mode; /** Plans for the first answers, then `then` for every later one. */ first?: number };
-type Sent = { route: Route; status: number; mode: Mode; headersAt: number };
+/** An answer the stand-in started, and the fake clock's time when its headers reached the factory, once they have. */
+type Sent = { route: Route; status: number; mode: Mode; headersAt?: number };
 type File = { filename: string; status: string; additions: number; deletions: number; changes: number; patch?: string };
 
+/** The fake clock the factory's limits run on in a scenario: each limit a signal aborted once the clock reaches it. */
+class FakeClock {
+  now = 0;
+  private due: { at: number; abort: AbortController }[] = [];
+  /** The limit's signal timedFetch asks for, aborted as AbortSignal.timeout's is once the clock is `ms` on. */
+  timeout = (ms: number): AbortSignal => {
+    const abort = new AbortController();
+    this.due.push({ at: this.now + ms, abort });
+    return abort.signal;
+  };
+  /** When the next limit not yet fallen due falls due. */
+  nextDue(): number | undefined {
+    const left = this.due.map((d) => d.at);
+    return left.length ? Math.min(...left) : undefined;
+  }
+  /** Moves the clock to `t`, aborting every limit due by then; how many fell due. */
+  moveTo(t: number): number {
+    this.now = Math.max(this.now, t);
+    const fell = this.due.filter((d) => d.at <= this.now);
+    this.due = this.due.filter((d) => d.at > this.now);
+    for (const d of fell) d.abort.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    return fell.length;
+  }
+}
+
 type Ctx = {
+  clock: FakeClock;
+  /** Whether a step moves the clock itself, so a stalled answer's headers don't move it on. */
+  manual: boolean;
   server?: Server;
   url?: string;
   sockets: Set<Socket>;
@@ -69,12 +109,14 @@ type Ctx = {
   result?: unknown;
   error?: unknown;
   answered: boolean;
+  /** Whether the question has ended, and the fake clock's time when it did. */
+  settled: boolean;
   endedAt?: number;
 };
 
 function ctx(world: object): Ctx {
   const w = world as { pbi334?: Ctx };
-  w.pbi334 ??= { sockets: new Set(), plans: new Map(), asked: new Map(), sent: [], files: [], answered: false };
+  w.pbi334 ??= { clock: new FakeClock(), manual: false, sockets: new Set(), plans: new Map(), asked: new Map(), sent: [], files: [], answered: false, settled: false };
   return w.pbi334;
 }
 
@@ -153,7 +195,7 @@ async function answer(c: Ctx, req: IncomingMessage, res: ServerResponse): Promis
   if (mode === "slow") await wait(1_000);
   res.writeHead(code, { "content-type": "application/json; charset=utf-8", "content-length": String(body.length), "x-github-request-id": `STAND-IN:${n}` });
   res.flushHeaders();
-  c.sent.push({ route, status: code, mode, headersAt: Date.now() });
+  c.sent.push({ route, status: code, mode });
   const half = body.subarray(0, Math.floor(body.length / 2));
   switch (mode) {
     case "whole": res.end(body); return;
@@ -174,6 +216,36 @@ async function answer(c: Ctx, req: IncomingMessage, res: ServerResponse): Promis
   }
 }
 
+/** Moves the clock on to the next limit due, as 30 real seconds would bring it to a stalled answer. */
+function moveToNextLimit(c: Ctx): void {
+  const next = c.clock.nextDue();
+  if (next !== undefined) c.clock.moveTo(next);
+}
+
+/** Lets every callback and promise already queued run, so the factory has begun reading a body it holds the headers of. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+}
+
+/**
+ * The fetch under the adapter's limit: `fetch`, noting the fake time each answer's headers reached the factory on the
+ * stand-in's record of it. Outside a step that moves the clock itself, a stalled or half-sent answer moves it on to the
+ * next limit once the factory reads its body.
+ */
+function noteHeaders(c: Ctx): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const res = await fetch(input, init);
+    const n = /^STAND-IN:(\d+)$/.exec(res.headers.get("x-github-request-id") ?? "")?.[1];
+    const route = routeOf(init?.method ?? "GET", new URL(res.url).pathname);
+    const sent = n === undefined ? undefined : c.sent.filter((s) => s.route === route)[Number(n)];
+    if (sent) {
+      sent.headersAt = c.clock.now;
+      if ((sent.mode === "stall" || sent.mode === "half") && !c.manual) void settle().then(() => moveToNextLimit(c));
+    }
+    return res;
+  }) as typeof fetch;
+}
+
 async function standIn(world: object): Promise<Ctx> {
   const c = ctx(world);
   if (c.server) return c;
@@ -189,11 +261,12 @@ async function standIn(world: object): Promise<Ctx> {
   return c;
 }
 
-/** The factory's own GitHub adapter, on an App whose clients are TimedOctokit with the stand-in as GitHub. */
+/** The factory's own GitHub adapter, on an App whose clients are built as TimedOctokit is, on the scenario's clock. */
 function adapter(c: Ctx) {
+  const Kit = timedOctokit({ cache: GITHUB_ETAG_CACHE, timeout: c.clock.timeout, fetch: noteHeaders(c) });
   const app: AppLike = {
-    octokit: new TimedOctokit({ baseUrl: c.url }),
-    getInstallationOctokit: async () => new TimedOctokit({ baseUrl: c.url, auth: "ghs_standin" }),
+    octokit: new Kit({ baseUrl: c.url }),
+    getInstallationOctokit: async () => new Kit({ baseUrl: c.url, auth: "ghs_standin" }),
   };
   return githubRepoHost(app, 4242);
 }
@@ -225,13 +298,34 @@ async function put(c: Ctx, q: () => Promise<unknown>): Promise<void> {
   c.result = undefined;
   c.error = undefined;
   c.answered = false;
+  c.settled = false;
   try {
     c.result = await q();
     c.answered = true;
   } catch (e) {
     c.error = e;
   }
-  c.endedAt = Date.now();
+  c.endedAt = c.clock.now;
+  c.settled = true;
+}
+
+/**
+ * Asks the question with the clock in the step's hands: once the stalled answer's headers are out, the clock moves to
+ * 1 ms short of the limit, then to it, and on to any later limit while the question still waits, and the question is
+ * waited for as soon as a limit falls due. The waits for the headers and for the question's end are for outcomes, so
+ * they end when the outcome comes and give up only at the step's timeout.
+ */
+async function askOnTheClock(c: Ctx, q: () => Promise<unknown>): Promise<void> {
+  c.manual = true;
+  const asked = put(c, q);
+  const headers = () => c.sent.find((s) => s.route === c.timedFrom && s.headersAt !== undefined);
+  while (!headers() && !c.settled) await wait(10);
+  const h = headers()?.headersAt;
+  if (c.settled || h === undefined) return asked;
+  await settle();
+  for (const t of [h + LIMIT_MS - 1, h + LIMIT_MS]) if (c.clock.moveTo(t) > 0) return asked;
+  for (let next = c.clock.nextDue(); next !== undefined && !c.settled; next = c.clock.nextDue()) if (c.clock.moveTo(next) > 0) return asked;
+  return asked;
 }
 
 const describe = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message} (status ${String((e as { status?: unknown }).status)})` : String(e));
@@ -282,12 +376,15 @@ Given("GitHub answers 404 to every question the cell API asks it, whole and at o
   c.plans.set("status", { status: 404, mode: "whole" });
 });
 
-Then("the cell API answered within the cell's 90-second wait on the call", function () {
+Then("the cell API answered before the fake clock reached the end of the cell's 90-second wait on the call", function () {
   const c = ctx(this);
   const first = c.sent[0];
   assert.ok(first, "the cell API asked GitHub nothing");
-  const took = Date.now() - first.headersAt;
-  assert.ok(took < CELL_WAIT_MS, `the cell API answered ${took} ms after GitHub's first headers`);
+  cellApiAnswer(this);
+  // The clock moves only to a limit of the factory's own, and stood still from the answer to this step.
+  assert.ok(first.headersAt !== undefined, "GitHub's first headers never reached the cell API");
+  const at = c.clock.now - first.headersAt;
+  assert.ok(at < CELL_WAIT_MS, `the cell API answered once the fake clock stood ${at} ms after GitHub's first headers`);
 });
 
 function cellApiAnswer(world: object): { status: number; body: string } {
@@ -336,17 +433,26 @@ When(/^the factory asks GitHub about (the checks on a commit|the checks on that 
   async function (q: string) {
     const c = await standIn(this);
     c.timedFrom = routeOfQuestion(q);
-    await put(c, ask(c, q));
+    await askOnTheClock(c, ask(c, q));
   });
 
-Then("the question fails within 30 seconds of GitHub's headers arriving, plus a few seconds' margin", function () {
+Then("the question fails when the fake clock reaches 30 seconds after GitHub's headers arrived, and not before", function () {
   const c = ctx(this);
   assert.ok(!c.answered, `the question didn't fail: ${shown(c)}`);
-  const headers = c.sent.find((s) => s.route === c.timedFrom);
-  assert.ok(headers, `GitHub sent no headers on ${c.timedFrom}`);
-  const took = c.endedAt! - headers.headersAt;
-  assert.ok(took <= LIMIT_MS + MARGIN_MS, `the question failed ${took} ms after GitHub's headers`);
+  const headers = c.sent.find((s) => s.route === c.timedFrom && s.headersAt !== undefined);
+  assert.ok(headers?.headersAt !== undefined, `GitHub's headers on ${c.timedFrom} never reached the factory`);
+  const at = c.endedAt! - headers.headersAt;
+  assert.equal(at, LIMIT_MS, `the question failed when the fake clock stood ${at} ms after GitHub's headers, not ${LIMIT_MS} ms`);
+  // What failed it was the limit: the TimeoutError the clock aborts the limit's signal with, which Octokit keeps as the
+  // cause. A failure of something else at that time, such as an empty answer the adapter couldn't read, isn't the limit.
+  assert.ok(causedByTheLimit(c.error), `the question failed when the clock reached the limit, but not on the limit: ${describe(c.error)}`);
 });
+
+/** Whether `e`, or an error it names as its cause, is the TimeoutError a limit's signal aborts with. */
+function causedByTheLimit(e: unknown): boolean {
+  for (let x = e, i = 0; x && i < 5; x = (x as { cause?: unknown }).cause, i++) if ((x as { name?: unknown }).name === "TimeoutError") return true;
+  return false;
+}
 
 Then("the factory reads the failure as GitHub failing, not as a fault of its own", function () {
   const c = ctx(this);

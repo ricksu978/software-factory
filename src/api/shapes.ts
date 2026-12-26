@@ -124,7 +124,9 @@ export type Phase0Row = Issue & { item_id: string; title: string; pr_url: string
 /** One event as the activity log reads it: only `from`, `to` and `event` come out of the payload, and a setting change's own fields. */
 export type ActivityRow = { at: Date; external_id: string | null; repo: string | null; title: string | null; kind: string; from: string | null; to: string | null; event: string | null;
   /** Who made a `setting` change, the setting's name (PBI 175), and why (PBI 176). */
-  actor?: string | null; setting?: string | null; reason?: string | null };
+  actor?: string | null; setting?: string | null; reason?: string | null;
+  /** #1404: a `setting` change that cleared the coding model. */
+  cleared?: boolean };
 
 // Only a move between states shows where the item came from and went. Another kind's from and to stay off the page.
 // An SOP move (PBI 173) shows its old and new versions where a transition shows its states.

@@ -15,7 +15,7 @@ import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
 import { issueRepos } from "../store/issues.ts";
-import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, ITEM_WITHDRAWN, LEASE_RAN_OUT, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
+import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -26,7 +26,7 @@ import type { ActivityRow, CiFailure, MainBreakRow, Phase0Row, Restart, RunDetai
 
 /**
  * True for a SignOff or NeedsInput item whose question was answered, with no newer open question: it waits for a cell,
- * not on a person (Run contract 3, PBI 329).
+ * not on a person (Run contract 3, PBI 329). An item still off the board isn't, since no cell claims it (PBI 583).
  */
 export async function answered(pool: pg.Pool, id: string, state: string): Promise<boolean> {
   return (await answerDecision(pool, id, state)) !== null;
@@ -42,7 +42,7 @@ export async function answerDecision(pool: pg.Pool, id: string, state: string): 
   const r = (await pool.query<{ decision: string | null }>(
     `select (select q.decision from question q where q.item_id = i.id and q.answer is not null
                order by q.answered_at desc nulls last, q.asked_at desc limit 1) as decision
-     from item i where i.id = $1
+     from item i where i.id = $1 and i.off_board_from is null
        and exists (select from question q where q.item_id = i.id and q.answer is not null)
        and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
   )).rows[0];
@@ -77,7 +77,7 @@ function withheld<T extends { merge_withheld?: MergeWithheld | null }>(r: T): T 
   return rest as T;
 }
 
-export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>; now?: Date } = {}) {
+export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile" | "requiredChecks" | "reportedChecksOnSha">>; now?: Date } = {}) {
   // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3). The
   // question shown is that oldest one's.
   // PBI 985: a NeedsInput or InReview row whose PR the poller passes over for a failed Definition of Done line carries
@@ -137,19 +137,19 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PBI 292: an item In progress whose run's newest attempt is a Green attempt sent back to fix a CI failure is fixing
   // CI, with the commit CI failed on and the failed checks.
   // The last agent message is the newest non-empty one the open run's stages sent (the cell API cuts it to 500). The
-  // factory's own note on an attempt it closed (PBI 239), or one a withdrawal stopped (PBI 574), isn't an agent message, so
-  // Floor skips it; Run detail shows it.
+  // factory's own note on an attempt it closed (PBI 239), or one a withdrawal (PBI 574) or a
+  // move off the board (PBI 583) stopped, isn't an agent message, so Floor skips it; Run detail shows it.
   // A dead cell's exit code and last lines (PBI 719) stay on Run detail too: Floor cuts them off the stall check's note.
   const active = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, i.held, r.next_stage as stage, r.pr_number, r.pr_url,
        (select max(started_at) from stage_run s where s.run_id = r.id) as since,
        coalesce((select sum(cost_usd) from stage_run s where s.run_id = r.id), 0)::text as cost,
-       (select split_part(message, $2, 1) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> $3 order by ended_at desc nulls last, started_at desc limit 1) as message,
+       (select split_part(message, $2, 1) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> $3 and message <> $4 order by ended_at desc nulls last, started_at desc limit 1) as message,
        (select case when s.stage_id = 'green' then s.ci_failure end from stage_run s
          where s.run_id = r.id order by s.started_at desc, s.attempt desc limit 1) as ci_failure
      from item i left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'InProgress' order by i.title`,
-    [LEASE_RAN_OUT, CELL_EXIT_DETAIL, ITEM_WITHDRAWN],
+    [LEASE_RAN_OUT, CELL_EXIT_DETAIL, ITEM_WITHDRAWN, ITEM_TAKEN_OFF_BOARD],
   )).rows.map(({ held, ...a }) => ({ ...a, badges: badges({ id: a.id, held }), waitsOn: [] as string[] }));
   const factory = overrides.filter((o) => o.scope === "factory").map((o) => ({ kind: o.kind, reason: o.reason }));
   // A restart being prepared (PBI 140) and a drain (PBI 316) both show how many cells still hold a live lease, counted
@@ -264,7 +264,8 @@ export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
   const rows = (await pool.query<Omit<ActivityRow, "repo"> & { item_id: string | null }>(
     `select e.at, i.id as item_id, i.external_id, i.title, e.kind, e.payload->>'from' as "from", e.payload->>'to' as "to", e.payload->>'event' as event,
        coalesce(u.github_login, e.actor_id) as actor, e.payload->>'setting' as setting,
-       case when e.kind = 'setting' then e.payload->>'reason' end as reason
+       case when e.kind = 'setting' then e.payload->>'reason' end as reason,
+       e.kind = 'setting' and coalesce(e.payload->>'cleared', '') = 'true' as cleared
      from event e left join item i on i.id = e.item_id
        ${actorJoin("e.kind = 'setting'")}
      order by e.at desc, e.id desc limit 100`,

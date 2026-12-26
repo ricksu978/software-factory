@@ -24,16 +24,21 @@
 //   sleeps. A date built from `Date.now()` is no wait, and a wait on a fake clock is none.
 // - A step definition sleeps before an assertion when it sleeps for a fixed real time and then asserts something in
 //   the same block: `sleep`, `delay` or a name the file imports `node:timers/promises`'s `setTimeout` under, or a
-//   `setTimeout` that resolves an awaited promise, in its statement or its block. A sleep that is the body of a
-//   polling loop, bare or straight in its block, isn't one, nor is a timer in a `Promise.race`.
+//   `setTimeout` that resolves an awaited promise, in its statement or its block, its callback the promise's own
+//   resolver or a function that only calls it, bare or as a block, `() => { resolve(); }` (#1312). A callback that
+//   calls anything else isn't one. A sleep that is the body of a polling loop, bare or straight in its block, isn't one,
+//   looked for from where the sleep is awaited, nor is a timer in a `Promise.race`.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
 // Each such break of the rule is a finding naming the file and its line, with what to use in its place.
 //
 // The allowlist, ALLOWLIST_FILE in the repo, is a JSON object from a file's repo-relative path to the number of breaks
-// of the rule, of every kind together, it held before the guard read it, and the written reason they read the real clock:
+// of the rule, of every kind together, it holds, and the written reason they read the real clock:
 // `{ "features/pbi-123-x.feature": { "checks": 2, "reason": "..." } }`. An entry without a reason is an error. A file
-// on it may hold up to that many. One that holds more is a finding naming the file, saying how many it holds and how
-// many its allowlist lets it hold. A file not on it may hold none. A repo without the file has an empty allowlist.
+// on it must hold just that many, so the allowlist can only shrink (#1312). One that holds more is a finding naming the
+// file, saying how many it holds and how many its allowlist lets it hold. One that holds fewer is a finding that says
+// the number to write as its entry, and one that holds none, or a file the guard doesn't read, such as one that's gone,
+// is a finding that says to remove its entry. A file not on it may hold none. A repo without the file has an empty
+// allowlist.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -220,6 +225,10 @@ function blank(code: string): string {
 }
 
 const ID = String.raw`[A-Za-z_$][\w$]*`;
+/** A `new Promise`'s optional type arguments, one level of nesting deep, as `<void>` or `<Map<string, number>>`. */
+const TYPE_ARGS = String.raw`(?:<(?:[^<>]|<[^<>]*>)*>)?`;
+/** A parameter list whose types may hold one level of parentheses, as `(resolve: (v?: unknown) => void)`. */
+const PARAMS = String.raw`\((?:[^()]|\([^()]*\))*\)`;
 const NOW = String.raw`(?:performance|Date)\.now\(\)`;
 const CMP = String.raw`(?:<=?|>=?)`;
 /** What may sit between a duration and its comparison: arithmetic, numbers and closing brackets. */
@@ -392,8 +401,16 @@ function args(text: string, open: number): { text: string; at: number }[] {
  * a test sets up, such as a fake server that drops its socket, so it isn't read as one.
  */
 const GIVES_UP = /\breject\b|\bthrow\b/;
-/** A timer's callback that only resolves a promise: a name, or an arrow that calls one with nothing. */
-const RESOLVES = new RegExp(String.raw`^\s*(?:${ID}|\(\s*\)\s*${ID}\s*\([^()]*\))\s*$`);
+/**
+ * A timer's callback that only calls one name, the name captured: the name itself, or a function that calls it and
+ * does nothing else, an arrow, an async arrow or a function expression, bare or as the one statement of its block,
+ * maybe after `return` or `void`: `() => resolve()`, `async () => { resolve(); }`, `function () { return resolve(); }`
+ * (#1312). It is a sleep only when the name is the resolver of the promise around the timer. `blank` wiped each `=>`,
+ * so the pattern reads an arrow without it.
+ */
+const RESOLVES = new RegExp(
+  String.raw`^\s*(?:(${ID})|(?:async\s*)?\(\s*\)\s*(?:void\s+)?(${ID})\s*\([^()]*\)|(?:(?:async\s*)?\(\s*\)|(?:async\s+)?function\s*(?:${ID}\s*)?\(\s*\))\s*\{\s*(?:(?:return|void)\s+)?(${ID})\s*\([^()]*\)\s*;?\s*\})\s*$`,
+);
 /** An `import { setTimeout as pause } from "node:timers/promises"`: the names the file sleeps under. */
 const TIMERS_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?timers\/promises["']/g;
 
@@ -429,8 +446,22 @@ function timers(text: string, code: string): Timer[] {
     if (/\bawait\b/.test(statement(at))) return at;
     const brace = unmatchedBrace(text, at);
     if (brace < 0) return -1;
-    const opened = new RegExp(String.raw`\bnew\s+Promise\s*(?:<[^<>]*>)?\s*\(\s*(?:\([^()]*\)|${ID})\s*$`).exec(text.slice(0, brace));
+    const opened = new RegExp(String.raw`\bnew\s+Promise\s*${TYPE_ARGS}\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?${PARAMS}|${PARAMS}|${ID})\s*$`).exec(text.slice(0, brace));
     return opened !== null && /\bawait\b/.test(statement(opened.index)) ? opened.index : -1;
+  };
+  /**
+   * The name of the resolver of the innermost `new Promise(...)` whose executor holds `at`, or undefined. `blank` wiped
+   * each `=>`, so the executor is read by its first parameter's name alone, whatever its type.
+   */
+  const resolverAt = (at: number): string | undefined => {
+    let name: string | undefined;
+    const executor = new RegExp(String.raw`\bnew\s+Promise\s*${TYPE_ARGS}\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?\(\s*(${ID})\b|\(\s*(${ID})\b|(${ID})\b)`, "g");
+    for (const m of text.slice(0, at).matchAll(executor)) {
+      const open = text.indexOf("(", m.index + m[0].search(/Promise/));
+      const shut = closing(text, open);
+      if (shut < 0 || shut > at) name = m[1] ?? m[2] ?? m[3];
+    }
+    return name;
   };
   // The names the file imports `node:timers/promises`'s `setTimeout` under, as sleeps. The imported module's name is a
   // string, which `blank` wiped, so the import is read in the code as written.
@@ -503,7 +534,15 @@ function timers(text: string, code: string): Timer[] {
     const ms = evalMs(a[1].text);
     if (ms === undefined) continue;
     if (GIVES_UP.test(a[0].text)) out.push({ at: m.index, ms, kind: "gives-up" });
-    else if (RESOLVES.test(a[0].text) && awaited(m.index) >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: awaited(m.index) });
+    else {
+      // A callback that calls something other than the promise's own resolver, such as `() => { stop(); }` beside a
+      // wait for the process's exit, may be the behaviour under test, and isn't read as a sleep. A resolver the guard
+      // can't read doesn't spare the timer: only a known resolver that differs does.
+      const called = RESOLVES.exec(a[0].text);
+      const name = called && (called[1] ?? called[2] ?? called[3]);
+      const resolver = resolverAt(m.index);
+      if (name && (resolver === undefined || name === resolver) && awaited(m.index) >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: awaited(m.index) });
+    }
   }
   const sleepCall = new RegExp(String.raw`\bawait\s+(?:${[...sleeps].map(esc).join("|")})\s*\(`, "g");
   for (const m of text.matchAll(sleepCall)) {
@@ -511,7 +550,8 @@ function timers(text: string, code: string): Timer[] {
     const ms = a.length === 1 ? evalMs(a[0].text) ?? (/^\s*[A-Z][A-Z0-9_]*\s*$/.test(a[0].text) ? Number.NaN : undefined) : undefined;
     if (ms !== undefined) out.push({ at: m.index, ms, kind: "sleep" });
   }
-  return out.filter((t) => t.kind !== "sleep" || !(loopBody(text, t.at) || loopBlock(text, t.at))).sort((x, y) => x.at - y.at);
+  // A loop is looked for from where the sleep is awaited, so a sleep in a promise's block still finds the loop around it.
+  return out.filter((t) => t.kind !== "sleep" || !(loopBody(text, t.awaitedAt ?? t.at) || loopBlock(text, t.awaitedAt ?? t.at))).sort((x, y) => x.at - y.at);
 }
 
 /** The offset of the innermost `{` still open at `at`, or -1. */
@@ -679,18 +719,24 @@ export function elapsedGuard(root: string): GuardResult {
     for (const p of walk(join(root, dir), (n) => n.endsWith(".test.ts")).sort()) files.push({ file: rel(root, p), breaks: codeBreaks(read(p)) });
   }
   const findings: ElapsedFinding[] = [];
+  const readFiles = new Set(files.map((f) => f.file));
   for (const f of files) {
-    if (f.breaks.length === 0) continue;
     const breaks = f.breaks.sort((a, b) => a.line - b.line);
     const may = allow.get(f.file)?.checks;
+    const where = breaks.length === 1 ? `1 break of the rule, on line ${breaks[0]?.line}` : `${breaks.length} breaks of the rule, on lines ${breaks.map((b) => b.line).join(", ")}`;
     if (may === undefined) {
       for (const b of breaks) findings.push({ file: f.file, line: b.line, message: b.message });
+    } else if (breaks.length === 0) {
+      findings.push({ file: f.file, message: `holds no break of the rule: remove its allowlist entry from ${ALLOWLIST_FILE}` });
     } else if (breaks.length > may) {
-      findings.push({
-        file: f.file,
-        message: `holds ${breaks.length} breaks of the rule, on lines ${breaks.map((b) => b.line).join(", ")}, where its allowlist lets it hold ${may}: ${ALTERNATIVE}`,
-      });
+      findings.push({ file: f.file, message: `holds ${where}, where its allowlist lets it hold ${may}: ${ALTERNATIVE}` });
+    } else if (breaks.length < may) {
+      findings.push({ file: f.file, message: `holds ${where}, where its allowlist lets it hold ${may}: write ${breaks.length} as its allowlist entry in ${ALLOWLIST_FILE}` });
     }
+  }
+  // #1312: an entry for a file the guard doesn't read, gone or never a test, covers nothing.
+  for (const file of [...allow.keys()].filter((k) => !readFiles.has(k)).sort()) {
+    findings.push({ file, message: `is no file the guard reads, so it holds no break of the rule: remove its allowlist entry from ${ALLOWLIST_FILE}` });
   }
   const report = findings.length === 0
     ? "no test's result depends on how busy the machine is, beyond the allowlist"

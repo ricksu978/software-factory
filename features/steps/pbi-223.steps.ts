@@ -32,6 +32,7 @@ import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { runToken } from "../../src/control/cell-api.ts";
 import { freePort, scenarioPorts } from "../../src/bdd/ports.ts";
+import { startOnFreePort } from "../support/port-clash.ts";
 import { startOnPort } from "../../src/bdd/start-on-port.ts";
 import { CELL_NETWORK, EGRESS, egressAllow, ensureEgress } from "../../src/scheduler/launcher.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
@@ -322,22 +323,27 @@ Then("no egress proxy is started for cells", function () {
 // ---- the owner's sign-in token ----
 
 Given("the owner holds a sign-in token that the orchestrator API accepts", long, async function () {
-  const p = p284ctx(this);
+  await ownerTokenTheApiAccepts(this);
+});
+
+/** The step "the owner holds a sign-in token that the orchestrator API accepts". It starts the orchestrator API on a
+ * free port, or another when that one is taken (features/support/port-clash.ts), to see it accept the token. */
+export async function ownerTokenTheApiAccepts(world: object): Promise<void> {
+  const p = p284ctx(world);
   await startIssuer(p);
   p.audience = AUDIENCE;
   p.db = true;
   await need().pool.query(
     `insert into "user" (issuer, subject, github_login, role, product_owner) values ($1, $2, $2, 'owner', true)`, [p.issuerUrl, OWNER]);
   const token = await validToken(p, OWNER);
-  ctx(this).ownerToken = token;
+  ctx(world).ownerToken = token;
   // The orchestrator API takes it, so it is a good sign-in token and only the cell API refuses it.
   const mod = await load<ApiModule>("src/api/main.ts");
   assert.ok(mod?.startApi, "src/api/main.ts has no startApi");
-  const port = await freePort();
-  const api = await mod.startApi({
+  const { value: api, port } = await startOnFreePort(world, "the orchestrator API", (port) => mod.startApi!({
     pool: need().pool, issuer: p.issuerUrl, audience: AUDIENCE, webhookSecret: "pbi-223-webhook-secret",
     readBlob: async () => null, env: {},
-  }, port);
+  }, port));
   try {
     const r = await fetch(`http://127.0.0.1:${port}/v1/floor`, { headers: { authorization: bearer(token) } });
     await r.text();
@@ -345,7 +351,7 @@ Given("the owner holds a sign-in token that the orchestrator API accepts", long,
   } finally {
     await api.stop();
   }
-});
+}
 
 When("someone calls {string} for item {string}'s run on port {int} with the owner's sign-in token", long, async function (route: string, _name: string, port: number) {
   const [method, path, body] = routeCall(route);
@@ -377,14 +383,22 @@ Then("the cell API answered {int} and then {int}", function (a: number, b: numbe
 // ---- PBI 2's probes on the cell API ----
 
 When("one cell API service starts for the local platform and another starts outside it", long, async function () {
-  const c = ctx(this);
+  await twoCellApis(this);
+});
+
+/** The step "one cell API service starts for the local platform and another starts outside it". Each starts on a free
+ * port, or another when that one is taken (features/support/port-clash.ts). */
+export async function twoCellApis(world: object): Promise<void> {
+  const c = ctx(world);
   const mod = await load<CellApiModule>("src/cell-api/main.ts");
   assert.ok(mod?.serveCellApi, "src/cell-api/main.ts has no serveCellApi");
-  c.localPort = await freePort();
-  c.localApi = await mod.serveCellApi({ ...deps(this), local: true }, c.localPort);
-  c.otherPort = await freePort();
-  c.otherApi = await mod.serveCellApi({ ...deps(this), local: false }, c.otherPort);
-});
+  const local = await startOnFreePort(world, "the cell API service for the local platform", (port) => mod.serveCellApi!({ ...deps(world), local: true }, port));
+  c.localApi = local.value;
+  c.localPort = local.port;
+  const other = await startOnFreePort(world, "the cell API service outside the local platform", (port) => mod.serveCellApi!({ ...deps(world), local: false }, port));
+  c.otherApi = other.value;
+  c.otherPort = other.port;
+}
 
 When("a cell posts to {string} on each of them", long, async function (path: string) {
   const c = ctx(this);

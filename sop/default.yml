@@ -1,4 +1,5 @@
-# The Phase 0 SOP (spec §6 "SOP", plan Task 14 Step 1). Model IDs live here and nowhere else.
+# The Phase 0 SOP (spec §6 "SOP", plan Task 14 Step 1). The triage model's ID lives here only; models.coding is used
+# while no coding model is set on the Configuration page.
 # Phase 0 records the budget but enforces only wall_clock, which counts time with a lease.
 sop: default
 version: 0.2.0
