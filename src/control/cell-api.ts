@@ -111,7 +111,8 @@ export function deniedToolsOf(v: unknown): { tool: string; input: Record<string,
     : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [text(k, 1000), capped(y)])) : x;
   return v.slice(0, 50).map((d) => ({ tool: text(d.tool as string, 200), input: capped(d.input) as Record<string, unknown> }));
 }
-/** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550): the tries its
+/** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550) or on
+ * another wait before its PR review (PBI 840): the tries its
  * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
  * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
 export function retryCarryOf(v: unknown): { tried: number; findings: string[] } {
@@ -1006,7 +1007,7 @@ const routes: Record<string, Route> = {
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
     // attempt with that attempt's findings, as a retry within one claim would.
     let retry: { stageId: string | null; tried: number; findings: string[]; unread?: true } | null =
-      (l?.status === "failed" || (l?.status === "stopped" && l.ci_wait)) && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
+      (l?.status === "failed" || l?.status === "stopped") && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
     // A pass back to green from open-pr, pr-review or address runs while the run is still at that stage, so its carry
     // is green's, or pr-review's own: the run's last attempt, at any stage but a claim's base merge, when that was green's and it failed
     // with a carry. The next claim goes back to green, through failedCiHeads or on the carry itself, and spends it there.
@@ -1051,7 +1052,11 @@ const routes: Record<string, Route> = {
     }
     // PBI 840: a feature change request a claim's base merge asked and the Product Owner turned down leaves the note on
     // the `merge` attempt. The stage the merge came before gets it, until an attempt at any stage has started since the
-    // decision. A Green attempt between the merge and the decision, which sent a held request, never read it. When the claim carries findings already, the note goes in front of them, and the tries they spent stay spent.
+    // decision. A Green attempt between the merge and the decision, which sent a held request, never read it. When the
+    // claim carries findings already, the note goes in front of them, and the tries they spent stay spent. At address and
+    // pr-review, whose agents run before a pass back to Green or a PR review whose findings the claim carries, it goes
+    // beside them as `mergeNote`, for that stage's agent.
+    let mergeNote: string[] | null = null;
     if (run.next_stage !== null) {
       const noted = (await c.query<{ retry_carry: { tried: number; findings: string[] } }>(
         `select m.retry_carry from stage_run m where m.run_id = $1 and m.stage_id = 'merge' and m.retry_carry is not null
@@ -1061,7 +1066,8 @@ const routes: Record<string, Route> = {
          order by m.started_at desc, m.attempt desc limit 1`,
         [run.run_id, run.item_id],
       )).rows[0]?.retry_carry;
-      if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
+      if (noted && retry && retry.stageId !== run.next_stage && (run.next_stage === "address" || run.next_stage === "pr-review")) mergeNote = noted.findings;
+      else if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
       // Green's findings beside a CI wait are ones its agent has read, so the note is marked as unread for it to run on.
       if (noted && retry?.stageId === "green" && ciWait?.stageId === "green") retry.unread = true;
     }
@@ -1118,6 +1124,7 @@ const routes: Record<string, Route> = {
       codingModel: await currentCodingModel(c),
       resume,
       retry,
+      ...(mergeNote ? { mergeNote } : {}),
       ...(mergeRequest ? { mergeRequest } : {}),
       ...(ciWait ? { ciWait } : {}),
       ...(answered ? { answered } : {}),
@@ -1331,7 +1338,11 @@ const routes: Record<string, Route> = {
     const questionFollows = status === "stopped" && body.questionFollows === true;
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
-    const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
+    // PBI 840: so does one stopped before its PR review by a pending-CI question, a later push or GitHub's rate limit,
+    // whose findings no agent has read.
+    const carries = status === "failed" || ciPending !== null || questionFollows || rateLimitedUntil !== null
+      || (status === "stopped" && body.supersededBy !== undefined);
+    const retryCarry = body.retryCarry === undefined || !carries ? null : JSON.stringify(retryCarryOf(body.retryCarry));
     // #1075: a failed Open PR or PR review attempt's PR body findings, held for Open PR's next brief.
     const bodyFindings = body.bodyFindings === undefined || status !== "failed" || (stageId !== "open-pr" && stageId !== "pr-review") ? null
       : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")

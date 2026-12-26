@@ -3522,6 +3522,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on its newest `merge` attempt when a merge of the base asked, even when Green sent the held request (PBI 840).
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
+    `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
     and drops it on any other report,
     keeping at most 50 findings of 4,000 characters each,
     and gives 400 for one of another shape,
@@ -8424,6 +8425,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
+  mergeNote?: string[];   // the note on a merge's turned-down request, beside another stage's findings in retry (PBI 840)
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
@@ -10258,10 +10260,16 @@ from spec §6 rows 1 to 7:
       until an attempt at another stage has started since the decision (PBI 840).
       At pr-review the PR reviewer and its addresser both read it,
       and a pass back to green before the review hands it to Green.
-      A claim there that ends on running CI before the review reports it as its `retryCarry`,
+      A claim there that ends before the review,
+      as on running CI or the pending-CI question,
+      reports it as its `retryCarry`,
       so the next claim still gets it.
       It goes in front of any findings the claim already carries,
       whose spent tries stay spent.
+      At address and pr-review,
+      when those findings are another stage's, as a pass back to green's,
+      `/context` hands the note beside them as `mergeNote`,
+      so the claim's stage reads it before any pass back to Green.
       Approve clears a note still held on a `merge` attempt,
       since the lock has moved.
       Either way the item moves through `feature_change_decided` to Queued,

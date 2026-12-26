@@ -1949,6 +1949,33 @@ describe("cell API", dbTest, () => {
       assert.deepEqual(await retryOf(cell), { stageId: "green", tried: 1, findings: [turnedDownFinding(note, true), "totals include VAT fails"] });
     });
 
+    for (const next of ["address", "pr-review"]) {
+      test(`the note goes to ${next} beside the findings a pass back to green left`, async () => {
+        const cell = await claimed(next);
+        const carry = { tried: 1, findings: ["totals include VAT fails"] };
+        await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, 'green', 1, 'failed', $2, now() - interval '1 minute')",
+          [cell.runId, JSON.stringify(carry)]);
+        await decided(cell, "changes");
+        const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+        assert.deepEqual([body.retry, body.mergeNote], [{ stageId: "green", ...carry }, [turnedDownFinding(note, true)]]);
+      });
+    }
+
+    for (const [why, ends] of [["a failed report", { status: "failed" }], ["a stopped report whose question follows", { status: "stopped", questionFollows: true }]] as const) {
+      test(`a note pr-review left unread at the pending-CI question reaches the claim after the answer, after ${why}`, async () => {
+        const cell = await claimed("pr-review");
+        const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+        const retryCarry = { tried: 0, findings: [turnedDownFinding(note, true)] };
+        await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" });
+        assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, ...ends, retryCarry })).status, 200);
+        assert.equal((await post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending", pendingCi: { stageId: "pr-review", sha: "f1x0001" } } })).status, 200);
+        await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = $2 where item_id = $1", [cell.itemId, new Date(Date.now() + 60_000)]);
+        const next = (await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!;
+        const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+        assert.deepEqual([ctx.ciWait?.sha, ctx.retry], ["f1x0001", { stageId: "pr-review", ...retryCarry }]);
+      });
+    }
+
     test("a merge's request is handed to the next claim until it's sent, and a rate limit on its push leaves the run's stage as it was", async () => {
       const cell = await claimed("open-pr");
       await db.pool.query("update run set features_lock_sha = 'lock1', locked_files = '{features/a.feature}' where id = $1", [cell.runId]);

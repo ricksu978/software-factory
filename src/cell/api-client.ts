@@ -84,6 +84,8 @@ export type StageReport = {
   /**
    * PBI 393: set on a failed attempt that ends the claim at the attempt boundary, under a drain or a restart being
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
+   * PBI 840: a pr-review attempt that ends before its review sends the findings it carried, which no agent has read,
+   * whether it failed or stopped with `ciPending`, `questionFollows`, `supersededBy` or `rateLimitedUntil`.
    */
   retryCarry?: { tried: number; findings: string[] };
   /** #1102: set on an attempt whose agent's brief carried the owner's answer: when the owner answered, as an ISO time. */

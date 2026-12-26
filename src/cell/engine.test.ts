@@ -1268,6 +1268,34 @@ describe("runCell", () => {
         assert.deepEqual(stop.retryCarry, { tried: 0, findings: [NOTE] });
       });
 
+      for (const [how, status] of [["pending", "failed"], ["failing to read", "stopped"]] as const) {
+        test(`at pr-review, CI ${how} past the cap hands the note on with the pending-CI question`, async () => {
+          const { h } = waiting("pr-review");
+          h.deps.ctx.ciWait!.since = new Date(Date.now() - 60 * 60_000).toISOString();
+          h.deps.api.checks = async () => {
+            if (how === "pending") return { status: "pending", failedChecks: [] };
+            throw new NetworkError("GET /checks", 5, new Transient("GET /checks: 503"));
+          };
+          h.deps.api.pendingChecks = async () => ["ci"];
+          assert.equal(await h.run(), "waiting");
+          assert.deepEqual(readers(h), []);
+          assert.equal(h.transitions()[0].question.pendingCi.stageId, "pr-review");
+          const end = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "pr-review").at(-1)!.body;
+          assert.deepEqual([end.status, end.retryCarry], [status, { tried: 0, findings: [NOTE] }]);
+        });
+      }
+
+      for (const nextStage of ["address", "pr-review"]) {
+        test(`at ${nextStage}, that stage's agent reads the note when the claim also carries Green's findings`, async () => {
+          const { h } = waiting(nextStage);
+          delete h.deps.ctx.ciWait;
+          h.deps.ctx.retry = { stageId: "green", tried: 1, findings: ["totals include VAT fails"] };
+          h.deps.ctx.mergeNote = [NOTE];
+          assert.equal(await h.run(), "done");
+          assert.deepEqual([...new Set(readers(h))], [nextStage]);
+        });
+      }
+
       test("address still resolves the threads the waiting claim fixed, without briefing them again", async () => {
         const { h } = waiting("address", { ctx: { trustedComments: [ownerComment] } });
         const id = ownerComment.threadId;

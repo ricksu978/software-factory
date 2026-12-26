@@ -138,6 +138,12 @@ export type CellContext = {
    */
   retry?: RetryCarry | null;
   /**
+   * PBI 840: the Product Owner's note on a base merge's turned-down request, when a claim at address or pr-review also
+   * carries another stage's findings in `retry`, as a pass back to green's. The claim's stage briefs its agent with it.
+   * Absent otherwise, since `retry` holds the note then.
+   */
+  mergeNote?: string[];
+  /**
    * PBI 840: the feature change request an earlier claim's merge of the base recorded and never sent, with the commit
    * its push was to put on the branch. Absent when none waits, as once a request was sent or the lock moved.
    */
@@ -1946,7 +1952,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
-      ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
+      ...((status === "failed" || (status === "stopped" && (c.ciPending || c.questionFollows || c.supersededBy || c.rateLimitedUntil))) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(c.prWrittenFrom ? { prWrittenFrom: c.prWrittenFrom } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
@@ -2286,6 +2292,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // carry waits for pr-review, whichever stages run in this claim before it.
     if (c || !((stageId === "address" && carry?.stageId === "green") || carry?.stageId === "pr-review")) carry = null;
     return c ? { spent: c.tried, findings: c.findings, unread: c.unread } : { spent: 0, findings: [] };
+  };
+  // PBI 840: the note beside another stage's carry goes to the first of address, pr-review and green to run in the claim.
+  let mergeNote = ctx.mergeNote ?? [];
+  const takeMergeNote = () => {
+    const n = mergeNote;
+    mergeNote = [];
+    return n;
   };
   // PBI 393: after a failed attempt with retries left, the lease is checked afresh. Under a drain or a restart being
   // prepared the cell starts no further attempt. A stop is left to the renewal's handling, as mid-attempt.
@@ -3111,6 +3124,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const told = new Set(from.findings.map(ciShaOf).filter(Boolean));
       carried = [...new Set([...from.findings, ...carried.filter((f) => !told.has(ciShaOf(f)))])];
     }
+    carried = [...takeMergeNote(), ...carried];
     if (greenTries >= max) throw new Exhausted(`Green failed after ${max} attempts:\n${carried.map((f) => `- ${f}`).join("\n")}`);
     fixing = fix;
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
@@ -3736,7 +3750,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const maxReplies = Number(stage.max_replies ?? 2);
     // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
     // #1292: the attempt's `started` report names it, so a stall hands it to its retry.
-    const carriedFindings = carriedOver("pr-review").findings;
+    const carriedFindings = [...takeMergeNote(), ...carriedOver("pr-review").findings];
     const attempt = await begin("pr-review", carriedFindings);
     const spent = reviewRoundsSpent;
     reviewRoundsSpent = 0;
@@ -3748,33 +3762,40 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const reviewerNote = carriedFindings.length
       ? `## Carried from an earlier attempt\n\nJudge the head with these in mind, and post a finding for any the head doesn't meet:\n\n${carriedFindings.map((f) => `- ${f}`).join("\n")}` : "";
     const unreviewed = (back: string[]) => keepSpent(bodyBack ? back : [...new Set([...carriedFindings, ...back])]);
-    const tookUp = await takeUpEarlierClaims(pr.number);
-    // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
-    // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
-    const waited = takeWait("pr-review");
-    // PBI 840: a claim that ends on running CI before the review hands the carried findings to the next claim, unread.
+    // PBI 840: a claim that ends before the review, as on CI still running or a pending-CI question, hands the carried
+    // findings to the next claim, since no agent has read them.
     const keepUnread = (e: unknown): never => {
-      if (e instanceof CiRunning && current && carriedFindings.length) current.retryCarry = { tried: 0, findings: carriedFindings };
+      if (current && carriedFindings.length) current.retryCarry = { tried: 0, findings: carriedFindings };
       throw e;
     };
-    if (waited) {
-      const { sha, ci } = await ciAfterWait(waited).catch(keepUnread);
-      const back = await afterFixCi(sha, ci, attempt);
-      if (back) return unreviewed(back);
-    }
-    // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
-    // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
-    // judged as any head the PR gets: CI is read on it, a failure goes back to Green, CI still running ends the claim
-    // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
-    if ((await git.head()) !== pushedTip) {
-      // #1074: the merge runs the Definition of Done lines that name no CI check before it is pushed. No thread is open
-      // for an addresser to work from, so a failed line goes back to Green, as one on the merge does once CI passes.
-      const held = await holdFailingPush(async (failed) => failed);
-      if (held.length) return unreviewed(await failOn(held));
-      const merged = await push();
-      const back = await afterFixCi(merged, await readCi(merged).catch(keepUnread), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
-      if (back) return unreviewed(back);
-    }
+    let tookUp = false;
+    const beforeReview = async (): Promise<string[] | null> => {
+      tookUp = await takeUpEarlierClaims(pr.number);
+      // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
+      // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
+      const waited = takeWait("pr-review");
+      if (waited) {
+        const { sha, ci } = await ciAfterWait(waited);
+        const back = await afterFixCi(sha, ci, attempt);
+        if (back) return unreviewed(back);
+      }
+      // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
+      // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
+      // judged as any head the PR gets: CI is read on it, a failure goes back to Green, CI still running ends the claim
+      // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
+      if ((await git.head()) !== pushedTip) {
+        // #1074: the merge runs the Definition of Done lines that name no CI check before it is pushed. No thread is open
+        // for an addresser to work from, so a failed line goes back to Green, as one on the merge does once CI passes.
+        const held = await holdFailingPush(async (failed) => failed);
+        if (held.length) return unreviewed(await failOn(held));
+        const merged = await push();
+        const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
+        if (back) return unreviewed(back);
+      }
+      return null;
+    };
+    const unready = await beforeReview().catch(keepUnread);
+    if (unready) return unready;
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
     const answer = async (t: ReviewThread, body: string) => {
@@ -4116,6 +4137,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       briefed = comments.filter((c) => fresh.has(c.threadId));
       return fresh;
     };
+    const own = carriedOver("address");
+    const from = { ...own, findings: [...takeMergeNote(), ...own.findings] };
     const findings = await attempts("address", retriesOf("address") + 1, async (attempt, last) => {
       const w = waited;
       waited = null;
@@ -4341,7 +4364,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       // #1292: the brief holds the failed Definition of Done lines still owed as well as the last findings, as `toFix`
       // above has it, so the `started` report names both and a stall hands both to the retry.
-    }, undefined, (last) => [...new Set([...(last.some(isDodFinding) ? last.filter(isDodFinding) : owed), ...last])]);
+    }, from, (last) => [...new Set([...(last.some(isDodFinding) ? last.filter(isDodFinding) : owed), ...last])]);
     if (findings.length) throw new Blocked(`Address failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await answerThreads(replies, ciBack ? new Set() : fixed, fixedCounts);
     // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
