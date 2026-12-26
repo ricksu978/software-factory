@@ -739,3 +739,54 @@ test("a scenario a cut-short run never finished is not run", () => {
   assert.equal(redEvidence("r", results(r("A", "crash")), "@pbi-482", ["A"], []).scenarios[0]!.verdict, "not run");
   assert.equal(redEvidence("r", results(r("A", "red")), "@pbi-482", ["A"], ["p0"]).scenarios[0]!.verdict, "red");
 });
+
+test("a results or report file, and a refused read of the output, are the run's (#820)", () => {
+  for (const text of [
+    "Step definitions are written, but the results file could not be opened.",
+    "The results file is unreadable.",
+    "The report file could not be read.",
+    "My read of the output was refused.",
+    "My read of the output timed out. All three scenarios fail on their Then.",
+    "My attempts to read the report failed.",
+    "Reading the output was blocked.",
+    "The read of the output was denied. All three scenarios fail on their Then.",
+  ]) assert.equal(couldNotRead(text), true, text);
+  for (const text of [
+    "All three scenarios fail on their Then. The output format is unchanged.",
+    "All three scenarios fail on their Then. Reading the output shows each one red.",
+  ]) assert.equal(redEndQuestion(text), null, text);
+});
+
+test("a later run named as the subject, with its scenarios' failure, shows the results were read (#820)", () => {
+  for (const text of [
+    "I couldn't see the output of the first run because it timed out. The second run finished: all 6 scenarios fail.",
+    "I couldn't see the output of the first run because it timed out. The second run finished. All 6 scenarios fail.",
+    "I couldn't read the first run's output. The second run shows all three scenarios fail on their Then.",
+    "I couldn't read the first run's output, but the rerun shows all three red.",
+    "I couldn't read the first run's output. In the second run, all three scenarios fail on their Then.",
+    "The first run's output was empty because I passed the wrong tag. With the right tag, all 6 scenarios fail on their Then.",
+  ]) assert.equal(redEndQuestion(text), null, text);
+  for (const text of [
+    "I couldn't read the first run's output. The second run timed out too. All three scenarios fail on their Then.",
+    "I couldn't read the first run's output. The second run finished the same way. All three scenarios fail.",
+    "I couldn't read the first run's output. The second run finished, but I couldn't read its output. All three scenarios fail.",
+    "I couldn't read the first run's output. The second run didn't finish. All three scenarios fail.",
+    "I couldn't read the first run's output. The second run finished, so all three scenarios should fail.",
+    "I couldn't read the run's output. Once the second run finished, all three scenarios fail.",
+    "I couldn't read the second run's output. All three scenarios fail.",
+  ]) assert.equal(couldNotRead(text), true, text);
+});
+
+test("a dry run that printed nothing says nothing of the real run (#820)", () => {
+  for (const text of [
+    "The dry run printed no output, as expected. All three scenarios fail on their Then.",
+    "All 6 scenarios fail on their Then. The dry run printed no report, which is expected.",
+    "The dry run's output was empty, as expected. All three scenarios fail on their Then.",
+    "I got no output from the dry run. All three scenarios fail on their Then.",
+  ]) assert.equal(redEndQuestion(text), null, text);
+  for (const text of [
+    "The dry run printed no output, and the real run printed no output.",
+    "The dry run printed no output, and neither did the real run. All three scenarios fail.",
+    "The dry run was clean. The real run printed no output.",
+  ]) assert.equal(couldNotRead(text), true, text);
+});

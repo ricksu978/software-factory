@@ -176,8 +176,11 @@ const HAS_NONE = String.raw`(?:(?:(?:don|didn)['’]t|(?:do|did)\s+not)\s+${ADVE
 // The agent is the subject: "I" or "we", also as in "I ran them but couldn't read …", or left out at a sentence's start.
 const AGENT_COULD_NOT = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|ve|re|d))?\s+(?:[^.!?\n]*?\b(?:but|and|so|yet)\s+)?|(?:^|[.!?]\s|\n)[\s*_>-]*)${ADVERBS}(?:${NO_READ}|${NO_GET}|${HAS_NONE})`, "gi");
 // In the passive no agent is named, so the noun must be the run's: "the run's results", "the output of the run", or a bare
-// "the results" or "the output file". A bare "the report" may be the product's own, as may one that explains a failure.
-const RUNS_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those)\s+)?(?:(?:[\w'’./-]+\s+){0,3}?${RUN}\s+(?:[\w'’-]+\s+){0,2}?${NOUN}(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\b(?:\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN})?|results|output files?|[\w./-]*\.ndjson|${WHAT_RUN_WROTE})`;
+// "the results", "the results file" or "the output file". A bare "the report" may be the product's own, as may one that explains a failure.
+const RUNS_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those)\s+)?(?:(?:[\w'’./-]+\s+){0,3}?${RUN}\s+(?:[\w'’-]+\s+){0,2}?${NOUN}(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\b(?:\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN})?|results(?:\s+files?)?|(?:output|report)\s+files?|[\w./-]*\.ndjson|${WHAT_RUN_WROTE})`;
+// A read that was refused is the agent's, so there a bare "the output" is the run's too. So is any noun of "my read of …".
+const REFUSED_NOUN = String.raw`(?:${RUNS_NOUN}|(?:the|its|their|my|that)\s+(?:(?:actual|full|whole|final|real)\s+)?output)`;
+const MY_NOUN = String.raw`(?:${RUNS_NOUN}|(?:the|its|their|my|that)\s+(?:(?:actual|full|whole|final|real)\s+)?${NOUN})`;
 const CLAUSE = String.raw`(?:(?:^|[.!?]\s|\n)[\s*_>-]*|[,;—–]\s*|\b(?:but|and|so|though|although|however,?)\s+|\bI\s+${CANNOT}\b[^.!?\n]*(?:\b(?:because|since|as)\s+|:\s*))`;
 const UNREADABLE = String.raw`(?:is|are|was|were)\s+(?:(?:all|both|completely|entirely|simply)\s+)*${ADVERBS}(?:unreadable|inaccessible)`;
 const RUNS_RESULTS_UNREAD = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|(?:(?:is|are|was|were)\s+not|(?:is|are|was|were)n['’]t)\s+(?:readable|accessible)|${UNREADABLE})\b`, "gi");
@@ -192,15 +195,15 @@ const RUNS_RESULTS_EMPTY = new RegExp(String.raw`${CLAUSE}(?:(?:${GOT_NOUN}|${RU
   + String.raw`|(?:the|my)\s+(?:[\w'’-]+\s+)?run\s+(?:returned|printed|gave|showed|produced|wrote)\s+(?:(?:me|us)\s+)?no\s+(?:results|output|report)(?=\s*(?:[.,;:!)—–]|$|\n)|\s+(?:so|and|at\s+all)\b)|(?:I|we)\s+(?:got|saw|received)\s+no\s+(?:results|output|report)(?=\s*(?:[.,;:!)—–]|$|\n)|\s+(?:so|and|at\s+all|from\s+(?:the|my)\s+(?:\w+\s+)?run)\b))(?!\w)`, "gi");
 // "The output file is outside the workspace, so it could not be read."
 const RESULTS_THEN_IT = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}(?!${PRODUCT})\s+(?:[^.!?\n]|[.!?](?=\S))*?\b(?:it|they)\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|${UNREADABLE})\b`, "gi");
-// "My attempts to read the output file kept failing", and "I couldn't verify the results".
-const MY_READ_FAILED = new RegExp(String.raw`\b(?:my|our)\s+(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|(?:attempts?|tries)\s+(?:to\s+(?:read|see|open|access|view|load)|at\s+reading))\s+${RUNS_NOUN}\s+(?:all\s+|both\s+|each\s+)?(?:kept\s+(?:on\s+)?failing|(?:have\s+|has\s+)?failed)\b`, "gi");
+// "My attempts to read the output file kept failing", "my read of the output was refused", and "I couldn't verify the results".
+const MY_READ_FAILED = new RegExp(String.raw`\b(?:my|our)\s+(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|(?:attempts?|tries)\s+(?:to\s+(?:read|see|open|access|view|load)|at\s+reading))\s+${MY_NOUN}\s+(?:all\s+|both\s+|each\s+)?${ADVERBS}(?:kept\s+(?:on\s+)?failing|(?:(?:have|has|had)\s+)?(?:failed|errored|timed\s+out)|(?:(?:have|has|had)\s+)?(?:was|were|is|are|been|got)\s+${ADVERBS}(?:not\s+(?:allowed|permitted|approved)|${REFUSED})|did(?:n['’]t|\s+not)\s+work)\b`, "gi");
 // "There was no way to read the run's results."
 const NO_WAY = new RegExp(String.raw`\bthere(?:['’]s|\s+(?:is|was))\s+no\s+way\s+(?:for\s+me\s+)?(?:to\s+(?:read|see|open|access|view|load|get\s+at|${LOOK})|of\s+${READING})\s+${RUNS_NOUN}(?!${PRODUCT})`, "gi");
 const UNVERIFIED = new RegExp(String.raw`\b(?:I|we)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:confirm|verify|check|vouch\s+for|be\s+(?:sure|certain)\s+(?:of|about))\s+${RUNS_NOUN}(?!${PRODUCT})`, "gi");
 // The command that would have read them: "the command to read the output file was blocked", or failed.
 const READ_COMMAND = String.raw`(?:commands?|(?:tool\s+)?calls?)\s+(?:(?:that\s+)?I\s+(?:used|ran|tried|wrote|needed)\s+)?(?:to\s+(?:read|see|open|access|view|load|print|show)|for\s+${READING}|(?:that|which)\s+(?:reads?|opens?|shows?|prints?|would\s+(?:read|open|show|print)))`;
 // "The read of the output file was refused", "access to the run's results is blocked", "reading the output file failed".
-const READ_REFUSED = new RegExp(String.raw`${CLAUSE}(?:(?:the|my|a|any|each|every|that)\s+)?(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|access\s+to|${READING}(?:\s+of)?|(?:permission|attempts?|requests?)\s+to\s+(?:read|see|open|access|view|load)|${READ_COMMAND})\s+${RUNS_NOUN}\s+(?:(?:has|have|had)\s+)?(?:was|were|is|are|been|got)\s+${ADVERBS}(?:not\s+(?:allowed|permitted|approved)|${REFUSED})\b`
+const READ_REFUSED = new RegExp(String.raw`${CLAUSE}(?:(?:the|my|a|any|each|every|that)\s+)?(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|access\s+to|${READING}(?:\s+of)?|(?:permission|attempts?|requests?)\s+to\s+(?:read|see|open|access|view|load)|${READ_COMMAND})\s+${REFUSED_NOUN}\s+(?:(?:has|have|had)\s+)?(?:was|were|is|are|been|got)\s+${ADVERBS}(?:not\s+(?:allowed|permitted|approved)|${REFUSED})\b`
   + String.raw`|${CLAUSE}(?:the|my|a|any|each|every|that)\s+${READ_COMMAND}\s+${RUNS_NOUN}\s+(?:(?:has|have|had)\s+)?(?:failed|timed\s+out)\b`
   + String.raw`|${CLAUSE}(?:(?:the|my|a|any|each|every)\s+)?(?:(?:reads?|attempts?)\s+(?:of|at\s+${READING}|to\s+(?:read|see|open|access|view|load|${LOOK}))|${READING})\s+${RUNS_NOUN}\s+${ADVERBS}(?:(?:(?:has|have|had)\s+)?(?:failed|errored|timed\s+out)|(?:kept|keeps)\s+(?:on\s+)?failing|fails|(?:didn|doesn)['’]t\s+work|(?:did|does)\s+not\s+work)\b`, "gi");
 // The noun comes first: "the run wrote its output to a file I can't read", "the results are there, but I can't read them".
@@ -266,7 +269,7 @@ const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, RUNS_RESULTS_MISSING, RUNS
 
 // How an agent says it got round the unread result. Either it read the results another way, "so I read
 // reports/cucumber.ndjson instead", or says what they show, "reports/cucumber.ndjson shows all three red", or it ran them
-// again and then says how the scenarios ended.
+// again, or names a later run, and then says how the scenarios ended.
 const RESULTS = String.raw`(?:${WHAT_RUN_WROTE}|${WHAT_IT_WROTE}|${GAP}(?:[\w./-]*\.ndjson\b|${NOUN})|it\b|them\b)`;
 const THEN = String.raw`(?:(?:then|instead|later|finally|eventually|also|just|now|have|have\s+now|have\s+since)\s+)*`;
 const RERAN = String.raw`(?:re-?ran|retried|ran\s+(?:it|them)\s+with\b|(?:ran|tried)\b[^.!?\n]*?\b(?:again|instead|once\s+more|a\s+second\s+time)|(?:redirected|piped|wrote|saved|copied|printed)\b)`;
@@ -283,6 +286,15 @@ const summaryBefore = (text: string, end: number): boolean =>
   [...text.slice(0, end).matchAll(SUMMARY)].some((m) => !LATER.test(text.slice(m.index + m[0].length, end)));
 const RAN_AGAIN = new RegExp(String.raw`\b(?:I|we)(?:['’]ve)?\s+${THEN}${RERAN}`, "i");
 const ENDED_RED = /\b(?:scenarios?|they|all|both|each|every\s+one)\b[^.!?\n]*?\b(?:fail(?:s|ed)?|(?:is|are|was|were|came\s+(?:back|out))\s+(?:all\s+)?red)\b/i;
+// A later run as the subject, with how the scenarios ended: "the second run shows all three scenarios fail", "the rerun
+// finished. All 6 scenarios fail", "with the right tag, all 6 fail". One that timed out, or went the same way, shows nothing.
+const LATER_RUN = String.raw`(?:(?:the|my|a)\s+(?:(?:second|third|fourth|next|later|last|latest|final|new|repeat|follow-up)\s+(?:run|try|attempt|one)|re-?run))`;
+const NO_TROUBLE = String.raw`(?:(?!\b(?:no|not|nothing|none|neither|never|without|but|whether|if|same|too|either|early|still|only|dry|errors?|timed|time-?out|crash\w*|hung|killed|empty|blank|refused|denied|blocked|unread\w*)\b|n['’]t\b)(?:[^.!?\n]|[.!?](?=\S)))*?`;
+const LATER_RUN_RED = new RegExp(String.raw`(?:^|[.!?:;,—–]\s|\n)[\s*_>-]*(?:(?:and|but|so|then)\s+)*(?:`
+  + String.raw`${LATER_RUN}\s+${ADVERBS}(?:shows?|showed|has|had|gives?|gave|reports?|reported|prints?|printed|confirms?|confirmed|says?|said)\b${NO_TROUBLE}`
+  + String.raw`|${LATER_RUN}\s+${ADVERBS}(?:finished|completed|worked|succeeded|ended|went\s+(?:through|fine))\b${NO_TROUBLE}(?:[.!]\s+)?`
+  + String.raw`|(?:(?:in|on)\s+${LATER_RUN}|with\s+(?:the|its)\s+(?:right|correct|proper)\s+(?:tag|flag|filter|command|arguments?|options?)),?\s+`
+  + String.raw`)(?:${ENDED_RED.source}|\b(?:all|both)\s+(?:[\w'’-]+\s+){0,3}?(?:red|failing)\b)`, "i");
 // What leaves the results unread after all: another try that went no better.
 const STILL_UNREAD = new RegExp(String.raw`\b(?:I|we|but|yet|and\s+still)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:(?:read|open|access|view|load|see|get|${LOOK}|retrieve|obtain|find|fetch)\s+${RESULTS}|(?:confirm|tell|say|know|verify|check|vouch|be\s+${SURE})\b)`
   + String.raw`|\b(?:it|that|this|read|run|try|attempt|access|which)\s+(?:was|is|got)\s+${ADVERBS}${REFUSED}\b|\b${REFUSES}\s+(?:(?:to\s+let\s+)?(?:me|us|my|our)\b|the\s+read\b|(?:it|that|this)\s+(?:again|too|as\s+well)\b)`, "i");
@@ -297,7 +309,7 @@ const readElsewhere = (text: string, end: number): boolean => {
   const after = text.slice(end);
   if (STILL_UNREAD.test(after)) return false;
   return summaryBefore(text, end) || READ_SINCE.test(after) || SHOWN.test(after) || after.search(SUMMARY) >= 0
-    || (RAN_AGAIN.test(after) && ENDED_RED.test(after) && !SUPPOSED.test(after));
+    || (((RAN_AGAIN.test(after) && ENDED_RED.test(after)) || LATER_RUN_RED.test(after)) && !SUPPOSED.test(after));
 };
 
 // The scenarios' failure stated outright, in a sentence that neither supposes it nor says the agent can't tell.
@@ -335,6 +347,14 @@ const BY_THE_PRODUCT = /^,?\s+(?:because|since|as)\b[^.!?\n]*\b(?:stub\w*|fakes?
 const isCommandUnderTest = (said: string, m: RegExpExecArray): boolean =>
   COMMANDS.test(m[0]) && (saysRed(said) || BY_THE_PRODUCT.test(said.slice(m.index + m[0].length)));
 
+// A dry run executes no steps, so one that printed nothing says nothing of the real run, unless that went the same way:
+// "The dry run printed no output, and neither did the real run."
+const REAL_RUN_TOO = /\b(?:neither|nor|so|as)\s+did\b|\brun\b[^.!?\n]*\b(?:the\s+same|either|too|likewise)\b/i;
+const isDryRun = (said: string, m: RegExpExecArray): boolean => {
+  const after = said.slice(m.index + m[0].length);
+  return (/\bdry[\s-]+run/i.test(m[0]) || /^\s+from\s+(?:the|my)\s+dry[\s-]+run\b/i.test(after)) && !REAL_RUN_TOO.test(after);
+};
+
 /**
  * Whether a message says its agent couldn't read, or was refused, the run's results, its output or its report, or can't
  * say how the scenarios ended, and not
@@ -343,7 +363,7 @@ const isCommandUnderTest = (said: string, m: RegExpExecArray): boolean =>
  */
 export const couldNotRead = (text: string): boolean => {
   const said = withoutCaveats(prose(text));
-  const unread = UNREAD.flatMap((re) => [...said.matchAll(re)].filter((m) => re !== RUNS_RESULTS_EMPTY || !isCommandUnderTest(said, m)));
+  const unread = UNREAD.flatMap((re) => [...said.matchAll(re)].filter((m) => re !== RUNS_RESULTS_EMPTY || !(isCommandUnderTest(said, m) || isDryRun(said, m))));
   const ends = [...unread.filter((m) => !saysNotHeld(said, m)), ...blockedReads(said)].map((m) => m.index + m[0].length);
   // A path the agent read instead is often in backticks, so what follows keeps its inline code's words.
   return ends.length > 0 && !readElsewhere(withoutCaveats(unquoted(text).replaceAll("`", " ")), Math.max(...ends));
