@@ -28,6 +28,8 @@ export type Git = {
    * index, through `git merge-tree --write-tree`. A commit already merged merges cleanly.
    */
   mergesCleanly(commit: string): Promise<boolean>;
+  /** #713: whether `commit`'s history holds `ancestor`. The checkout must hold both, so callers fetch them first. */
+  holds(commit: string, ancestor: string): Promise<boolean>;
   /** Commits every change, deletions included. Returns HEAD, unchanged when there's nothing to commit. */
   commitAll(msg: string): Promise<string>;
   /**
@@ -199,6 +201,16 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       } catch (e) {
         // Exit code 1 is a conflict, but git also exits 1 for a commit the checkout doesn't hold, so callers fetch it first.
         // Anything else is a failure of its own.
+        if ((e as { code?: unknown }).code === 1) return false;
+        throw e;
+      }
+    },
+    async holds(commit, ancestor) {
+      try {
+        await git("merge-base", "--is-ancestor", ancestor, commit);
+        return true;
+      } catch (e) {
+        // Exit code 1 says no. Anything else, such as a commit the checkout doesn't hold, is a failure of its own.
         if ((e as { code?: unknown }).code === 1) return false;
         throw e;
       }

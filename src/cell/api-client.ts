@@ -72,9 +72,9 @@ export type StageReport = {
   /**
    * #713: on a self-review report, the review its attempt rests on once the self-reviewer answered APPROVED: its own,
    * or the earlier attempt's it reused. A failed one hands it to the retry through the context's `passedReview`, with
-   * `ref`, the side ref on GitHub its reviewed commit was kept on.
+   * `ref`, the side ref on GitHub its reviewed commit was kept on, and `tip`, the last commit it knew the branch held.
    */
-  passedReview?: { attempt: number; sha: string; scenarioNotes: string[]; ref?: string };
+  passedReview?: { attempt: number; sha: string; scenarioNotes: string[]; ref?: string; tip?: string };
   /** PBI 190: each time in this attempt the PR reviewer was asked to restate an answer, by round, with why it couldn't be read. */
   restates?: { round: number; reason: string }[];
   /**

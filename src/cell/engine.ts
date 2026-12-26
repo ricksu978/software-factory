@@ -178,9 +178,10 @@ export type CellContext = {
 /**
  * #713: a self-review whose reviewer answered APPROVED: the attempt it was in, the commit reviewed, its scenario notes,
  * and `ref`, the side ref on GitHub that attempt kept the commit on once its push failed. Each claim clones the run's
- * branch afresh, so the retry fetches the commit from there.
+ * branch afresh, so the retry fetches the commit from there. `tip` is the last commit the attempt knew the branch on
+ * GitHub held: a retry whose branch no longer holds it reviews again, since the kept commit would put it back.
  */
-export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string };
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string; tip?: string };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
 export type RetryCarry = { stageId: string; tried: number; findings: string[] };
@@ -1813,7 +1814,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // branch whose history lost that head is never pushed.
   // #713: every push the cell makes goes through the shared push step, src/cell/push.ts. It returns the commit the
   // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
-  const sharedPush = (f: RetryFence) => pushBranch({ git, branch: ctx.branch, fence: f, integrate: d.pushIntegration !== false, onEvent: d.onPush });
+  // The step is told the last tip the engine knows, so it never merges back a commit someone removed from the branch, and
+  // a remote commit it merged in becomes that tip even when its second push fails.
+  const sharedPush = (f: RetryFence) => pushBranch({
+    git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; },
+    integrate: d.pushIntegration !== false, onEvent: d.onPush,
+  });
   // #1132: the commits it adds lose any skip-CI marker in their messages first, so CI runs on them, and it returns the
   // commit GitHub's branch points at afterwards, whose SHA then differs from the head the caller read before.
   const push = async (): Promise<string> => {
@@ -3196,8 +3202,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // step can say so: after its other failures the branch on GitHub may be at a commit this checkout never fetched, and
     // takeReviewed asks whether that one merges, in the retry's fresh clone.
     const clash = e instanceof PushFailed && e.error instanceof PushFailure && e.error.clash;
-    const keep = e instanceof PushFailed && !(e.error instanceof HistoryRewritten) && !clash && !fence.signal.aborted;
+    // Nor is one whose history holds a commit someone removed from the branch: the side ref would put it back on GitHub.
+    const dropped = e instanceof PushFailed && e.error instanceof PushFailure && e.error.dropped;
+    const keep = e instanceof PushFailed && !(e.error instanceof HistoryRewritten) && !clash && !dropped && !fence.signal.aborted;
     if (keep) {
+      if (pushedTip) review.tip = pushedTip;
       review.ref = await guard()
         .then(() => keepReviewed({ git, branch: ctx.branch, attempt: review.attempt, sha: review.sha, fence: { signal: fence.signal, beforeRetry: guard } }))
         .catch((again: unknown) => { console.error("keeping self-review's reviewed commit for its retry failed, so the retry reviews again:", again); return undefined; });
@@ -3209,7 +3218,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
    * branch on GitHub. True when HEAD is then that commit, or that commit merged with the branch's commits on GitHub
    * since, as the shared push step's integration would merge them. False, so the stage reviews again, when the attempt
    * kept no side ref, the ref is gone or moved, the checkout holds work of its own, uncommitted or as commits beyond
-   * the branch head the claim cloned, or the merge would clash.
+   * the branch head the claim cloned, the merge would clash, or someone has since removed a commit from the branch that
+   * the reviewed commit holds.
    */
   const takeReviewed = async (r: PassedReview): Promise<boolean> => {
     if (r.sha === await git.head()) return true;
@@ -3223,6 +3233,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (at === null) return false;
     if (at !== r.sha || !await git.mergesCleanly(at)) {
       console.log(`self-review's side ref ${r.ref} is at ${at.slice(0, 7)}, not attempt ${r.attempt}'s reviewed ${r.sha.slice(0, 7)}, or clashes with the branch, so self-review reviews again`);
+      return false;
+    }
+    // The side ref's history holds `tip`, so the fetch above brought it even when the branch dropped it.
+    if (r.tip && !await git.holds("HEAD", r.tip)) {
+      console.log(`the branch on GitHub no longer holds ${r.tip.slice(0, 7)}, which attempt ${r.attempt}'s reviewed ${r.sha.slice(0, 7)} would put back, so self-review reviews again`);
       return false;
     }
     // A fast-forward when the branch on GitHub didn't move since, else a merge of its new commits.

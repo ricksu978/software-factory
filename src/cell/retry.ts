@@ -70,7 +70,7 @@ export class RateLimitedCall extends Error {
 /**
  * What stops a retry loop early. `signal` ends it, mid-try or mid-wait, with its reason. `beforeRetry` runs before
  * every try after the first, and its throw ends the loop: a git push checks the lease there, so a cell that lost its
- * lease while it waited pushes nothing (PBI 259).
+ * lease while it waited pushes nothing (PBI 259). The shared push step runs it before its second push too (#713).
  */
 export type RetryFence = { signal?: AbortSignal; beforeRetry?: () => Promise<void> };
 

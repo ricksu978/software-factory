@@ -155,14 +155,16 @@ export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
 /**
  * #713: a self-review attempt's passed review, as its `/stage` report gives it, or null when it isn't one. `ref` is the
  * side ref under refs/factory/ the attempt kept the reviewed commit on; one of another shape is dropped.
+ * `tip` is the last commit the attempt knew the branch on GitHub held, dropped too unless it's a full commit id.
  */
-export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string };
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string; tip?: string };
 export function passedReviewOf(v: unknown): PassedReview | null {
   const r = v as Partial<PassedReview> | null;
   if (!r || typeof r !== "object" || !Number.isInteger(r.attempt) || typeof r.sha !== "string" || !/^[0-9a-f]{40}$/.test(r.sha)) return null;
   const notes = Array.isArray(r.scenarioNotes) ? r.scenarioNotes.filter((n): n is string => typeof n === "string") : [];
   const ref = typeof r.ref === "string" && /^refs\/factory\/[\w./-]+$/.test(r.ref) && !r.ref.includes("..") ? r.ref : null;
-  return { attempt: r.attempt!, sha: r.sha, scenarioNotes: notes, ...(ref ? { ref } : {}) };
+  const tip = typeof r.tip === "string" && /^[0-9a-f]{40}$/.test(r.tip) ? r.tip : null;
+  return { attempt: r.attempt!, sha: r.sha, scenarioNotes: notes, ...(ref ? { ref } : {}), ...(tip ? { tip } : {}) };
 }
 
 /**

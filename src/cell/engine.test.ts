@@ -4143,6 +4143,7 @@ describe("runCell", () => {
       // Another commit lands on the branch just before each of the cell's pushes.
       const own = h.deps.git;
       let pushes = 0;
+      const cloned = git(h.origin, "rev-parse", BRANCH);
       h.deps.git = { ...own, push: async (f) => {
         commitWork(other, `moved-${++pushes}.txt`, "moved\n");
         git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
@@ -4155,7 +4156,9 @@ describe("runCell", () => {
       assert.throws(() => git(h.dir, "cat-file", "-e", tip), "the checkout holds the branch's newest commit, so this test proves nothing");
       const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
       const ref = `refs/factory/${BRANCH}/self-review-1`;
-      assert.deepEqual(failed.passedReview, { attempt: 1, sha, scenarioNotes: [], ref });
+      // The last commit the cell knew the branch held: the one it cloned, or the one its integration took in.
+      const known = declined ? cloned : git(other, "rev-parse", "HEAD~1");
+      assert.deepEqual(failed.passedReview, { attempt: 1, sha, scenarioNotes: [], ref, tip: known });
       assert.equal(git(h.origin, "rev-parse", ref), sha);
 
       // The retry is a new claim, in a fresh clone of the branch.
@@ -4172,6 +4175,45 @@ describe("runCell", () => {
       for (const c of [sha, tip]) git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`);
     });
   }
+
+  /** Force-pushes the branch on GitHub from another clone to a commit that replaces its last one, and returns the commit dropped (#713). */
+  const dropLast = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "dropper");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    const dropped = git(other, "rev-parse", "HEAD");
+    git(other, "reset", "-q", "--hard", "HEAD~1");
+    commitWork(other, "instead.txt", "instead\n");
+    git(other, "push", "-q", "--force", "origin", `HEAD:refs/heads/${BRANCH}`);
+    return { dropped, now: git(other, "rev-parse", "HEAD") };
+  };
+
+  test("a commit someone removed from the branch during self-review stays removed, and the review isn't kept (#713)", async () => {
+    let drop = { dropped: "", now: "" };
+    const h = harness({ nextStage: "self-review", script: (a) => { if (a.agent === "factory-self-reviewer") drop = dropLast(h); } });
+    commitWork(h.dir, "work.txt", "work\n");
+    await assert.rejects(h.run(), (e) => e instanceof PushFailure && e.dropped);
+    assert.equal(git(h.origin, "rev-parse", BRANCH), drop.now);
+    assert.equal(git(h.origin, "for-each-ref", "--contains", drop.dropped, "refs/factory"), "", "a side ref holds the removed commit");
+    const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
+    assert.equal(failed.passedReview, undefined);
+  });
+
+  test("a retry reviews again when a commit the kept review holds was removed from the branch since (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    const { dropped } = dropLast(h);
+    h.deps.ctx.passedReview!.tip = dropped;
+    const dir = join(h.root, "retry");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, dir);
+    git(dir, "config", "user.email", "c@example.com");
+    git(dir, "config", "user.name", "c");
+    Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+    await h.run();
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    for (const c of [dropped, sha]) assert.throws(() => git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`));
+  });
 
   /** Commits `file` to the branch on GitHub from another clone, as someone else's push during a stage does (#713). */
   const landOther = (h: ReturnType<typeof harness>, file: string, text: string) => {

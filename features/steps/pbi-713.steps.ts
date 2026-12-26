@@ -28,7 +28,8 @@
 // - A replay of #680's self-review attempt 1 runs the same claim on the branch "factory/pbi-680-r1": the branch on the
 //   repo host at Green's commit, one round with a finding, a fix pass that changes src/a.ts, and during the review
 //   "the other commit", which changes src/b.ts, lands on the branch on the repo host. "When the replay's self-review
-//   pushes its result" runs that claim.
+//   pushes its result" runs that claim. The other commit stands in for whatever moved #680's histories apart: the
+//   replay shows the same rejection, and not necessarily its cause.
 // - "The shared push step pushes the local branch" calls src/cell/push.ts's pushBranch directly, with the cell's git on
 //   the run's branch, its command runner recording each command. "Before the second push" lands the commit just before
 //   the second `git push` runs. "The repo host declines every push to the branch by a repository rule" installs a
@@ -494,7 +495,7 @@ When("the shared push step pushes the local branch", LONG, async function () {
   const m = mine(this);
   const cellGit = shellGit(c.dir, m.branch, { exec: recorder(c, m), sleep: async () => {} });
   try {
-    await pushBranch({ git: cellGit, branch: m.branch, onEvent: (e) => { m.timeline.push({ type: "event", e }); } });
+    await pushBranch({ git: cellGit, branch: m.branch, knownTip: await cellGit.pushedTip(), onEvent: (e) => { m.timeline.push({ type: "event", e }); } });
     m.pushError = null;
   } catch (e) {
     m.pushError = e;

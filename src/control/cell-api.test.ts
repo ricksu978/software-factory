@@ -26,6 +26,9 @@ test("a passed review keeps a side ref under refs/factory/ and drops one of anot
   for (const bad of ["refs/heads/main", "refs/factory/../heads/main", "refs/factory/a b", 7]) {
     assert.deepEqual(passedReviewOf({ ...base, ref: bad }), base, `kept ${String(bad)}`);
   }
+  const tip = "b".repeat(40);
+  assert.deepEqual(passedReviewOf({ ...base, ref, tip }), { ...base, ref, tip });
+  for (const bad of ["main", "b".repeat(7), 7]) assert.deepEqual(passedReviewOf({ ...base, tip: bad }), base, `kept the tip ${String(bad)}`);
 });
 
 const secret = "cell-secret";

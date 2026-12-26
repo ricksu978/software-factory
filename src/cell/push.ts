@@ -3,6 +3,8 @@
 // non-fast-forward, the step fetches the branch, takes the remote's new commits into the local branch once, and pushes
 // once more. When the remote's commits clash with the local ones, it pushes nothing and fails with a PushFailure that
 // names the branch, the local commit and the remote commit. It never pushes a third time.
+// GitHub rejects a push the same way when someone force-pushed the branch to drop a commit. Merging would put the commit
+// back, so the step integrates only while the branch still holds `knownTip`, the last commit the caller saw there.
 import type { Git } from "./git.ts";
 import type { RetryFence } from "./retry.ts";
 
@@ -26,19 +28,32 @@ export class PushFailure extends Error {
    * rejection `remote` may be a commit the checkout never fetched, so nothing may be read into it about a clash.
    */
   readonly clash: boolean;
-  constructor(branch: string, local: string, remote: string | null, detail: string, clash = false) {
+  /** True only when the branch on GitHub no longer holds the caller's `knownTip`, so the local history holds a commit someone removed. */
+  readonly dropped: boolean;
+  constructor(branch: string, local: string, remote: string | null, detail: string, why: { clash?: boolean; dropped?: boolean } = {}) {
     super(`The push of ${branch} failed: the local commit ${local.slice(0, 7)}${remote ? `, the remote commit ${remote.slice(0, 7)}` : ""}. ${detail}`);
     this.branch = branch;
     this.local = local;
     this.remote = remote;
-    this.clash = clash;
+    this.clash = why.clash ?? false;
+    this.dropped = why.dropped ?? false;
   }
 }
 
 export type PushStep = {
   git: Git;
   branch: string;
-  /** Stops a push's network retries and kills a push in flight, as for Git.push (PBI 259). */
+  /**
+   * The last commit the caller knows the branch on GitHub held, which HEAD's history holds too. When the branch no
+   * longer holds it, someone removed it, and the step integrates nothing. Null when the branch wasn't there yet.
+   */
+  knownTip: string | null;
+  /** Told the remote commit once it's merged in, before the second push: from then on it's the newest known tip. */
+  onTaken?: (remote: string) => void;
+  /**
+   * Stops a push's network retries and kills a push in flight, as for Git.push (PBI 259). `beforeRetry` also runs
+   * before the push that follows an integration, so a cell that lost its lease meanwhile doesn't make it.
+   */
   fence?: RetryFence;
   /** False turns off the integration of a moved remote branch, so the step pushes once, as the cell did before #713. */
   integrate?: boolean;
@@ -105,15 +120,23 @@ export async function pushBranch(step: PushStep): Promise<string> {
   // The one integration: the remote's commits are merged in only when they merge cleanly, so a clash leaves the
   // checkout as it was, with no merge in progress.
   const remote = await git.fetchBase(branch, fence);
+  const { knownTip } = step;
+  if (knownTip && !(await git.holds(remote, knownTip))) {
+    throw new PushFailure(branch, first.sha, remote,
+      `GitHub rejected the push as non-fast-forward, and the branch on GitHub no longer holds ${knownTip.slice(0, 7)}, which was pushed to it before. Taking in the branch would put back what someone removed, so the factory pushed nothing.`, { dropped: true });
+  }
   const clean = await git.mergesCleanly(remote);
   onEvent({ kind: "integrate", branch, local: first.sha, remote, outcome: clean ? "clean" : "conflict" });
   if (!clean) {
     throw new PushFailure(branch, first.sha, remote,
-      "GitHub rejected the push as non-fast-forward, and the branch on GitHub holds commits that clash with the local ones, so the factory pushed nothing.", true);
+      "GitHub rejected the push as non-fast-forward, and the branch on GitHub holds commits that clash with the local ones, so the factory pushed nothing.", { clash: true });
   }
   const left = await git.mergeAt(branch, remote);
-  if (left.length) throw new PushFailure(branch, first.sha, remote, `Taking in the branch on GitHub left paths in conflict: ${left.join(", ")}.`, true);
+  if (left.length) throw new PushFailure(branch, first.sha, remote, `Taking in the branch on GitHub left paths in conflict: ${left.join(", ")}.`, { clash: true });
+  step.onTaken?.(remote);
 
+  // This push is another try, so the lease is checked first, as before every retry (PBI 259).
+  await fence.beforeRetry?.();
   const second = await once();
   if (second.outcome === "pushed") return second.sha;
   throw new PushFailure(branch, second.sha, await remoteNow(),
