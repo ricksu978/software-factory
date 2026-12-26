@@ -8,7 +8,7 @@ import type { Verdict } from "../policy/policy.ts";
 import type { CellContext, GateRun } from "./engine.ts";
 import { RateLimitRefusal, realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
-import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
+import type { CarriedPr, CarriedRerun, CarriedResults } from "../core/ci-wait.ts";
 import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
 import type { DeniedCall } from "./address-end.ts";
 
@@ -129,11 +129,12 @@ export type StageReport = {
    * scheduler then holds the item by, so both sides use one cap.
    * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
    * #701: `sessionAgain` marks open-pr's stop before its summary was done, so the next claim runs its session again.
+   * `results` is the self-review rounds and scenario results a stop with no PR written hands on, for the PR body.
    * #1040: `cancelledAt` is set when a person cancelled the run on `sha` while the branch still pointed at it: when it was
    * cancelled, an ISO time, so the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed,
    * or the hour from the earlier of `since` and this has passed.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true };
+  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults };
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
@@ -173,10 +174,11 @@ export type TransitionBody = {
    * `pendingCi` (#941) marks the pending-CI question of PBI 234: the stage that waited, the commit CI stayed pending on,
    * and for address the threads its wait names as `fixed` and `seen` (#808). The first claim after the question is
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
-   * #701: `sessionAgain` marks a question open-pr asked before its summary was done, so that claim runs its session.
+   * #701: `sessionAgain` marks a question open-pr asked before its summary was done, so that claim runs its session,
+   * and `results` is as in `ciPending`.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];

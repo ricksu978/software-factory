@@ -7275,6 +7275,49 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     assert.ok(h.routes().includes("/repo/openOrUpdatePr"), "the PR body wasn't updated");
   });
 
+  // A stop before the session writes no PR body, so what the body lists from this claim goes on the wait.
+  describe("a claim from Red that stops at open-pr hands its self-review rounds and scenario results on", () => {
+    const RESULTS = { selfReviewRounds: 1, scenarios: [["Criterion 1 holds", "red", "green"], ["Criterion 2 holds", "red", "green"]] };
+    const listsThem = (h: ReturnType<typeof harness>) => {
+      const body = h.prs.at(-1)!.body;
+      assert.match(body, /Self-review took 1 round\./);
+      for (const n of [1, 2]) assert.ok(body.includes(`| Criterion ${n} holds | red | green |`), body);
+    };
+    const nextWith = (wait: Record<string, unknown>, ci: CheckAnswer["status"], since = new Date()) => {
+      const h = atOpenPr({}, () => ci);
+      h.deps.ctx.ciWait = { ...wait, stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since: since.toISOString() } as never;
+      return h;
+    };
+    const stoppedFromRed = async () => {
+      const h = harness({ nextStage: "red" });
+      h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+      return lastOpenPr(h).ciPending;
+    };
+
+    test("on its wait, and the next claim's PR body lists them", async () => {
+      const wait = await stoppedFromRed();
+      assert.deepEqual(wait.results, RESULTS);
+      const next = nextWith(wait, "success");
+      assert.equal(await next.run(), "done");
+      assert.equal(sessions(next).length, 1);
+      listsThem(next);
+    });
+
+    test("through a second stop and the pending-CI question, to the claim after the answer", async () => {
+      const again = nextWith(await stoppedFromRed(), "pending");
+      assert.equal(await again.run(), "stopped");
+      const asks = nextWith(lastOpenPr(again).ciPending, "pending", new Date(Date.now() - 70 * 60_000));
+      assert.equal(await asks.run(), "waiting");
+      const { pendingCi } = asks.transitions()[0].question;
+      assert.deepEqual(pendingCi.results, RESULTS);
+      const next = nextWith(pendingCi, "success");
+      assert.equal(await next.run(), "done");
+      listsThem(next);
+    });
+  });
+
   test("with the PR open and no ci: line, a wait not marked so still goes on from the CI read alone (PBI 515)", async () => {
     const h = atOpenPr({ prNumber: 7 }, () => "success");
     h.deps.ctx.ciWait = { stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since: new Date().toISOString() };

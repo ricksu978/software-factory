@@ -963,16 +963,17 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, rerun });
   });
 
-  test("open-pr's stop before its session marks its ciPending, and the next claim's wait hands the mark back (#701)", async () => {
+  test("open-pr's stop before its session marks its ciPending, and the next claim's wait hands the mark and its results back (#701)", async () => {
+    const results = { selfReviewRounds: 2, scenarios: [["Criterion 1 holds", "red", "green"], ["Criterion 2 holds", null, "green"]] };
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
     const since = "2026-11-06T09:55:00.000Z";
-    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, sessionAgain: true }, message: "CI on f1x0001 is still running" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, sessionAgain: true, results }, message: "CI on f1x0001 is still running" })).status, 200);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
     assert.ok(next);
     const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
-    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, sessionAgain: true });
+    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, sessionAgain: true, results });
   });
 
   test("a ciPending whose sessionAgain isn't true is turned down (#701)", async () => {
@@ -1678,19 +1679,21 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since: answeredAt.toISOString(), rerun });
   });
 
-  test("a pending-CI question open-pr asked before its summary was done hands the claim after the answer its sessionAgain (#701)", async () => {
+  test("a pending-CI question open-pr asked before its summary was done hands the claim after the answer its sessionAgain and results (#701)", async () => {
+    const results = { selfReviewRounds: 2, scenarios: [["Criterion 1 holds", "red", "green"]] };
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
-    const ask = (sessionAgain: unknown) => post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending.", pendingCi: { stageId: "open-pr", sha: "f1x0001", sessionAgain } } });
+    const ask = (sessionAgain: unknown, results?: unknown) => post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending.", pendingCi: { stageId: "open-pr", sha: "f1x0001", sessionAgain, results } } });
     for (const bad of [false, "yes", 1, null]) assert.equal((await ask(bad)).status, 400, JSON.stringify(bad));
-    assert.equal((await ask(true)).status, 200);
+    for (const bad of [null, {}, { selfReviewRounds: -1, scenarios: [] }, { selfReviewRounds: 1, scenarios: [["a", "red"]] }]) assert.equal((await ask(true, bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await ask(true, results)).status, 200);
     const answeredAt = new Date(Date.now() + 60_000);
     await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = $2 where item_id = $1", [cell.itemId, answeredAt]);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", new Date(at.getTime() + 60_000)));
     assert.ok(next);
     const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
-    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since: answeredAt.toISOString(), sessionAgain: true });
+    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since: answeredAt.toISOString(), sessionAgain: true, results });
   });
 
   test("an answered question with no pendingCi hands the next claim no wait, and a malformed pendingCi gets 400 (#941)", async () => {

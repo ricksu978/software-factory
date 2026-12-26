@@ -3290,6 +3290,8 @@ stateDiagram-v2
 
       and records that tier without classifying the change again.
 
+      A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
+
       The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
 
       CI reports a failure as soon as one check fails while others still run,

@@ -680,6 +680,12 @@ A task that touches one of them follows this section and does not restate it.
    A session told `pending` ends the claim as the read before the session does, whatever it replied.
    Both stops come before open-pr's summary is done,
    so their `ciPending` carries `sessionAgain: true`, and the next claim's `ciWait` hands it back.
+   A claim that ends its wait at open-pr with no PR body written in it, by either stop or by the read before the Definition of Done check,
+   also carries `results: { selfReviewRounds, scenarios }`, in the shapes `pr` holds them,
+   on `ciPending` or on the pending-CI question's `pendingCi`.
+   The next claim takes them up before it writes the PR body,
+   so the body still states the self-review rounds and each scenario's red and green result.
+   The claim leaves `results` out when it holds none.
    A `ciWait` with `sessionAgain` doesn't take the shortcut above, even with the PR open:
    the next claim runs open-pr's agent session, its Definition of Done check and the PR body update again,
    since none of them has run on that head yet.
@@ -775,7 +781,7 @@ A task that touches one of them follows this section and does not restate it.
    and at address the `fixed` and `seen` threads its wait names, as `ciPending` does,
    and the `rerun` the waiting claim had asked for on that commit, as `ciPending.rerun` carries it (#974),
    so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes,
-   and `sessionAgain: true` when open-pr asked before its summary was done (#701).
+   and `sessionAgain: true` when open-pr asked before its summary was done, with `results` as `ciPending` carries it (#701).
    A question about cancelled CI names none.
    The control plane keeps it in `question.pending_ci` (migration 033),
    moves the run's `next_stage` to that stage, pr-review included, as `ci_pending` does,
@@ -3515,7 +3521,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
-    `{ stageId, sha, fixed?, seen?, rerun?, sessionAgain? }` on the pending-CI question,
+    `{ stageId, sha, fixed?, seen?, rerun?, sessionAgain?, results? }` on the pending-CI question,
     the wait the first claim after its answer takes up as its `ciWait`,
     and null on every other.
   - `main_break` and `run.waits_on_branch text`,

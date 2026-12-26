@@ -35,7 +35,7 @@ import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, typ
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
-import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
+import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
@@ -120,9 +120,10 @@ export type CellContext = {
    * the owner answered the question the attempt that pushed the waited commit was briefed with, so the attempt that
    * takes the wait up and passes uses that answer, as the cell API counts it. `unread` (#725) says no addresser has read
    * the PR's review yet, as on a claim the scheduler handed past its wait on the PR's head, so once CI has finished the
-   * addresser is briefed on every trusted comment, review summaries included.
+   * addresser is briefed on every trusted comment, review summaries included. `results` (#701) is the self-review rounds
+   * and scenario results of a claim that ended at open-pr with no PR written, for the body this claim writes.
    */
-  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; answeredAt?: string };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults; answeredAt?: string };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -1712,7 +1713,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true };
+    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults };
     /** #1167: the reset GitHub's rate limit named, when a call was still refused for it after all of the cell's tries. */
     rateLimitedUntil?: string;
     /** #1167: whether the work so far reached the branch before that stopped report, so the next claim may resume it. */
@@ -3275,11 +3276,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       `## Definition of Done\n\nThe factory checked these lines at ${dodSha}.\n\n${lines.join("\n")}`, tier, FACTORY_END, tail);
   };
 
+  const resultsNow = (): CarriedResults => ({
+    selfReviewRounds: reviewRounds,
+    scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]),
+  });
   // What a description written from `summary` and `risk` is written from, with the rounds and scenarios as they stand.
   // #1202: `byPerson` marks a summary that is a person's, so every later write keeps it.
   const writtenFrom = (summary: string, risk: { tier: Tier; reasons: string[] }, byPerson = false): CarriedPr => ({
-    summary, tier: risk.tier, reasons: risk.reasons, selfReviewRounds: reviewRounds,
-    scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]),
+    summary, tier: risk.tier, reasons: risk.reasons, ...resultsNow(),
     ...(byPerson ? { byPerson: true } : {}),
   });
   // #1202: what the factory last wrote the PR's description from, in this claim or, from the context, an earlier one.
@@ -3358,23 +3362,28 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // review rounds and scenario results that claim carried on its wait, so its body is written as that claim would
   // have. Without them it has no summary in this cell, and its tier is read again only when it's handed to people.
   let opened: { number: number; url: string; summary: string | null; risk: { tier: Tier; reasons: string[] } | null } | null = null;
+  // The self-review rounds and scenario results an earlier claim handed on, for the body this one writes.
+  const takeResults = (r: CarriedResults) => {
+    reviewRounds = r.selfReviewRounds;
+    for (const [name, red, green] of r.scenarios) {
+      greenResults.set(name, green);
+      if (red !== null) redResults.set(name, red);
+    }
+  };
   const riskOf = async (pr: NonNullable<typeof opened>) => (pr.risk ??= await shadowTier());
   const prOf = (n: number): NonNullable<typeof opened> => {
     const c = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait.pr : undefined;
-    if (c) {
-      reviewRounds = c.selfReviewRounds;
-      for (const [name, red, green] of c.scenarios) {
-        greenResults.set(name, green);
-        if (red !== null) redResults.set(name, red);
-      }
-    }
+    if (c) takeResults(c);
     return { number: n, url: `https://github.com/${ctx.repo}/pull/${n}`, summary: c?.summary ?? null, risk: c ? { tier: c.tier, reasons: c.reasons } : null };
   };
   // What the PR's body was written from, for the wait a claim ends on, so the next claim can write it again (PBI 515).
   const carriedPr = (): CarriedPr | undefined => opened?.summary != null && opened.risk
-    ? { summary: opened.summary, tier: opened.risk.tier, reasons: opened.risk.reasons, selfReviewRounds: reviewRounds,
-        scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]) }
+    ? { summary: opened.summary, tier: opened.risk.tier, reasons: opened.risk.reasons, ...resultsNow() }
     : undefined;
+  // #701: what open-pr's wait or pending-CI question hands on when this claim wrote no PR body, so the next claim's body
+  // still lists the self-review rounds and scenario results. Undefined when the claim holds none.
+  const carriedResults = (): CarriedResults | undefined =>
+    current?.stageId === "open-pr" && !carriedPr() && (reviewRounds || greenResults.size) ? resultsNow() : undefined;
 
   // PBI 809: the base commit this claim fetched and didn't merge, because GitHub reported that the PR merges cleanly
   // with its base. The attempt that reads CI says so, naming the commit CI was read on.
@@ -3538,6 +3547,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // the PR open: the session, the Definition of Done check and the PR body update haven't run on the head yet.
     let waited = takeWait("open-pr");
     if (waited && !waited.sessionAgain && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
+    // This claim writes the PR body, so it takes up the self-review rounds and scenario results the wait handed on.
+    const handed = waited?.pr ?? waited?.results;
+    if (handed) takeResults(handed);
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
     const known = failedHeads.get(await git.head());
@@ -4093,13 +4105,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the check. Address and PR review both write it.
   const describe = async (summary: string): Promise<string[]> => {
     const was = lastWritten;
-    if (was && !greenResults.size) {
-      reviewRounds = was.selfReviewRounds;
-      for (const [name, red, green] of was.scenarios) {
-        greenResults.set(name, green);
-        if (red !== null) redResults.set(name, red);
-      }
-    }
+    if (was && !greenResults.size) takeResults(was);
     if (!greenResults.size) {
       const parse = await bdd("parse");
       for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
@@ -4838,11 +4844,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // which could push the answer past what the cell API keeps.
       if (e.failedRead !== undefined) current.messageFirst = true;
       const pr = carriedPr();
+      const results = carriedResults();
       const rerun = rerunWaits.get(e.sha);
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes,
         ...(e.cancelledAt ? { cancelledAt: e.cancelledAt.toISOString() } : {}), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}), ...(pendingUnread ? { unread: true as const } : {}),
-        ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}), ...(e.sessionAgain ? { sessionAgain: true as const } : {}) };
+        ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}), ...(e.sessionAgain ? { sessionAgain: true as const } : {}),
+        ...(results ? { results } : {}) };
       await end("stopped");
       return "stopped";
     }
@@ -4885,11 +4893,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #941: the pending-CI question names the stage that waited and the commit, and at address the threads its wait
       // names, as a CiRunning report does, so the first claim after the answer reads CI on that commit.
       // #974: and the re-run the claim asked for on it, so that claim asks for no second one and keeps its notes.
-      // #701: and `sessionAgain` when open-pr asked before its summary was done, so that claim runs its session.
+      // #701: and `sessionAgain` when open-pr asked before its summary was done, so that claim runs its session,
+      // with the self-review rounds and scenario results its PR body lists.
+      const results = carriedResults();
       const pendingCi = e instanceof PendingCi && current ? { stageId: current.stageId, sha: e.sha,
         ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}),
         ...(pendingUnread ? { unread: true as const } : {}), ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}),
-        ...(e.sessionAgain ? { sessionAgain: true as const } : {}) } : null;
+        ...(e.sessionAgain ? { sessionAgain: true as const } : {}), ...(results ? { results } : {}) } : null;
       // #1150: a stage whose last read of CI failed on every try did its work and pushed it, so its attempt is
       // recorded as stopped, spending no retry, and the question goes on as for CI that stayed pending.
       // Its report says the question follows, so the cell API keeps the claim for it under a restart or a red main.
