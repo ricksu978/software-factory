@@ -432,6 +432,17 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(other, { finished: null, denied_tools: null });
   });
 
+  test("a Red attempt keeps its red evidence, and a malformed one is turned down (#820)", async () => {
+    const cell = await claimed("red");
+    const redEvidence = { report: "reports/cucumber.ndjson", scenarios: [{ name: "Totals add up", verdict: "red" }, { name: "Tax rounds half up", verdict: "not run" }] };
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 1, status: "failed", failureReason: "not run", redEvidence });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = (await db.pool.query("select red_evidence from stage_run where run_id = $1 and stage_id = 'red'", [cell.runId])).rows[0];
+    assert.deepEqual(row.red_evidence, redEvidence);
+    const bad = { report: "r", scenarios: [{ name: "Totals add up", verdict: "passed" }] };
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 2, status: "passed", redEvidence: bad })).status, 400);
+  });
+
   test("a denied call whose input holds a NUL is still recorded (#545)", async () => {
     const cell = await claimed("address");
     const deniedTools = [{ tool: "Bash", input: { command: "printf 'a\u0000b'" } }];
