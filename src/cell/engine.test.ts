@@ -5997,6 +5997,43 @@ describe("a held feature-change request (#962)", () => {
     assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
   });
 
+  // The first call asks and starts a test run in the background, and the call resumed with its result runs out the limit.
+  for (const stage of ["green", "address"] as const) test(`a request made before a ${stage} session ran out its time limit is still asked for (#843)`, async () => {
+    let clock = Date.parse("2026-12-18T09:00:00Z");
+    const sop = structuredClone(SOP);
+    sop.stages.find((s) => s.id === stage)!.timeout = "2m";
+    let n = 0;
+    const h = harness({ nextStage: stage, ctx: stage === "green" ? { prNumber: null } : { trustedComments: [ownerComment] }, deps: { sop, now: () => new Date(clock) },
+      script: async (a, at) => {
+        if (stage === "green" ? at !== "green" || a.mode !== "cell" || a.agent : a.agent !== "factory-pr-addresser") return;
+        n++;
+        if (n === 1) {
+          appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+          commitWork(a.cwd, "app.txt", "asked\n");
+          a.backgroundRun!("echo ran");
+          return { text: `Waiting.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held`, sessionId: "s-843" };
+        }
+        if (n > 2) return;
+        clock += 2 * 60_000 + 1;
+        await new Promise<void>((done) => {
+          if (a.signal.aborted) return done();
+          a.signal.addEventListener("abort", () => done(), { once: true });
+        });
+        return { ok: false, text: "" };
+      } });
+    const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    assert.equal(await h.run(), "waiting");
+    // Green asks at once. Address holds the request for its next attempt, whose own report asks for nothing.
+    assert.equal(n, stage === "green" ? 2 : 3);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === stage && c.body.status === "failed");
+    assert.equal(failed?.body.failureReason, "timed out: the attempt was still running at its time limit of 2 minutes");
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "feature_change_requested");
+    assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
+    assert.equal(git(h.origin, "show", `${BRANCH}:${FEATURE}`), lock);
+    assert.equal(git(h.origin, "show", `${BRANCH}:app.txt`), "asked");
+  });
+
   test("a PR review whose commit never passes restores the locked files before Green, so Green's attempt doesn't fail on them", async () => {
     let reviews = 0, fixes = 0;
     const h = harness({ nextStage: "open-pr", script: (a, stage) => {

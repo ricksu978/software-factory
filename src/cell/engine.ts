@@ -299,10 +299,13 @@ class TimedOut extends Blocked {
   readonly minutes: number;
   /** PBI 545: the tool calls the stopped call was denied before its time limit. */
   readonly deniedTools: DeniedCall[];
-  constructor(stageId: string, minutes: number, deniedTools: DeniedCall[] = []) {
+  /** #843: every result the session gave before its time limit, by sessionReport, so a FEATURE CHANGE line in one isn't lost. */
+  readonly report: string;
+  constructor(stageId: string, minutes: number, deniedTools: DeniedCall[] = [], report = "") {
     super(`the ${stageId} attempt timed out: its agent was still working at the stage's time limit of ${limitText(minutes)}, so it was stopped`);
     this.minutes = minutes;
     this.deniedTools = deniedTools;
+    this.report = report;
   }
 }
 /** #756: how often, in real time, the cell checks a running call against its stage's time limit. */
@@ -2016,8 +2019,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
           signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}) }).finally(() => { over = true; clearInterval(watch); }));
-        // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied.
-        if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)]);
+        // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied, and #843: the results
+        // its session gave before it.
+        if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)],
+          sessionReport({ text: r.text, earlierResults: [...earlier, ...(r.earlierResults ?? [])] }));
       } catch (e) {
         // A stop, a usage limit, a lost lease, a failed call or a time limit: the call's runs are stopped and over before the cell goes on.
         cancel.abort();
@@ -2069,6 +2074,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         current.failure = { timeoutMinutes: e.minutes };
         // PBI 545: an address attempt stopped at its time limit lists what its agent was denied before it.
         if (current.addressEnd) current.addressEnd = { ...current.addressEnd, deniedTools: e.deniedTools };
+        // #843: a request the session made before its time limit still counts, since the next attempt would find the
+        // edited locked file with no line asking for it, and restore it silently. Address holds it for its next attempt,
+        // as when its session fails. Any other stage that restores the locked files asks now, by keepLock's FeatureChange.
+        if (["red", "green", "self-review", "open-pr", "address"].includes(stageId) && featureChangeAsks(e.report).size) {
+          await keepLock(stageId, `${stageId}(${tag}): work in progress, timed out`, e.report, stageId === "address");
+        }
       }
       throw e;
     }

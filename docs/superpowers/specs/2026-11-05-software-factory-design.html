@@ -4369,6 +4369,12 @@ Feature: Export invoices to CSV
 
     the attempt fails, nothing is pushed, and the locked file stays as the session left it.
 
+    The same holds for an address session stopped at its stage's time limit.
+
+    At any other stage that may ask, a request made before the time limit goes to the owner at once:
+
+    the attempt fails as timed out, the factory restores the locked files and pushes the stage's work so far, and the item moves to FeatureChangeRequest.
+
     At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
 
     A feature change's push that fails ends the claim at once through attempt_failed and counts towards the push-failure cap (PBI 634),

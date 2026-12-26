@@ -8466,6 +8466,10 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
   When the PR addresser's call at address ends in failure, `runAddresser` calls `keepLock` with `hold` if any of the session's results asks for a change (#843),
   so the locked file stays as the session left it, nothing is pushed, and the request goes to the stage's next attempt in the same claim.
+  A session stopped at its stage's time limit hands on the results it gave before it as `TimedOut.report` (#843).
+  When one asks for a change, `say` calls `keepLock` before the timeout goes on:
+  at address with `hold`, as for a failed call, and at red, green, self-review and open-pr without it,
+  so the attempt fails as timed out, its work so far is committed and pushed, and the request goes to the owner at once.
   A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
   so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
   and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).
