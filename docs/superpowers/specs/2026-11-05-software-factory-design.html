@@ -2579,6 +2579,12 @@ stateDiagram-v2
 
       Green's next claim reads CI on that commit without its agent running again.
 
+      Any Green claim, before its agent runs, looks for a gate pass at the branch's head: Green's gate run an earlier attempt or claim reported at that commit, or a dod.md ci: check that passed on it.
+
+      When one passed, Green checks dod.md at that commit and passes on that result without running its agent, and the attempt's message names the commit and the gate run or check it relied on.
+
+      A gate pass at any other commit stands in for nothing.
+
       Green's retries hold across the claims a CI wait spans:
 
       the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
@@ -6354,6 +6360,52 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>A resumed Green passes on an earlier gate pass at the head (#850).</b>
+
+    A drain, a restart, a pause, an operator's stop or a lost lease can cut a Green attempt short after its gate passed.
+
+    So a stopped or failed green attempt reports the gate run it passed too, and the cell API keeps it with the attempt's number.
+
+    A claim that starts at Green after an earlier Green attempt looks at the head of the run's branch before its agent runs.
+
+    A claim with a CI failure, an earlier attempt's findings or the owner's answer to act on runs the agent instead,
+
+    and so does one whose head CI failed on.
+
+    An attempt stopped before its gate passed hands on the findings it was briefed with, such as a failed merge check's,
+
+    so the next claim runs the agent on them.
+
+    So does one a usage limit, a failed push or another error ended,
+
+    unless its gate passed on a commit that reached the branch.
+
+    An earlier attempt's gate run that passed at the head comes first.
+
+    Next comes each CI check a <code>dod.md</code> <code>ci:</code> line names that passed on the head,
+
+    but only when CI as a whole passed there: while any check failed, still runs or was cancelled, none stands in.
+
+    With either, Green checks the Definition of Done at the head, with that gate run standing in for the lines it covers.
+
+    When every line passes, Green passes with no agent call and no tokens,
+
+    and its message on Run detail names the commit and the gate run or CI check it relied on.
+
+    When a line fails, Green runs its agent, with that line's failure in its brief.
+
+    A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
+
+    The resume brief of every stage now names the factory as the source of the stop, with its reason,
+
+    such as a drain with the operator's reason, a restart, a pause, the kill switch, an operator's stop or the cell's lease being lost.
+
+    It tells the agent to carry on without waiting for a go-ahead,
+
+    and has no wording that presents the stop as a request from its reader.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Defaults.</b>
 
     The factory ships each default under <code>policy/</code> in its own repo,
@@ -9854,6 +9906,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The next cell resumes that stage on the branch at that commit and is told to carry on from the work there instead of starting over.
 
+    Its brief says the factory stopped the earlier attempt and why, such as a drain, a restart, a pause, an operator's stop or a lost lease, and tells the agent to carry on now without waiting for a go-ahead, so the agent never takes the stop as a request from the person it is talking to.
+
     A cell the launcher stopped resumes the same way,
 
     from its last pushed commit.
@@ -9862,7 +9916,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).
+    unless the claim it ended was a restart's (PBI 239) or the stage is Green (#850).
+
+    That cell never wrapped up, so its attempt may have pushed all of its work, part of it or none.
+
+    The next Green brief names the lost lease and says so, and tells the agent to read the branch's commits and carry on from any of that work it finds there.
 
     Nor is one a withdrawal closed (PBI 574),
 

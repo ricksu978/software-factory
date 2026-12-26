@@ -11,11 +11,11 @@ import { appendEvent } from "../store/events.ts";
 import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
-import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
+import { claimNext, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
-import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
+import { CI_LOGS_CHARS, ciLogs, resumeNote } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
@@ -780,7 +780,7 @@ describe("cell API", dbTest, () => {
       assert.ok(next);
       const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
       assert.equal(ctx.nextStage, "pr-review");
-      assert.deepEqual(ctx.resume, workPushed ? { stageId: "pr-review", attempt: 1 } : null);
+      assert.deepEqual(ctx.resume, workPushed ? { stageId: "pr-review", attempt: 1, stop: { cause: "rate-limit" } } : null);
     });
   }
 
@@ -1434,7 +1434,7 @@ describe("cell API", dbTest, () => {
     const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
     assert.ok(again);
     const { body } = await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context");
-    assert.deepEqual(body.resume, { stageId: "open-pr", attempt: 1 });
+    assert.deepEqual(body.resume, { stageId: "open-pr", attempt: 1, stop: { cause: "main-red" } });
   });
 
   // Address and PR review wait on CI for their push too, and that CI runs against the red main.
@@ -1458,7 +1458,7 @@ describe("cell API", dbTest, () => {
       const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
       assert.ok(again);
       const { body } = await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context");
-      assert.deepEqual(body.resume, { stageId: stage, attempt: 1 });
+      assert.deepEqual(body.resume, { stageId: stage, attempt: 1, stop: { cause: "main-red" } });
     });
   }
 
@@ -1794,17 +1794,23 @@ describe("cell API", dbTest, () => {
     assert.equal((await report(1, "passed", { gateRun: a })).status, 200);
     await report(2, "started");
     assert.equal((await report(2, "passed", { gateRun: b })).status, 200);
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, [a, b]);
+    // #850: each names the attempt that reported it.
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, [{ ...a, attempt: 1 }, { ...b, attempt: 2 }]);
   });
 
-  test("a gate run on any report but a passed one is kept nowhere, and a malformed one is turned down (PBI 680)", async () => {
+  test("a stopped or failed report keeps its gate run, one with a failed scenario is kept nowhere, and a malformed one is turned down (PBI 680, #850)", async () => {
     const cell = await claimed("green");
     const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
       { stageId: "green", attempt, status, model: "m", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
     const a = { sha: "c0ffee1", commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 };
-    await report(1, "started");
-    assert.equal((await report(1, "failed", { gateRun: a })).status, 200);
+    await report(1, "started", { gateRun: a });
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, []);
+    assert.equal((await report(1, "failed", { gateRun: { ...a, passed: 11, failed: 1 } })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, []);
+    await report(2, "started");
+    assert.equal((await report(2, "stopped", { gateRun: a })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, [{ ...a, attempt: 2 }]);
+    await db.pool.query("delete from stage_run where run_id = $1", [cell.runId]);
     await report(2, "started");
     for (const bad of [{ ...a, sha: "" }, { ...a, commands: "npm test" }, { ...a, passed: -1 }, { ...a, failed: 1.5 }, { ...a, ci: [{ name: "ci" }] }, "x"]) {
       assert.equal((await report(2, "passed", { gateRun: bad })).status, 400, JSON.stringify(bad));
@@ -1907,6 +1913,54 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.retry, { stageId: "pr-review", ...carry });
   });
 
+  test("context hands a stopped Green attempt's briefed findings to the next claim, across every stop, until an attempt briefed with them passes its gate or ends itself (#850)", async () => {
+    const cell = await claimed("green");
+    const findings = ["The merge check \"merge_check\" failed on the merge of f00d into ba5e"];
+    const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt, status, model: "m", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const context = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'poller', $1, 'transition', $2)",
+      [cell.itemId, JSON.stringify({ event: "changes_requested", from: "InReview", to: "Queued", cause: { kind: "merge_check_failed" }, findings })]);
+    assert.deepEqual((await context()).retry, { stageId: "green", tried: 0, findings });
+    for (const attempt of [1, 2]) {
+      assert.equal((await report(attempt, "started", { briefedFindings: findings })).status, 200);
+      assert.equal((await report(attempt, "stopped", { message: "stopped" })).status, 200);
+      const body = await context();
+      assert.deepEqual(body.retry, { stageId: "green", tried: 0, findings });
+      assert.equal(body.resume.attempt, attempt);
+    }
+    // One whose gate passed before the stop was done with them, so the next claim may pass on that gate run.
+    await report(3, "started", { briefedFindings: findings });
+    await report(3, "stopped", { message: "stopped", gateRun: { sha: "c0ffee1", commands: ["npm test"], passed: 1, failed: 0 } });
+    assert.equal((await context()).retry, null);
+    await report(4, "started", { briefedFindings: findings });
+    await report(4, "failed");
+    assert.equal((await context()).retry, null);
+    // An unlock threw away the scenarios the findings were about.
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message, briefed_findings) values ($1, 'green', 5, 'stopped', $2, $3)",
+      [cell.runId, UNLOCK_STOPPED, JSON.stringify(findings)]);
+    assert.equal((await context()).retry, null);
+  });
+
+  test("context keeps a failed merge check's finding when a usage limit follows the stop that ended its first Green attempt (#850)", async () => {
+    const cell = await claimed("green");
+    const findings = ["The merge check \"merge_check\" failed"];
+    const { runId, token } = cell;
+    const report = async (attempt: number, status: string, extra: Record<string, unknown> = {}) => assert.equal((await send(runId, token, "POST", "/stage",
+      { stageId: "green", attempt, status, model: "m", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra })).status, 200);
+    const retry = async () => (await send(runId, token, "GET", "/context")).body.retry;
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'poller', $1, 'transition', $2)",
+      [cell.itemId, JSON.stringify({ event: "changes_requested", from: "InReview", to: "Queued", cause: { kind: "merge_check_failed" }, findings })]);
+    await report(1, "started", { briefedFindings: findings });
+    await report(1, "stopped", { message: "stopped" });
+    const carry = await retry();
+    assert.deepEqual(carry, { stageId: "green", tried: 0, findings });
+    // The cell's failed report after a usage limit, as engine.test.ts shows, carries what the attempt was briefed with.
+    await report(2, "started", { briefedFindings: carry.findings });
+    await report(2, "failed", { message: "usage limit", retryCarry: { tried: carry.tried, findings: carry.findings } });
+    assert.deepEqual(await retry(), { stageId: "green", tried: 0, findings });
+  });
+
   test("context hands a claim at red no green carry, since no pass back to green runs before red (PBI 393)", async () => {
     const cell = await claimed("red");
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry) values ($1, 'green', 1, 'failed', $2)",
@@ -1922,18 +1976,35 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.resume, null);
   });
 
-  test("context offers no resume for an attempt closed because its cell's lease ran out, so the next cell starts the stage fresh (PBI 239)", async () => {
-    const cell = await claimed("green");
-    await db.pool.query(
-      "insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 1, 'passed', null), ($1, 'green', 1, 'stopped', $2)",
-      [cell.runId, LEASE_RAN_OUT],
-    );
+  test("context offers no resume for an attempt at a stage other than Green closed because its cell's lease ran out, so the next cell starts the stage fresh (PBI 239)", async () => {
+    const cell = await claimed("red");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 1, 'stopped', $2)", [cell.runId, LEASE_RAN_OUT]);
     const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
     assert.equal(body.resume, null);
-    assert.equal(body.stageAttempts.green, 1);
-    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 2, 'stopped', 'work in progress')", [cell.runId]);
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 2 });
+    assert.equal(body.stageAttempts.red, 1);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 2, 'stopped', 'work in progress')", [cell.runId]);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "red", attempt: 2 });
   });
+
+  for (const [how, exit] of [["with no exit seen", undefined], ["with its dead cell's exit code and output (PBI 719)", { code: 1, output: "boom\n" }]] as const) {
+    test(`context names the lost lease to the claim after a Green attempt whose lease ran out, ${how} (#850)`, async () => {
+      const cell = await claimed("green");
+      // A drain that stood then didn't end the attempt: its cell never wrapped up for it.
+      await db.pool.query("insert into override (scope, kind, reason, created_at, cleared_at) values ('factory', 'drain', 'upgrading Docker', $1, $2)",
+        [new Date(at.getTime() - 60_000), new Date(at.getTime() + 2 * 3_600_000)]);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started", model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 })).status, 200);
+      const later = new Date(at.getTime() + 3_600_000);
+      assert.deepEqual(await withTx(db.pool, (c) => expireLeases(c, later, new Map(exit ? [[cell.itemId, exit]] : []))), [cell.itemId]);
+      await db.pool.query("update override set cleared_at = $1", [later]);
+      const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", later));
+      assert.ok(again);
+      const { resume } = (await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context")).body;
+      const note = resumeNote("main", resume.stop);
+      assert.deepEqual(resume, { stageId: "green", attempt: 1, stop: { cause: "lease-lost" } });
+      assert.match(note, /The factory stopped the earlier attempt at this stage before it finished, because of the cell's lease being lost\./);
+      assert.doesNotMatch(note, /already on the branch/);
+    });
+  }
 
   test("context offers no resume for an attempt a withdrawal stopped, which no stop cut short at a boundary (PBI 574)", async () => {
     const cell = await claimed("pr-review");
@@ -1958,13 +2029,6 @@ describe("cell API", dbTest, () => {
     const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
     assert.equal(body.resume, null);
     assert.equal(body.stageAttempts.green, 1);
-  });
-
-  test("context offers no resume for an attempt closed with its dead cell's exit code and output either (PBI 719)", async () => {
-    const cell = await claimed("green");
-    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 1, 'stopped', $2)",
-      [cell.runId, deadCellMessage({ code: 1, output: "boom\n" })]);
-    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.resume, null);
   });
 
   test("context offers no resume for an attempt an unlock stopped, whose work was for the scenarios it threw away (PBI 358)", async () => {
@@ -2009,13 +2073,59 @@ describe("cell API", dbTest, () => {
       [item, JSON.stringify({ ...(reason ? { reason } : {}), from: "InProgress", to: "Queued", event: "lease_expired" })],
     );
     await expired("restart");
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1 });
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1, stop: { cause: "restart" } });
     // A later claim's cell died before it opened a green attempt: the restart still ended this attempt's claim.
     await expired();
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1 });
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1, stop: { cause: "restart" } });
   });
 
-  test("context offers no resume for a dead cell's attempt when a later claim's restart sent the item back (PBI 239)", async () => {
+  test("context names what stopped the attempt it resumes: the drain, with the operator's reason, that stood when it ended (#850)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into override (scope, kind, reason, created_at) values ('factory', 'drain', 'upgrading Docker', now() - interval '1 minute')");
+    // An override cleared before the attempt ended says nothing about it.
+    await db.pool.query("insert into override (scope, kind, reason, created_at, cleared_at) values ('factory', 'pause', 'quiet hour', now() - interval '3 minutes', now() - interval '2 minutes')");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message, ended_at) values ($1, 'green', 1, 'stopped', 'stopped', now())", [cell.runId]);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume,
+      { stageId: "green", attempt: 1, stop: { cause: "drain", reason: "upgrading Docker" } });
+  });
+
+  // Each stop is reported as a cell reports it, so the claim ends as the /stage route has it.
+  type Override = { scope: "factory" | "item"; kind: string; reason: string };
+  const draining: Override = { scope: "factory", kind: "drain", reason: "upgrading Docker" };
+  const restarting: Override = { scope: "factory", kind: "restart", reason: "deploy" };
+  const refused = { rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed: true };
+  for (const [what, o] of [
+    ["GitHub's rate limit", { stage: "green", overrides: [], report: refused, stop: { cause: "rate-limit" } }],
+    ["GitHub's rate limit, not a drain that also stood", { stage: "green", overrides: [draining], report: refused, stop: { cause: "rate-limit" } }],
+    ["the pause, not a restart being prepared", { stage: "green", overrides: [restarting, { scope: "factory", kind: "pause", reason: "quiet hour" }], stop: { cause: "pause", reason: "quiet hour" } }],
+    ["the kill switch, not a restart being prepared", { stage: "green", overrides: [restarting, { scope: "factory", kind: "kill", reason: "runaway spend" }], stop: { cause: "kill", reason: "runaway spend" } }],
+    ["the operator's stop, not a restart being prepared", { stage: "green", overrides: [restarting, { scope: "item", kind: "stop_run", reason: "wrong approach" }], stop: { cause: "operator" } }],
+    ["the restart being prepared, when nothing else stood", { stage: "green", overrides: [restarting], stop: { cause: "restart" } }],
+    ["the red main, not a drain that also stood", { stage: "open-pr", red: true, overrides: [draining], stop: { cause: "main-red" } }],
+    ["the red main, not a restart being prepared", { stage: "open-pr", red: true, overrides: [restarting], stop: { cause: "main-red" } }],
+  ] as [string, { stage: string; red?: boolean; overrides: Override[]; report?: Record<string, unknown>; stop: unknown }][]) {
+    test(`context names ${what}, as what stopped the attempt it resumes (#850)`, async () => {
+      const cell = await claimed(o.stage);
+      const report = (status: string, more = {}) => send(cell.runId, cell.token, "POST", "/stage", { stageId: o.stage, attempt: 1, status, tokensIn: 0, tokensOut: 0, costUsd: 0, ...more });
+      assert.equal((await report("started")).status, 200);
+      if (o.red) { await charged(); await standingBreak(null); }
+      for (const x of o.overrides) {
+        await db.pool.query("insert into override (scope, kind, target_id, reason, created_at) values ($1, $2, $3, $4, $5)",
+          [x.scope, x.kind, x.scope === "item" ? cell.itemId : null, x.reason, new Date(at.getTime() - 60_000)]);
+      }
+      assert.equal((await report("stopped", { message: "stopped", ...o.report })).status, 200);
+      // The stop lifts later, and the next claim reads what it was.
+      const later = new Date(at.getTime() + 3_600_000);
+      await db.pool.query("update override set cleared_at = $1", [later]);
+      await db.pool.query("update main_break set cleared_at = $1", [later]);
+      const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", later));
+      assert.ok(again);
+      const { body } = await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context");
+      assert.deepEqual(body.resume, { stageId: o.stage, attempt: 1, stop: o.stop });
+    });
+  }
+
+  test("context names a lost lease, not a restart, for a dead cell's Green attempt when a later claim's restart sent the item back (PBI 239, #850)", async () => {
     const cell = await claimed("green");
     const item = (await runRow(cell.runId)).item_id;
     const expired = (reason?: string) => db.pool.query(
@@ -2028,7 +2138,7 @@ describe("cell API", dbTest, () => {
     // The attempt's cell died, then the next claim opened only a merge attempt and a restart stopped it.
     await expired();
     await expired("restart");
-    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.resume, null);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1, stop: { cause: "lease-lost" } });
   });
 
   test("lease says stop while the kill switch's env flag is on", async () => {
@@ -2474,6 +2584,29 @@ test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and reje
   assert.throws(() => rateLimitReportOf({ status: 429, headers: [] }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: { "retry-after": {} } }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
+});
+
+test("resumeStopOf names an operator's stop, then the kill switch, then a pause, before a restart or a drain, which cut no stage short, and a lost lease whatever stood (#850)", () => {
+  const o = (kind: string, reason = "r", scope = "factory") => ({ scope, kind, reason });
+  const none = { restarted: false, leaseRanOut: false, rateLimited: false, mainRed: false };
+  assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("restart")], none), { cause: "restart" });
+  assert.deepEqual(resumeStopOf([], { ...none, restarted: true, leaseRanOut: true }), { cause: "restart" });
+  assert.deepEqual(resumeStopOf([o("stop_run", "x", "item"), o("drain", "upgrading Docker")], none), { cause: "operator" });
+  assert.deepEqual(resumeStopOf([o("restart"), o("stop_run", "x", "item")], none), { cause: "operator" });
+  assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("pause", "quiet hour")], none), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("restart"), o("pause", "quiet hour", "backlog")], none), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker")], none), { cause: "drain", reason: "upgrading Docker" });
+  assert.deepEqual(resumeStopOf([o("pause", "quiet hour", "backlog")], none), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("restart"), o("drain"), o("pause", "quiet hour"), o("kill", "runaway spend")], none), { cause: "kill", reason: "runaway spend" });
+  assert.deepEqual(resumeStopOf([o("kill"), o("stop_run", "x", "item")], none), { cause: "operator" });
+  assert.deepEqual(resumeStopOf([o("stop_run", "x", "item")], none), { cause: "operator" });
+  assert.deepEqual(resumeStopOf([], { ...none, leaseRanOut: true }), { cause: "lease-lost" });
+  assert.deepEqual(resumeStopOf([o("drain"), o("restart")], { ...none, leaseRanOut: true }), { cause: "lease-lost" });
+  assert.deepEqual(resumeStopOf([o("restart"), o("pause", "quiet hour")], { ...none, restarted: true }), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("drain"), o("pause")], { ...none, rateLimited: true }), { cause: "rate-limit" });
+  assert.deepEqual(resumeStopOf([o("drain"), o("restart")], { ...none, restarted: true, mainRed: true }), { cause: "main-red" });
+  assert.deepEqual(resumeStopOf([o("pause", "quiet hour")], { ...none, mainRed: true }), { cause: "pause", reason: "quiet hour" });
+  assert.equal(resumeStopOf([], none), undefined);
 });
 
 describe("briefedFindingsOf (#1292)", () => {

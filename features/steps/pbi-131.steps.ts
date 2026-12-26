@@ -23,6 +23,7 @@ import { runPath } from "../../web/src/routes.ts";
 import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { recordResponse } from "./pbi-19.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 
 export type Item = { id: string; ext: string; title: string; sourceId: string; repoId: string | null };
 export type Ctx = {
@@ -298,6 +299,8 @@ When("a viewer opens Floor", long, async function () {
 });
 
 When("a viewer opens the item's Run detail", long, async function () {
+  // #850's run reports through the real cell API, so its Run detail is its own.
+  if (pbi850.active(this)) return pbi850.openRunDetail(this);
   await open(this, `/items/${lastItem(ctx(this)).id}`);
 });
 

@@ -43,6 +43,7 @@ import type { CiCheck } from "../../src/adapters/types.ts";
 import { gateNote } from "../../src/cell/engine.ts";
 import { keptGateRun } from "../../src/control/cell-api.ts";
 import { endState, resumesFrom, runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 import { commitAs, fullSuite, mine as ctx389, prepare, sentences, sha, start as start389, theBrief } from "./pbi-389.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
@@ -142,6 +143,7 @@ Given("a self-review fix was committed as {string} after that gate run", functio
 });
 
 Given("the run's branch is at {string}", function (label: string) {
+  if (pbi850.active(this)) return pbi850.branchAt(this, label);
   mine(this).branchAt = label;
 });
 

@@ -1,6 +1,7 @@
 // Step definitions for the cell scenarios of features/pbi-550-green-gate-on-ci.feature. The @db scenarios, the
 // scheduler's, are in pbi-550-db.steps.ts. PBI 784's, PBI 958's, #1053's and #1175's scenarios run on
-// this harness too (pbi-784.steps.ts, pbi-806.steps.ts, pbi-958.steps.ts, pbi-1053.steps.ts, pbi-1175.steps.ts).
+// this harness too (pbi-784.steps.ts, pbi-806.steps.ts, pbi-958.steps.ts, pbi-1053.steps.ts, pbi-1175.steps.ts), and
+// so do #850's (pbi-850.steps.ts).
 //
 // Every scenario runs the engine through PBI 18's harness from Red (its "a run for item 482 whose scenarios were signed
 // off", "the cell runs" and runTheCell), with PBI 128's fake repo host and PR reviewer, which "CI passes on every commit
@@ -12,7 +13,9 @@
 //   It logs each run with the commit it ran at, the stage the cell had last reported started and the claim, and exits
 //   0. A bdd run writes the report the scripted agent left for it: at Red each of the item's scenarios fails on its
 //   Then, at Green each passes, and a Green attempt whose gate run a step says fails adds that failing scenario. A run
-//   with `--dry-run` writes the same report with every step skipped, as cucumber-js does.
+//   with `--dry-run` writes the same report with every step skipped, as cucumber-js does. A command the file
+//   `<log>.fails.json` names at the commit it runs at (#850's steps write it) prints that entry's output and exits
+//   with its code instead.
 // - "The cell didn't run <c>" in a claim: no run of <c> was logged in that claim outside Red. Red runs `bdd.run` to
 //   show its scenarios failing, which isn't Green's gate.
 // - The scripted Green agent makes a commit each attempt. The first in the first claim is labelled as Green's
@@ -61,6 +64,7 @@ import { pbi1065 } from "./pbi-1065.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi1102 } from "./pbi-1102.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 import { pbi1292 } from "./pbi-1292.steps.ts";
 import { assertNotCharged, assertNotFailed, isPbi1320 } from "./pbi-1320.steps.ts";
 
@@ -179,6 +183,13 @@ if (args[0] === "run" && args[1] === "bdd") {
   fs.mkdirSync("reports", { recursive: true });
   const text = fs.existsSync(${JSON.stringify(fixture)}) ? fs.readFileSync(${JSON.stringify(fixture)}, "utf8") : "";
   fs.writeFileSync("reports/bdd.ndjson", dry ? text.replace(/"status":"[A-Z]+"/g, '"status":"SKIPPED"') : text);
+}
+const failsFile = ${JSON.stringify(logFile)} + ".fails.json";
+const fails = fs.existsSync(failsFile) ? JSON.parse(fs.readFileSync(failsFile, "utf8")) : [];
+const fail = fails.find((f) => f.cmd === cmd && f.head === head);
+if (fail) {
+  console.log(fail.output);
+  process.exit(fail.code);
 }
 console.log(cmd + " passed");
 process.exit(0);
@@ -428,6 +439,8 @@ Given("Green's second gate run passes", function () {
 // ---- When ----
 
 When("the next claim's cell runs from green", LONG, async function () {
+  // #850's earlier claim is the one the cell API hands on, so its next claim is its own.
+  if (pbi850.active(this)) return pbi850.nextClaim(this);
   // #941: an item answered on a question that blamed the base is PBI 754's claim, and one answered on the pending-CI
   // question is #941's. #1102's run claims of its own.
   if (pbi1102.active(this)) return pbi1102.nextClaim(this, "green");

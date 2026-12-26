@@ -535,7 +535,7 @@ A task that touches one of them follows this section and does not restate it.
      The cell then carries on from the work in progress that attempt pushed.
      An attempt the factory closed as `stopped` because its cell's lease ran out,
      whose message is `LEASE_RAN_OUT` (PBI 239),
-     gets no `resume`:
+     gets no `resume` at any stage but green:
      no stop cut it short and it may have pushed nothing,
      or a half-finished commit,
      so the next cell starts that stage fresh,
@@ -545,7 +545,9 @@ A task that touches one of them follows this section and does not restate it.
      gets no `resume` either (PBI 574),
      nor does one closed when its item was taken off the board,
      whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583).
-     The exception is a claim a restart ended,
+     A green attempt whose lease ran out does get one,
+     with the `stop` cause `lease-lost` (#850).
+     The other exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
      the scheduler's stop at the end of the wrap-up:
@@ -561,6 +563,25 @@ A task that touches one of them follows this section and does not restate it.
      gets no `resume` either:
      it worked against the scenarios the unlock threw away,
      so the next claim at that stage starts it afresh.
+     Since #850, `resume` also carries `stop`, what stopped the attempt, as `{ cause, reason? }`.
+     `resumeStopOf` reads it from the overrides that stood when the attempt ended, and from the attempt's own events and message:
+     `rate-limit` when a `rate_limited` event ended the attempt's claim,
+     then, for an attempt whose message says its lease ran out, whatever override stood,
+     `restart` when a restart's `lease_expired` ended its claim and `lease-lost` otherwise,
+     then `operator` for an item's `stop_run`, then `kill` for the kill switch, then `pause`,
+     each of those two with the operator's reason,
+     then `main-red` at `open-pr`, `address` or `pr-review`, when its claim's `lease_expired` records a red main,
+     since each of those cuts a stage short,
+     then `restart` or `drain`, the latter with its reason, since those only end a claim at a stage boundary.
+     A `lease_expired` whose `reason` is `restart` carries `mainRed: true` when main was red too.
+     With none of them, `stop` is absent, and the brief says the factory recorded no cause.
+     The resume brief, `resumeNote`, says the factory stopped the earlier attempt and names that cause,
+     such as `a drain of the factory, for "upgrading Docker"`,
+     and tells the agent to carry on without waiting for a go-ahead.
+     It has no wording that presents the stop as a request from its reader.
+     For `lease-lost`, it doesn't say the earlier work is on the branch:
+     it says the attempt may have pushed all of its work, part of it or none,
+     and tells the agent to read the commits since the base and carry on from any of that work it finds.
    - `retry`,
      which is `{ stageId, tried, findings }` when the last attempt at `nextStage` is `failed` with a `retry_carry`,
      or, since PBI 550, `stopped` with a `ci_wait` and a `retry_carry`,
@@ -580,6 +601,15 @@ A task that touches one of them follows this section and does not restate it.
      green's goes to the pass back to green,
      and pr-review's to pr-review,
      which runs while the run is still at open-pr or address (PBI 365).
+     Since #850, at green, `retry` is also `{ stageId: "green", tried: 0, findings }`
+     when the last green attempt was stopped with `briefed_findings` and reported no passed gate run,
+     so the findings it may not have acted on, such as a failed merge check's, reach the next attempt that runs the agent.
+     A claim with a `ciWait`, or one after an unlock, gets none.
+     A green attempt that a usage limit, a failed push or another error ended reports them itself, as `retryCarry`,
+     with the tries spent before it, unless its gate passed at the pushed tip.
+     One that ended by asking the owner reports none.
+     A stopped report leaves out a gate run that passed on a commit the branch never got.
+     Next to a `resume`, the brief carries them under "What the earlier attempt still had to fix".
 6. **CI status.**
    Only the control plane reads checks,
    with the App's own `RepoHost`.
@@ -1399,9 +1429,10 @@ A task that touches one of them follows this section and does not restate it.
       The attempt's message says Green's gate ran in CI, with the same checks, for Floor.
     - **Where the full suite passed, after a hand-back (PBI 680).**
       Green's passed `/stage` report carries its `GateRun` as `gateRun`.
-      The cell API checks its shape (`gateRunOf`), keeps it only on a passed report,
+      The cell API checks its shape (`gateRunOf`), keeps it only when no scenario failed in it,
       and stores it in `stage_run.gate_run` (migration 030).
-      `/context` hands back every stored one as `gateRuns`, oldest first.
+      Since #850, a stopped or failed green report carries the gate run its attempt passed too, and the cell API keeps it.
+      `/context` hands back every stored one as `gateRuns`, oldest first, each with the `attempt` whose report carried it.
       A self-review stage with no gate run in its own claim builds its note once, as the stage starts.
       `suitePassedAt` takes the last of `ctx.gateRuns` at `HEAD`.
       With none, it takes the first `dod.md` `ci:` line whose check passed on `HEAD`,
@@ -1417,6 +1448,26 @@ A task that touches one of them follows this section and does not restate it.
       A claim whose own gate passed keeps `gateNote` unchanged.
       The earlier gate run isn't the `gate` of `checkDefinitionOfDone`,
       so that claim's checks still run every line.
+    - **A resumed Green that passes on an earlier gate pass (#850).**
+      A claim that starts at green, in a run with an earlier green attempt,
+      looks at `HEAD` before its first attempt runs Green's agent, whether or not it has a `resume`.
+      `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
+      With none, it reads CI at `HEAD` when `dod.md` names a `ci:` check and `HEAD` is the branch's head on GitHub.
+      A `HEAD` the claim's base merge made is only in the clone, so it has no CI to read.
+      Like `ciGate`, it needs `/checks` to answer `success` for the whole commit,
+      and then takes each named check that passed there from `/ci-checks`.
+      Unlike `ciGate`, it doesn't wait for a pending CI or act on a failed one:
+      while any check failed, still runs or was cancelled, no check stands in, and Green runs its agent.
+      A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
+      With one, that gate run is the `gate` of the Definition of Done check at `HEAD`.
+      When every line passes, the attempt passes with no agent call and no tokens,
+      its `gate` lines name where the gate passed,
+      and its message, from `earlierGateMessage`, names the commit, the gate run's attempt or the CI check with its URL,
+      and says Green's agent didn't run.
+      When a line fails, the same attempt runs Green's agent,
+      and its brief names the failed lines under `## The Definition of Done failed at <commit>`.
+      A claim that takes up a CI wait, fixes a CI failure, carries findings or briefs an owner's answer runs Green as before,
+      and so does one whose `HEAD` is in `failedCiHeads`.
     - **Base failures (PBI 215).**
       A `run:` line that fails is run again,
       before the failure counts against the item,

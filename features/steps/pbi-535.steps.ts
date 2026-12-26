@@ -24,6 +24,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Ctx as CellCtx, runTheCell } from "./pbi-18.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 
 const repo = process.cwd();
 const SPEC = "docs/superpowers/specs/2026-11-05-software-factory-design.html";
@@ -122,6 +123,8 @@ const edited = (path: string) => `${IMPLEMENTATION[path] ?? ""}// Green's edit t
 // ---- Background ----
 
 Given("the repo's Definition of Done names no CI check", function () {
+  // #850's Definition of Done is the lines its scenario gives, on PBI 550's harness.
+  if (pbi850.active(this)) return pbi850.noCiCheck(this);
   const { c } = wire(this);
   c.dod = "- [ ] Typecheck passes. `run: true`\n";
 });

@@ -9,7 +9,7 @@ import { ciPendingCapMs } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
-import type { GateRun } from "../cell/engine.ts";
+import type { GateRun, ResumeStop } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
@@ -135,6 +135,34 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 }
 
 /**
+ * #850: what stopped an attempt a later claim resumes, from the overrides that stood when it ended, newest first, and
+ * what the attempt's own records say. GitHub's rate limit comes first, since only an attempt it stopped ends its claim
+ * through rate_limited. Then, for an attempt whose message says its lease ran out, the restart that ended its claim, or
+ * else the lost lease, whatever override stood, since the cell never wrapped up for one and may have pushed nothing.
+ * Then what cuts a stage short (leaseAnswer): an operator's stop of the item's run, the kill switch or a pause, each of
+ * those two with the operator's reason, and a red main at a stage it stops. A restart or a drain, the latter with its reason, only ends a claim at a stage
+ * boundary, so it's named only when none of those did: a claim that a restart ended may hold an attempt a pause cut
+ * short. Undefined when none of them shows.
+ */
+export function resumeStopOf(
+  overrides: { scope: string; kind: string; reason: string }[],
+  o: { restarted: boolean; leaseRanOut: boolean; rateLimited: boolean; mainRed: boolean },
+): ResumeStop | undefined {
+  const find = (kind: string) => overrides.find((x) => x.kind === kind);
+  if (o.rateLimited) return { cause: "rate-limit" };
+  if (o.leaseRanOut) return { cause: o.restarted ? "restart" : "lease-lost" };
+  const withReason = (cause: "kill" | "pause" | "drain"): ResumeStop | undefined => {
+    const x = find(cause);
+    return x && { cause, ...(x.reason.trim() ? { reason: Array.from(x.reason.trim()).slice(0, 500).join("") } : {}) };
+  };
+  if (find("stop_run")) return { cause: "operator" };
+  const cut = withReason("kill") ?? withReason("pause");
+  if (cut) return cut;
+  if (o.mainRed) return { cause: "main-red" };
+  return find("restart") ? { cause: "restart" } : withReason("drain");
+}
+
+/**
  * #1292: the most characters one briefed finding keeps, CI_LOGS_CHARS in `src/cell/engine.ts`: the size a CI failure's
  * log finding is built to stay under, so the stall check hands Green's retry that finding whole.
  */
@@ -157,11 +185,15 @@ export function briefedFindingsOf(status: string, v: unknown): string[] | null {
 }
 
 /**
- * The gate run a `/stage` report of `status` keeps (PBI 680): a passed report's `gateRun`, read by gateRunOf, and none on
- * any other report, so a later claim never takes a gate that failed for one that passed.
+ * The gate run a `/stage` report of `status` keeps (PBI 680): its `gateRun`, read by gateRunOf, when no scenario failed
+ * in it, so a later claim never takes a gate that failed for one that passed. #850: a stopped or failed report keeps it
+ * too, as a Green attempt whose gate passed before a stop or a failed Definition of Done line reports it, so a resumed
+ * claim at that commit can pass on it. A `started` report keeps none.
  */
 export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
-  return gateRun === undefined || status !== "passed" ? null : gateRunOf(gateRun);
+  if (gateRun === undefined || status === "started") return null;
+  const g = gateRunOf(gateRun);
+  return g.failed === 0 ? g : null;
 }
 
 /**
@@ -704,6 +736,7 @@ async function markCellStopped(c: pg.PoolClient, run: Run): Promise<void> {
  * `boundary` is the latter: a stopped cell's claim ends only for a restart, since the stop came from a pause, the kill
  * switch or an operator, whose handling keeps the claim. The one lease_expired records why: `reason: "restart"` while
  * a restart is being prepared, which a later claim reads to resume a stopped attempt, and `drain: true` under a drain.
+ * #850: `mainRed: true` says main was red under a restart too, since the red main, not the restart, cuts a stage short.
  */
 async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary: boolean): Promise<boolean> {
   const set = await c.query<{ restart: boolean; drain: boolean; stop_run: boolean }>(
@@ -724,7 +757,8 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : back, ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : back, ...(drain ? { drain: true } : {}),
+      ...(red && restart ? { mainRed: true } : {}) });
   return true;
 }
 
@@ -922,12 +956,13 @@ const routes: Record<string, Route> = {
       }
       if (r.stage_id === "green") f.green = true;
     }
-    // PBI 680: each gate run a passed attempt reported, oldest first, so a self-review claim after a hand-back can tell
-    // its reviewer where the full suite passed at the commit under review.
-    const gateRuns = (await c.query<{ gate_run: GateRun }>(
-      "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
+    // PBI 680: each gate run an attempt reported, oldest first, so a self-review claim after a hand-back can tell
+    // its reviewer where the full suite passed at the commit under review. #850: each names the attempt that reported
+    // it, so a resumed Green that passes on one says which.
+    const gateRuns = (await c.query<{ gate_run: GateRun; attempt: number }>(
+      "select gate_run, attempt from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
       [run.run_id],
-    )).rows.map((r) => r.gate_run);
+    )).rows.map((r) => ({ ...r.gate_run, attempt: r.attempt }));
     // #1075: the PR body's findings Open PR's or PR review's last attempt held, when it went back to Green on a line about
     // the branch or PR review went back to Open PR on lines about the body. Open PR's next brief holds them, even when a
     // new claim starts before Open PR runs again. An Open PR attempt that ended since, failed or passed, stored the ones
@@ -947,7 +982,9 @@ const routes: Record<string, Route> = {
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
     // cut that one short and it may have pushed nothing, or a broken half-commit, so the next cell starts that stage
-    // fresh, as it did when such an attempt stayed started. A lease-message attempt resumes only when the lease_expired
+    // fresh, as it did when such an attempt stayed started. #850: Green is the one exception: its next claim gets
+    // `resume` with the stop `lease-lost`, whose brief says the attempt may have pushed nothing (resumeNote). At any
+    // other stage, a lease-message attempt resumes only when the lease_expired
     // that ended its own claim, the first one at or after the attempt started, was a restart's: endClaimForWrapUp's, or
     // that of an older factory's wrap-up, which stopped the cells still running once it ran out (PBI 300 took that stop
     // away).
@@ -965,8 +1002,8 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null }>(
-      `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
+    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; briefed_findings: string[] | null; gate_passed: boolean; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null; ended_at: Date }>(
+      `select s.stage_id, s.attempt, s.status, s.message, s.briefed_findings, s.gate_run is not null as gate_passed, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
@@ -975,16 +1012,23 @@ const routes: Record<string, Route> = {
                    where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'lease_expired'
                      and e.at >= s.started_at
                    order by e.at limit 1), false) as restarted,
+         s.stage_id in ('open-pr', 'address', 'pr-review') and coalesce(
+                  (select e.payload->>'reason' = 'main_red' or coalesce((e.payload->>'mainRed')::boolean, false) from event e
+                   where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'lease_expired'
+                     and e.at >= s.started_at
+                   order by e.at limit 1), false) as main_red,
          exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_superseded'
                    and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as superseded,
+         exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'rate_limited'
+                   and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as rate_limited,
          exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'rate_limited'
                    and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at
                    and e.payload->>'pushed' = 'false') as unpushed
        from stage_run s where s.run_id = $1 and s.stage_id = $2 order by s.attempt desc limit 1`,
       [run.run_id, stageId, run.item_id],
     );
-    const resumable = (x: { status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && x.message !== ITEM_TAKEN_OFF_BOARD && !x.message?.startsWith(PUSH_WAIT_STOPPED) && (!saysLeaseRanOut(x.message) || x.restarted);
+    const resumable = (x: { stage_id: string; status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
+      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && x.message !== ITEM_TAKEN_OFF_BOARD && !x.message?.startsWith(PUSH_WAIT_STOPPED) && (!saysLeaseRanOut(x.message) || x.restarted || x.stage_id === "green");
     const l = (await lastAt(run.next_stage)).rows[0];
     // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
     const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
@@ -1022,14 +1066,31 @@ const routes: Record<string, Route> = {
     const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
     // #1150: a claim handed a CI wait reads CI on that commit, so it resumes no attempt: after the answer to a pending-CI
     // question a failed read asked, the stage's last attempt is stopped, and its work is the pushed commit.
-    let resume: { stageId: string | null; attempt: number } | null = resumable(l) && !ciWait ? { stageId: run.next_stage, attempt: l.attempt } : null;
+    // #850: what stopped the attempt, so the resume brief names the factory as the source of the stop, with its reason.
+    const stopOf = async (x: { message: string | null; restarted: boolean; main_red: boolean; rate_limited: boolean; ended_at: Date }): Promise<ResumeStop | undefined> => resumeStopOf(
+      (await c.query<{ scope: string; kind: string; reason: string }>(
+        `select scope, kind, reason from override
+         where ((scope = 'factory' and kind in ('restart', 'drain', 'pause', 'kill')) or (scope = 'backlog' and target_id = $2 and kind = 'pause')
+                or (scope = 'item' and target_id = $3 and kind = 'stop_run'))
+           and created_at <= $1 and (cleared_at is null or cleared_at >= $1)
+         order by created_at desc`,
+        [x.ended_at, run.source_id, run.item_id],
+      )).rows, { restarted: x.restarted, leaseRanOut: saysLeaseRanOut(x.message), rateLimited: x.rate_limited, mainRed: x.main_red });
+    let resume: { stageId: string | null; attempt: number; stop?: ResumeStop } | null = resumable(l) && !ciWait ? { stageId: run.next_stage, attempt: l.attempt } : null;
+    if (resume && l) {
+      const stop = await stopOf(l);
+      if (stop) resume.stop = stop;
+    }
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
     if (!resume && !ciWait && (run.next_stage === "open-pr" || run.next_stage === "address")) {
       const newest = await c.query<{ stage_id: string }>(
         "select stage_id from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1", [run.run_id]);
       const p = newest.rows[0]?.stage_id === "pr-review" ? (await lastAt("pr-review")).rows[0] : undefined;
-      if (resumable(p)) resume = { stageId: "pr-review", attempt: p!.attempt };
+      if (p && resumable(p)) {
+        const stop = await stopOf(p);
+        resume = { stageId: "pr-review", attempt: p.attempt, ...(stop ? { stop } : {}) };
+      }
     }
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
@@ -1077,6 +1138,14 @@ const routes: Record<string, Route> = {
       );
       const findings = failed.rows[0]?.findings;
       if (Array.isArray(findings) && findings.length) retry = { stageId: "green", tried: 0, findings };
+    }
+    // #850: a Green attempt stopped before it passed the gate may not have acted on the findings its brief held, such as
+    // the merge check's above, so the next claim's Green gets them again and runs its agent, rather than pass on a gate
+    // run or CI check at the head, which may not cover them. One that reported a passed gate was done with them. The
+    // stop spent no try. A claim that takes up a CI wait reads CI on the finished commit, and an unlock threw away what
+    // the findings were about, so neither gets them.
+    if (!retry && !ciWait && run.next_stage === "green" && l?.status === "stopped" && !l.gate_passed && l.message !== UNLOCK_STOPPED && l.briefed_findings?.length) {
+      retry = { stageId: "green", tried: 0, findings: l.briefed_findings };
     }
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
@@ -1335,7 +1404,7 @@ const routes: Record<string, Route> = {
       : (() => { throw new BadRequest("restates must be a list of { round, reason }"); })();
     const ciFailure = body.ciFailure === undefined ? null : JSON.stringify(ciFailureOf(body.ciFailure, run.repo_url));
     // PBI 393: a failed attempt that ends its claim at the attempt boundary hands the next claim its tries and findings.
-    // PBI 680: only a passed attempt's gate run counts. A malformed one is turned down on a passed report.
+    // PBI 680, #850: only a gate run with no failed scenario counts. A malformed one is turned down.
     const kept = keptGateRun(status, body.gateRun);
     const gateRun = kept === null ? null : JSON.stringify(kept);
     // PBI 515: read before anything is written, so a malformed one changes nothing.
