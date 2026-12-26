@@ -130,7 +130,7 @@ test("a push GitHub declines keeps GitHub's reason within the 500 characters an 
     "remote:       —— GitHub Personal Access Token ——————————————————————        ",
     "remote:        locations:        ",
     `remote:          - commit: ${L}        `,
-    "remote:            path: src/config.ts:4        ",
+    "remote:            path: src/__tests__/my--config.ts:4        ",
     "To https://github.com/o/r",
     ` ! [remote rejected] HEAD -> ${branch} (push declined due to repository rule violations)`,
     "error: failed to push some refs to 'https://github.com/o/r'",
@@ -140,7 +140,7 @@ test("a push GitHub declines keeps GitHub's reason within the 500 characters an 
     assert.ok(e instanceof PushFailure);
     assert.equal(e.cause, declined);
     const stored = e.message.slice(0, 500);
-    for (const part of ["[remote rejected]", "GH013", "Push cannot contain secrets", "GitHub Personal Access Token", `commit: ${L}`, "path: src/config.ts:4"]) {
+    for (const part of ["[remote rejected]", "GH013", "Push cannot contain secrets", "GitHub Personal Access Token", `commit: ${L}`, "path: src/__tests__/my--config.ts:4"]) {
       assert.ok(stored.includes(part), `the stored message lacks "${part}": ${stored}`);
     }
     assert.match(e.message, /Learn how to resolve a blocked push/);

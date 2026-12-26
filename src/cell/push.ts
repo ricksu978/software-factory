@@ -90,7 +90,7 @@ export function rejection(e: unknown): "non-fast-forward" | "rejected" | null {
 function rejectedLines(e: unknown): string {
   const lines = stderrOf(e).split("\n").map((l) => l.trim());
   const sent = lines.filter((l) => l.startsWith("remote:"))
-    .map((l) => l.slice("remote:".length).replace(/[—─_=-]{2,}/g, "").trim()).filter(Boolean);
+    .map((l) => l.slice("remote:".length).replace(/[—─]{2,}/g, "").trim()).filter(Boolean);
   const help = (l: string) => /^(\(\?\)|https?:\/\/|Resolve the following)/.test(l);
   return [lines.find((l) => REJECTED.test(l)), ...sent.filter((l) => !help(l)), ...sent.filter(help)].filter(Boolean).join("\n");
 }
