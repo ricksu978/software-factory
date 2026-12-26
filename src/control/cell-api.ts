@@ -124,22 +124,30 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 
 /**
  * #850: what stopped an attempt a later claim resumes, from the overrides that stood when it ended, newest first, and
- * whether a restart's lease_expired ended its claim or its message says its lease ran out: a restart that ended its
- * claim, then a lost lease, whatever override stood, since the cell never wrapped up for one and may have pushed
- * nothing. Then an operator's stop of the item's run, then a pause, with the operator's reason: each cuts a stage short
- * (leaseAnswer). A restart or a drain, the latter with its reason, only ends a claim at a stage boundary, so it's named
- * only when neither of those stood. Undefined when none of them shows.
+ * what the attempt's own records say. GitHub's rate limit comes first, since only an attempt it stopped ends its claim
+ * through rate_limited. Then, for an attempt whose message says its lease ran out, the restart that ended its claim, or
+ * else the lost lease, whatever override stood, since the cell never wrapped up for one and may have pushed nothing.
+ * Then what cuts a stage short (leaseAnswer): an operator's stop of the item's run, a pause, with the operator's reason,
+ * and a red main at a stage it stops. A restart or a drain, the latter with its reason, only ends a claim at a stage
+ * boundary, so it's named only when none of those did: a claim that a restart ended may hold an attempt a pause cut
+ * short. Undefined when none of them shows.
  */
-export function resumeStopOf(overrides: { scope: string; kind: string; reason: string }[], o: { restarted: boolean; leaseRanOut: boolean }): ResumeStop | undefined {
+export function resumeStopOf(
+  overrides: { scope: string; kind: string; reason: string }[],
+  o: { restarted: boolean; leaseRanOut: boolean; rateLimited: boolean; mainRed: boolean },
+): ResumeStop | undefined {
   const find = (kind: string) => overrides.find((x) => x.kind === kind);
-  if (o.restarted) return { cause: "restart" };
-  if (o.leaseRanOut) return { cause: "lease-lost" };
+  if (o.rateLimited) return { cause: "rate-limit" };
+  if (o.leaseRanOut) return { cause: o.restarted ? "restart" : "lease-lost" };
   const withReason = (cause: "pause" | "drain"): ResumeStop | undefined => {
     const x = find(cause);
     return x && { cause, ...(x.reason.trim() ? { reason: Array.from(x.reason.trim()).slice(0, 500).join("") } : {}) };
   };
   if (find("stop_run")) return { cause: "operator" };
-  return withReason("pause") ?? (find("restart") ? { cause: "restart" } : withReason("drain"));
+  const pause = withReason("pause");
+  if (pause) return pause;
+  if (o.mainRed) return { cause: "main-red" };
+  return find("restart") ? { cause: "restart" } : withReason("drain");
 }
 
 /**
@@ -690,6 +698,7 @@ async function markCellStopped(c: pg.PoolClient, run: Run): Promise<void> {
  * `boundary` is the latter: a stopped cell's claim ends only for a restart, since the stop came from a pause, the kill
  * switch or an operator, whose handling keeps the claim. The one lease_expired records why: `reason: "restart"` while
  * a restart is being prepared, which a later claim reads to resume a stopped attempt, and `drain: true` under a drain.
+ * #850: `mainRed: true` says main was red under a restart too, since the red main, not the restart, cuts a stage short.
  */
 async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary: boolean): Promise<boolean> {
   const set = await c.query<{ restart: boolean; drain: boolean; stop_run: boolean }>(
@@ -710,7 +719,8 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : back, ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : back, ...(drain ? { drain: true } : {}),
+      ...(red && restart ? { mainRed: true } : {}) });
   return true;
 }
 
@@ -953,7 +963,7 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null; ended_at: Date }>(
+    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null; ended_at: Date }>(
       `select s.stage_id, s.attempt, s.status, s.message, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
@@ -963,8 +973,15 @@ const routes: Record<string, Route> = {
                    where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'lease_expired'
                      and e.at >= s.started_at
                    order by e.at limit 1), false) as restarted,
+         s.stage_id in ('open-pr', 'address', 'pr-review') and coalesce(
+                  (select e.payload->>'reason' = 'main_red' or coalesce((e.payload->>'mainRed')::boolean, false) from event e
+                   where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'lease_expired'
+                     and e.at >= s.started_at
+                   order by e.at limit 1), false) as main_red,
          exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_superseded'
                    and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as superseded,
+         exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'rate_limited'
+                   and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as rate_limited,
          exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'rate_limited'
                    and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at
                    and e.payload->>'pushed' = 'false') as unpushed
@@ -1009,7 +1026,7 @@ const routes: Record<string, Route> = {
     // #1150: a claim handed a CI wait reads CI on that commit, so it resumes no attempt: after the answer to a pending-CI
     // question a failed read asked, the stage's last attempt is stopped, and its work is the pushed commit.
     // #850: what stopped the attempt, so the resume brief names the factory as the source of the stop, with its reason.
-    const stopOf = async (x: { message: string | null; restarted: boolean; ended_at: Date }): Promise<ResumeStop | undefined> => resumeStopOf(
+    const stopOf = async (x: { message: string | null; restarted: boolean; main_red: boolean; rate_limited: boolean; ended_at: Date }): Promise<ResumeStop | undefined> => resumeStopOf(
       (await c.query<{ scope: string; kind: string; reason: string }>(
         `select scope, kind, reason from override
          where ((scope = 'factory' and kind in ('restart', 'drain', 'pause')) or (scope = 'backlog' and target_id = $2 and kind = 'pause')
@@ -1017,7 +1034,7 @@ const routes: Record<string, Route> = {
            and created_at <= $1 and (cleared_at is null or cleared_at >= $1)
          order by created_at desc`,
         [x.ended_at, run.source_id, run.item_id],
-      )).rows, { restarted: x.restarted, leaseRanOut: saysLeaseRanOut(x.message) });
+      )).rows, { restarted: x.restarted, leaseRanOut: saysLeaseRanOut(x.message), rateLimited: x.rate_limited, mainRed: x.main_red });
     let resume: { stageId: string | null; attempt: number; stop?: ResumeStop } | null = resumable(l) && !ciWait ? { stageId: run.next_stage, attempt: l.attempt } : null;
     if (resume && l) {
       const stop = await stopOf(l);

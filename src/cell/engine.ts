@@ -1201,9 +1201,10 @@ export type GateRun = {
 
 /**
  * #850: what stopped an attempt the next claim resumes: a drain or a pause of the factory, each with the operator's
- * reason when one was given, a Prepare restart, an operator's stop of the item's run, or the cell's lease being lost.
+ * reason when one was given, a Prepare restart, an operator's stop of the item's run, the cell's lease being lost,
+ * GitHub's rate limit refusing a call, or a red main, which stops a stage that waits on CI.
  */
-export type ResumeStop = { cause: "drain" | "restart" | "pause" | "operator" | "lease-lost"; reason?: string };
+export type ResumeStop = { cause: "drain" | "restart" | "pause" | "operator" | "lease-lost" | "rate-limit" | "main-red"; reason?: string };
 
 /** #850: how a resume brief names what stopped the earlier attempt, such as `a drain of the factory, for "upgrading Docker"`. */
 export function stopCause(stop: ResumeStop | undefined): string {
@@ -1214,7 +1215,9 @@ export function stopCause(stop: ResumeStop | undefined): string {
     case "pause": return `a pause of the factory${why}`;
     case "operator": return "an operator's stop of the item's run";
     case "lease-lost": return "the cell's lease being lost";
-    default: return "a stop of its own, as when the factory restarts or drains, or main goes red";
+    case "rate-limit": return "GitHub's rate limit refusing the factory's calls";
+    case "main-red": return "CI failing on the main branch";
+    default: return "a stop it recorded no cause for";
   }
 }
 
@@ -3145,7 +3148,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const passOnEarlierGate = async (attempt: number): Promise<EarlierPass | null> => {
     const head = await git.head();
     const gateRuns = ctx.gateRuns ?? [];
-    const ask = !gateRuns.some((g) => g.sha === head && g.failed === 0) && gateChecks.length && api.ciChecks;
+    // A head only this clone holds, as after the claim's base merge, has no CI to read, and the cell API would ask
+    // GitHub about it for 30 seconds first.
+    const ask = head === pushedTip && !gateRuns.some((g) => g.sha === head && g.failed === 0) && gateChecks.length && api.ciChecks;
     const readHead = async () => {
       const { status } = await api.checks(head);
       return { status, checks: status === "success" ? await api.ciChecks!(head) : null };

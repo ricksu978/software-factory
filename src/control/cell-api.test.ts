@@ -769,7 +769,7 @@ describe("cell API", dbTest, () => {
       assert.ok(next);
       const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
       assert.equal(ctx.nextStage, "pr-review");
-      assert.deepEqual(ctx.resume, workPushed ? { stageId: "pr-review", attempt: 1 } : null);
+      assert.deepEqual(ctx.resume, workPushed ? { stageId: "pr-review", attempt: 1, stop: { cause: "rate-limit" } } : null);
     });
   }
 
@@ -1400,7 +1400,7 @@ describe("cell API", dbTest, () => {
     const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
     assert.ok(again);
     const { body } = await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context");
-    assert.deepEqual(body.resume, { stageId: "open-pr", attempt: 1 });
+    assert.deepEqual(body.resume, { stageId: "open-pr", attempt: 1, stop: { cause: "main-red" } });
   });
 
   // Address and PR review wait on CI for their push too, and that CI runs against the red main.
@@ -1424,7 +1424,7 @@ describe("cell API", dbTest, () => {
       const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
       assert.ok(again);
       const { body } = await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context");
-      assert.deepEqual(body.resume, { stageId: stage, attempt: 1 });
+      assert.deepEqual(body.resume, { stageId: stage, attempt: 1, stop: { cause: "main-red" } });
     });
   }
 
@@ -1990,6 +1990,41 @@ describe("cell API", dbTest, () => {
       { stageId: "green", attempt: 1, stop: { cause: "drain", reason: "upgrading Docker" } });
   });
 
+  // Each stop is reported as a cell reports it, so the claim ends as the /stage route has it.
+  type Override = { scope: "factory" | "item"; kind: string; reason: string };
+  const draining: Override = { scope: "factory", kind: "drain", reason: "upgrading Docker" };
+  const restarting: Override = { scope: "factory", kind: "restart", reason: "deploy" };
+  const refused = { rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed: true };
+  for (const [what, o] of [
+    ["GitHub's rate limit", { stage: "green", overrides: [], report: refused, stop: { cause: "rate-limit" } }],
+    ["GitHub's rate limit, not a drain that also stood", { stage: "green", overrides: [draining], report: refused, stop: { cause: "rate-limit" } }],
+    ["the pause, not a restart being prepared", { stage: "green", overrides: [restarting, { scope: "factory", kind: "pause", reason: "quiet hour" }], stop: { cause: "pause", reason: "quiet hour" } }],
+    ["the operator's stop, not a restart being prepared", { stage: "green", overrides: [restarting, { scope: "item", kind: "stop_run", reason: "wrong approach" }], stop: { cause: "operator" } }],
+    ["the restart being prepared, when nothing else stood", { stage: "green", overrides: [restarting], stop: { cause: "restart" } }],
+    ["the red main, not a drain that also stood", { stage: "open-pr", red: true, overrides: [draining], stop: { cause: "main-red" } }],
+    ["the red main, not a restart being prepared", { stage: "open-pr", red: true, overrides: [restarting], stop: { cause: "main-red" } }],
+  ] as [string, { stage: string; red?: boolean; overrides: Override[]; report?: Record<string, unknown>; stop: unknown }][]) {
+    test(`context names ${what}, as what stopped the attempt it resumes (#850)`, async () => {
+      const cell = await claimed(o.stage);
+      const report = (status: string, more = {}) => send(cell.runId, cell.token, "POST", "/stage", { stageId: o.stage, attempt: 1, status, tokensIn: 0, tokensOut: 0, costUsd: 0, ...more });
+      assert.equal((await report("started")).status, 200);
+      if (o.red) { await charged(); await standingBreak(null); }
+      for (const x of o.overrides) {
+        await db.pool.query("insert into override (scope, kind, target_id, reason, created_at) values ($1, $2, $3, $4, $5)",
+          [x.scope, x.kind, x.scope === "item" ? cell.itemId : null, x.reason, new Date(at.getTime() - 60_000)]);
+      }
+      assert.equal((await report("stopped", { message: "stopped", ...o.report })).status, 200);
+      // The stop lifts later, and the next claim reads what it was.
+      const later = new Date(at.getTime() + 3_600_000);
+      await db.pool.query("update override set cleared_at = $1", [later]);
+      await db.pool.query("update main_break set cleared_at = $1", [later]);
+      const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", later));
+      assert.ok(again);
+      const { body } = await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context");
+      assert.deepEqual(body.resume, { stageId: o.stage, attempt: 1, stop: o.stop });
+    });
+  }
+
   test("context names a lost lease, not a restart, for a dead cell's Green attempt when a later claim's restart sent the item back (PBI 239, #850)", async () => {
     const cell = await claimed("green");
     const item = (await runRow(cell.runId)).item_id;
@@ -2428,9 +2463,9 @@ test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and reje
 
 test("resumeStopOf names an operator's stop, then a pause, before a restart or a drain, which cut no stage short, and a lost lease whatever stood (#850)", () => {
   const o = (kind: string, reason = "r", scope = "factory") => ({ scope, kind, reason });
-  const none = { restarted: false, leaseRanOut: false };
+  const none = { restarted: false, leaseRanOut: false, rateLimited: false, mainRed: false };
   assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("restart")], none), { cause: "restart" });
-  assert.deepEqual(resumeStopOf([], { restarted: true, leaseRanOut: true }), { cause: "restart" });
+  assert.deepEqual(resumeStopOf([], { ...none, restarted: true, leaseRanOut: true }), { cause: "restart" });
   assert.deepEqual(resumeStopOf([o("stop_run", "x", "item"), o("drain", "upgrading Docker")], none), { cause: "operator" });
   assert.deepEqual(resumeStopOf([o("restart"), o("stop_run", "x", "item")], none), { cause: "operator" });
   assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("pause", "quiet hour")], none), { cause: "pause", reason: "quiet hour" });
@@ -2438,8 +2473,12 @@ test("resumeStopOf names an operator's stop, then a pause, before a restart or a
   assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker")], none), { cause: "drain", reason: "upgrading Docker" });
   assert.deepEqual(resumeStopOf([o("pause", "quiet hour", "backlog")], none), { cause: "pause", reason: "quiet hour" });
   assert.deepEqual(resumeStopOf([o("stop_run", "x", "item")], none), { cause: "operator" });
-  assert.deepEqual(resumeStopOf([], { restarted: false, leaseRanOut: true }), { cause: "lease-lost" });
-  assert.deepEqual(resumeStopOf([o("drain"), o("restart")], { restarted: false, leaseRanOut: true }), { cause: "lease-lost" });
+  assert.deepEqual(resumeStopOf([], { ...none, leaseRanOut: true }), { cause: "lease-lost" });
+  assert.deepEqual(resumeStopOf([o("drain"), o("restart")], { ...none, leaseRanOut: true }), { cause: "lease-lost" });
+  assert.deepEqual(resumeStopOf([o("restart"), o("pause", "quiet hour")], { ...none, restarted: true }), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("drain"), o("pause")], { ...none, rateLimited: true }), { cause: "rate-limit" });
+  assert.deepEqual(resumeStopOf([o("drain"), o("restart")], { ...none, restarted: true, mainRed: true }), { cause: "main-red" });
+  assert.deepEqual(resumeStopOf([o("pause", "quiet hour")], { ...none, mainRed: true }), { cause: "pause", reason: "quiet hour" });
   assert.equal(resumeStopOf([], none), undefined);
 });
 

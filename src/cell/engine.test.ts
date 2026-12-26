@@ -4992,6 +4992,31 @@ describe("runCell", () => {
     assert.equal((await withCi("pending")).ran, 1);
   });
 
+  test("a Green claim whose base merge moved the head runs its agent without asking CI about a commit GitHub doesn't have (#850)", async () => {
+    let askedBefore: string[] | null = null;
+    const asked: string[] = [];
+    const r = await atPassedHead({ gateRuns: [] }, (h) => {
+      const other = join(h.root, "other");
+      git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      writeFileSync(join(other, "fix.txt"), "fix\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "main moves");
+      git(other, "push", "-q", "origin", "main");
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      h.deps.api.checks = async (sha) => (asked.push(sha), { status: "success", failedChecks: [] });
+      h.deps.api.ciChecks = async (sha) => (asked.push(sha), [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+      const agent = h.deps.agent;
+      h.deps.agent = async (a) => {
+        askedBefore ??= [...asked];
+        return agent(a);
+      };
+    });
+    assert.equal(r.ran, 1);
+    assert.deepEqual(askedBefore, []);
+  });
+
   // PBI 562: a cell in Open PR that a red main stopped resumes Open PR from the work in progress it pushed.
   test("open-pr resumed after a stop tells the agent its work is on the branch", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { stageAttempts: { "open-pr": 1 }, resume: { stageId: "open-pr", attempt: 1 } } });

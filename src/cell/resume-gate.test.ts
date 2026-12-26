@@ -76,5 +76,7 @@ test("resumeNote gives each cause, and a general one when the control plane reco
   assert.match(resumeNote("main", { cause: "pause", reason: "quiet hour" }), /a pause of the factory, for "quiet hour"/);
   assert.match(resumeNote("main", { cause: "operator" }), /an operator's stop of the item's run/);
   assert.match(resumeNote("main", { cause: "lease-lost" }), /the cell's lease being lost/);
-  assert.match(resumeNote("main", undefined), /The factory stopped the earlier attempt/);
+  assert.match(resumeNote("main", { cause: "rate-limit" }), /because of GitHub's rate limit refusing the factory's calls\./);
+  assert.match(resumeNote("main", { cause: "main-red" }), /because of CI failing on the main branch\./);
+  assert.match(resumeNote("main", undefined), /The factory stopped the earlier attempt at this stage before it finished, because of a stop it recorded no cause for\./);
 });

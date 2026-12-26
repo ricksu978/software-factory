@@ -564,12 +564,16 @@ A task that touches one of them follows this section and does not restate it.
      it worked against the scenarios the unlock threw away,
      so the next claim at that stage starts it afresh.
      Since #850, `resume` also carries `stop`, what stopped the attempt, as `{ cause, reason? }`.
-     `resumeStopOf` reads it from the overrides that stood when the attempt ended, and from its claim's `lease_expired`:
-     `restart` when a restart's `lease_expired` ended the claim,
-     then `lease-lost` for a green attempt whose message says its lease ran out, whatever override stood,
-     then `operator` for an item's `stop_run`, then `pause`, with the operator's reason, since each cuts a stage short,
+     `resumeStopOf` reads it from the overrides that stood when the attempt ended, and from the attempt's own events and message:
+     `rate-limit` when a `rate_limited` event ended the attempt's claim,
+     then, for an attempt whose message says its lease ran out, whatever override stood,
+     `restart` when a restart's `lease_expired` ended its claim and `lease-lost` otherwise,
+     then `operator` for an item's `stop_run`, then `pause`, with the operator's reason,
+     then `main-red` at `open-pr`, `address` or `pr-review`, when its claim's `lease_expired` records a red main,
+     since each of those cuts a stage short,
      then `restart` or `drain`, the latter with its reason, since those only end a claim at a stage boundary.
-     With none of them, `stop` is absent.
+     A `lease_expired` whose `reason` is `restart` carries `mainRed: true` when main was red too.
+     With none of them, `stop` is absent, and the brief says the factory recorded no cause.
      The resume brief, `resumeNote`, says the factory stopped the earlier attempt and names that cause,
      such as `a drain of the factory, for "upgrading Docker"`,
      and tells the agent to carry on without waiting for a go-ahead.
@@ -1362,7 +1366,8 @@ A task that touches one of them follows this section and does not restate it.
       A claim that starts at green, in a run with an earlier green attempt,
       looks at `HEAD` before its first attempt runs Green's agent, whether or not it has a `resume`.
       `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
-      With none, it reads CI at `HEAD` when `dod.md` names a `ci:` check.
+      With none, it reads CI at `HEAD` when `dod.md` names a `ci:` check and `HEAD` is the branch's head on GitHub.
+      A `HEAD` the claim's base merge made is only in the clone, so it has no CI to read.
       Like `ciGate`, it needs `/checks` to answer `success` for the whole commit,
       and then takes each named check that passed there from `/ci-checks`.
       Unlike `ciGate`, it doesn't wait for a pending CI or act on a failed one:
