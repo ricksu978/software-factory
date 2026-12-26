@@ -638,6 +638,10 @@ A task that touches one of them follows this section and does not restate it.
    An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
    hands them to the next claim as `retryCarry`, with `tried: 0` when no try is spent,
    and so does a pr-review claim that ends that way before the review (PBI 840).
+   A pr-review attempt that goes back to Open PR over a stale PR body before its review keeps them for the review after it,
+   or for Green when Open PR goes back there first.
+   Its failed report carries them as `retryCarry`, and so does an Open PR attempt that ends the claim in between.
+   Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead (PBI 840).
    Address's `ciPending` also names `seen`,
    each line thread its attempt read and left open, with the thread's trusted comment count then,
    plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).
@@ -3598,6 +3602,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     under a drain or a restart being prepared,
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
     or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
+    or on a pr-review attempt that went back to another stage before its review with findings no agent had read,
+    and on the Open PR attempt that ends the claim after it (PBI 840),
     or, at open-pr, with tries spent (#701, PBI 840),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,

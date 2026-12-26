@@ -1052,7 +1052,9 @@ const routes: Record<string, Route> = {
     // A pass back to green from open-pr, pr-review or address runs while the run is still at that stage, so its carry
     // is green's, or pr-review's own: the run's last attempt, at any stage but a claim's base merge, when that was green's and it failed
     // with a carry. The next claim goes back to green, through failedCiHeads or on the carry itself, and spends it there.
-    if (!retry && run.next_stage !== null && BACK_TO_GREEN_FROM.has(run.next_stage)) {
+    // PBI 840: a pr-review attempt that went back before its review keeps the note it left unread as its carry, and the
+    // run stays at pr-review. Green reads the note in that pass, so a failed Green attempt since hands on its own carry.
+    if ((!retry || run.next_stage === "pr-review") && run.next_stage !== null && BACK_TO_GREEN_FROM.has(run.next_stage)) {
       const latest = await c.query<{ stage_id: string; status: string; retry_carry: { tried: number; findings: string[] } | null }>(
         `select stage_id, status, retry_carry from stage_run where run_id = $1 and stage_id <> 'merge'
          order by started_at desc, attempt desc limit 1`,

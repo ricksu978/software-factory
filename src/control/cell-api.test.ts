@@ -2012,6 +2012,21 @@ describe("cell API", dbTest, () => {
       });
     }
 
+    test("a note pr-review left unread as it went back reaches the next claim, until a Green attempt since hands on its own findings", async () => {
+      const cell = await claimed("pr-review");
+      const attempt = (stage: string, carry: object | null) => db.pool.query(
+        "insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, $2, 1, 'failed', $3, clock_timestamp())",
+        [cell.runId, stage, carry && JSON.stringify(carry)]);
+      const unread = { tried: 0, findings: [turnedDownFinding(note, true)] };
+      const greens = { tried: 1, findings: ["totals include VAT fails"] };
+      await attempt("pr-review", unread);
+      assert.deepEqual(await retryOf(cell), { stageId: "pr-review", ...unread });
+      await attempt("open-pr", null);
+      assert.deepEqual(await retryOf(cell), { stageId: "pr-review", ...unread });
+      await attempt("green", greens);
+      assert.deepEqual(await retryOf(cell), { stageId: "green", ...greens });
+    });
+
     for (const [why, ends] of [["a failed report", { status: "failed" }], ["a stopped report whose question follows", { status: "stopped", questionFollows: true }]] as const) {
       test(`a note pr-review left unread at the pending-CI question reaches the claim after the answer, after ${why}`, async () => {
         const cell = await claimed("pr-review");

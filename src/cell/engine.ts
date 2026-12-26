@@ -1967,6 +1967,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // names that time, so the cell API counts the answer used once such an attempt passes.
     const notes = c.answeredAt ? [answeredNote(c.answeredAt), ...(c.notes ?? [])] : c.notes;
     if (status === "passed" && answered && (sameTime(c.answeredAt, answered.at) || (waitBriefed?.stageId === c.stageId && sameTime(waitBriefed.at, answered.at)))) answered = null;
+    // PBI 840: the note PR review left unread as it went back to Open PR goes with an Open PR attempt that ends its claim,
+    // since a wait on CI there moves the run to open-pr, whose own carry is the one the next claim gets.
+    const retryCarry = c.stageId === "open-pr" && unreadNote.length
+      ? { tried: c.retryCarry?.tried ?? 0, findings: [...new Set([...unreadNote, ...(c.retryCarry?.findings ?? [])])] } : c.retryCarry;
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
       costUsd: m.costUsd, ...(c.message === undefined && !notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(notes ?? [])] : [...(notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
       ...(c.answeredAt ? { answeredAt: c.answeredAt } : {}),
@@ -1974,7 +1978,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
-      ...((status === "failed" || (status === "stopped" && (c.ciPending || c.questionFollows || c.supersededBy || c.rateLimitedUntil))) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
+      ...((status === "failed" || (status === "stopped" && (c.ciPending || c.questionFollows || c.supersededBy || c.rateLimitedUntil))) && retryCarry ? { retryCarry } : {}),
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(c.prWrittenFrom ? { prWrittenFrom: c.prWrittenFrom } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
@@ -2410,6 +2414,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the log line the body's "Live evidence" section names. Green can't fix a PR body, so the run goes back to Open PR,
   // whose agent writes the body again on its own retry, and Green and Self-review don't run.
   let bodyBack = false;
+  // PBI 840: the carried findings, the owner's note among them, of a PR review that went back to Open PR before its first
+  // round. No agent has read them, so the next PR review pass takes them, or Green when Open PR goes back there first.
+  let unreadNote: string[] = [];
+  const takeUnread = () => {
+    const n = unreadNote;
+    unreadNote = [];
+    return n;
+  };
   // #1075: the PR review rounds a pass spent before it went back to Open PR on a stale body. The next pass goes on from
   // them, so `max_rounds` covers the passes on both sides of each rewrite and a fix that keeps making the body stale
   // still ends in Needs input, as Green's spent tries ended the cycle when the run went back through Green.
@@ -3929,7 +3941,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const maxReplies = Number(stage.max_replies ?? 2);
     // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
     // #1292: the attempt's `started` report names it, so a stall hands it to its retry.
-    const carriedFindings = [...takeMergeNote(), ...carriedOver("pr-review").findings];
+    const carriedFindings = [...new Set([...takeUnread(), ...takeMergeNote(), ...carriedOver("pr-review").findings])];
     const attempt = await begin("pr-review", carriedFindings);
     const spent = reviewRoundsSpent;
     reviewRoundsSpent = 0;
@@ -3937,16 +3949,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const keepSpent = <T>(back: T): T => { if (bodyBack) reviewRoundsSpent = spent; return back; };
     const carriedNote = retryNote(carriedFindings);
     // PBI 840: the PR reviewer reads them too, since a review with no finding runs no addresser. A pass that goes back to
-    // Green before the review hands them on, so a turned-down request's note always reaches an agent.
+    // Green before the review hands them to Green, and one that goes back to Open PR keeps them for the next pass here,
+    // so a turned-down request's note always reaches an agent.
     const reviewerNote = carriedFindings.length
       ? `## Carried from an earlier attempt\n\nJudge the head with these in mind, and post a finding for any the head doesn't meet:\n\n${carriedFindings.map((f) => `- ${f}`).join("\n")}` : "";
-    const unreviewed = (back: string[]) => keepSpent(bodyBack ? back : [...new Set([...carriedFindings, ...back])]);
-    // PBI 840: a claim that ends before the review, as on CI still running or a pending-CI question, hands the carried
-    // findings to the next claim, since no agent has read them.
-    const keepUnread = (e: unknown): never => {
-      if (current && carriedFindings.length) current.retryCarry = { tried: 0, findings: carriedFindings };
-      throw e;
+    const unreviewed = (back: string[]) => {
+      if (!bodyBack) return [...new Set([...carriedFindings, ...back])];
+      unreadNote = carriedFindings;
+      return keepSpent(back);
     };
+    // PBI 840: an attempt that ends before the review, as on CI still running, a pending-CI question or a pass back to
+    // another stage, hands the carried findings to the next claim, since no agent has read them.
+    if (current && carriedFindings.length) current.retryCarry = { tried: 0, findings: carriedFindings };
     let tookUp = false;
     const beforeReview = async (): Promise<string[] | null> => {
       tookUp = await takeUpEarlierClaims(pr.number);
@@ -3973,8 +3987,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       return null;
     };
-    const unready = await beforeReview().catch(keepUnread);
+    const unready = await beforeReview();
     if (unready) return unready;
+    if (current) current.retryCarry = undefined;
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
     const answer = async (t: ReviewThread, body: string) => {
@@ -4835,6 +4850,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (staleBody) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       bodyBack = true;
+      // PBI 840: PR review's note waits for the pass after Open PR, as when PR review goes back there in this claim.
+      if (carry?.stageId === "pr-review") unreadNote = carriedOver("pr-review").findings;
+      unreadNote = [...takeMergeNote(), ...unreadNote];
     } else if (start === "pr-review" && !mergeHeld) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
@@ -4867,7 +4885,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const backTo = () => { const at = bodyBack ? 3 : 1; bodyBack = false; return at; };
     let from = resumed ? backTo() : Math.max(order.indexOf(start), 1);
     for (;;) {
-      if (from <= 1) { await green(carried); await atBoundary(); }
+      if (from <= 1) { await green([...new Set([...takeUnread(), ...carried])]); await atBoundary(); }
       if (from <= 2) { await selfReview(); await atBoundary(); }
       let back = await openPr();
       // Open-pr passed and pr-review is next, in this cell. A claim ended here resumes at open-pr, as a stop's does.

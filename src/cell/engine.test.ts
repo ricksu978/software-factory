@@ -1289,6 +1289,63 @@ describe("runCell", () => {
         });
       }
 
+      // PR review's Definition of Done check fails a line about the PR body before its first round, so Open PR runs next.
+      const staleBody = (o: { openPrStops?: boolean; held?: boolean; mergeNote?: boolean } = {}) => {
+        const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+        const bodyOf = (log: string) => `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${log}\`.`;
+        const w = waiting("pr-review", { script: (a, s) => {
+          if (s !== "open-pr" || a.mode !== "cell" || a.agent || a.prompt.startsWith("# Definition of Done")) return;
+          return { text: bodyOf("the new line") };
+        } });
+        const { h } = w;
+        commitWork(h.dir, "app.ts", 'console.log("the new line");\n');
+        git(h.dir, "push", "-q", "origin", `HEAD:${BRANCH}`);
+        h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+        h.deps.ctx.ciWait = { ...h.deps.ctx.ciWait!, sha: git(h.dir, "rev-parse", "HEAD"),
+          pr: { summary: bodyOf("the old line"), tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } };
+        // CI on the head runs again by the time Open PR reads it, which ends the claim there.
+        if (o.openPrStops) h.deps.api.checks = async () => ({ status: h.started().includes("open-pr") ? "pending" : "success", failedChecks: [] });
+        if (o.held) {
+          delete h.deps.ctx.ciWait;
+          h.deps.ctx.heldBodyFindings = ["The body names no log line."];
+        }
+        if (o.mergeNote) {
+          delete h.deps.ctx.retry;
+          h.deps.ctx.mergeNote = [NOTE];
+        }
+        return h;
+      };
+      const reports = (h: ReturnType<typeof harness>, stageId: string) =>
+        h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status !== "started").map((c) => c.body);
+
+      for (const o of [{}, { held: true }, { held: true, mergeNote: true }]) {
+        test(`at pr-review, the PR reviewer reads the note after a stale PR body sends the run to Open PR first, ${JSON.stringify(o)}`, async () => {
+          const h = staleBody(o);
+          assert.equal(await h.run(), "done");
+          assert.deepEqual(h.started().filter((s) => s !== "merge"), o.held ? ["open-pr", "pr-review"] : ["pr-review", "open-pr", "pr-review"]);
+          const reviewer = h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!;
+          assert.ok(reviewer.prompt.includes(NOTE), "the PR reviewer didn't read the note");
+          if (!o.held) assert.deepEqual(reports(h, "pr-review")[0]!.retryCarry, { tried: 0, findings: [NOTE] });
+          assert.equal(reports(h, "pr-review").at(-1)!.retryCarry, undefined);
+        });
+
+        test(`at pr-review, a claim that ends in that Open PR pass hands the note on, ${JSON.stringify(o)}`, async () => {
+          const h = staleBody({ ...o, openPrStops: true });
+          assert.equal(await h.run(), "stopped");
+          assert.deepEqual(readers(h), []);
+          const stop = reports(h, "open-pr").at(-1)!;
+          assert.ok(stop.status === "stopped" && stop.ciPending, JSON.stringify(stop));
+          assert.ok(stop.retryCarry?.findings.includes(NOTE), JSON.stringify(stop));
+        });
+      }
+
+      test("Green reads the note when Open PR goes back to Green before the PR review", async () => {
+        const h = staleBody({ held: true });
+        h.deps.policies.dod = policy("dod", "- [ ] Spec is current. `run: test -f fixed.txt`\n");
+        await h.run();
+        assert.ok(h.agentCalls.find((a) => a.stage === "green")!.prompt.includes(NOTE), "Green's agent didn't read the note");
+      });
+
       for (const nextStage of ["address", "pr-review"]) {
         test(`at ${nextStage}, that stage's agent reads the note when the claim also carries Green's findings`, async () => {
           const { h } = waiting(nextStage);
