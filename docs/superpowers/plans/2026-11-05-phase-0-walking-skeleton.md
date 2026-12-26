@@ -1883,6 +1883,102 @@ A task that touches one of them follows this section and does not restate it.
       one at another stage,
       or one by another run breaks the row.
       A report that never reaches the cell API leaves the claim to the expiry sweep, as before.
+    - **One shared push step (#713).**
+      Every push the cell makes goes through `pushBranch` in `src/cell/push.ts`:
+      the engine's `push` and `pushWorkInProgress` both call it,
+      and `Git.push` builds its command line from that file's `pushArgs`.
+      It pushes HEAD once, without force.
+      When git prints `! [rejected] ... (non-fast-forward)` or `(fetch first)`,
+      it fetches the run's branch with `fetchBase`,
+      asks `mergesCleanly` whether the branch's commits on GitHub merge into HEAD,
+      and only then merges them with `mergeAt` and pushes once more.
+      A clash merges nothing,
+      so the checkout holds no merge in progress and stays at its commit,
+      and pushes nothing more.
+      A second rejection ends the step too, so it never pushes a third time.
+      Each of those ends, and a rejection of another kind such as a repository rule's `! [remote rejected]`,
+      throws `PushFailure`,
+      whose message names the branch, the local commit and the remote commit when known,
+      and holds the `remote:` lines GitHub sent, the rule it names first and its help links last.
+      Its `cause` is git's own error.
+      The engine wraps it in `PushFailed` as any failed push (#634),
+      and the claim ends with the attempt's failed report.
+      A failure GitHub didn't answer, such as a `NetworkError` or a fence that fired, is rethrown as it is.
+      Before the second push it runs the fence's `beforeRetry`, the engine's lease check.
+      `knownTip` is the engine's pushed tip:
+      before its first push the step reads the branch's head on GitHub with `branchHead`,
+      and fetches the branch when that isn't `knownTip`.
+      When the branch no longer holds it, or is gone, someone removed that commit,
+      so the step merges and pushes nothing and its `PushFailure` has `dropped` set.
+      A push alone would put the commit back,
+      since GitHub takes one onto a branch reset to an older commit as a fast-forward.
+      It asks the same of the commit it fetches after a rejection.
+      `onTaken` hands the engine a remote commit once it's merged in, which becomes the pushed tip.
+      Such a commit can change a lockfile,
+      so the engine runs `commands.setup` again before the claim's next attempt or check, through `freshSetup`,
+      and a setup that fails blocks the run.
+      The step returns the commit the branch on GitHub then points at, HEAD or the merge,
+      which the engine keeps as the pushed tip (#614).
+      A commit the step took in may edit a locked feature file,
+      so the engine's `push` then restores the file to the lock commit in a commit of its own and pushes that too.
+      Open PR pushes again after its Definition of Done check.
+      When that push returns another commit than the one checked,
+      because someone pushed to the branch meanwhile,
+      it reads CI and checks the Definition of Done again at the new commit before the PR opens,
+      at most `OPEN_PR_RECHECKS` (2) times in an attempt.
+      A branch that moves once more fails the attempt as a failed push, and no PR opens.
+      `CellDeps.onPush` is told each `push` and `integrate` event,
+      and `CellDeps.pushIntegration: false` turns the integration off, as the replay of #680 and #634's and #259's scenarios do.
+      The push-path guard, `src/cell/push-path.test.ts`, reads every file under `STAGE_AND_CELL_CODE` but the tests and its own reader `src/cell/push-path.ts`.
+      Those folders are `src/cell` and the shared ones the cell runs code from:
+      `src/agent`, `src/bdd`, `src/config`, `src/core`, `src/gate`, `src/policy` and `src/risk`.
+      Comments blanked, it fails on any line outside `src/cell/push.ts` that runs `git push`,
+      calls a git helper's `push` or `pushRef`,
+      or calls GitHub's API to create or move a ref or to write a commit to a branch.
+    - **A self-review retry reuses a passed review (#713).**
+      Once the self-reviewer answers APPROVED,
+      the attempt records `passedReview` `{ attempt, sha, scenarioNotes, ref?, tip? }` on its reports,
+      `sha` being HEAD before the push and `tip` the pushed tip when the push failed.
+      A retry whose branch no longer holds `tip` reviews again, and an attempt whose push failure is `dropped` keeps no review.
+      Each claim clones the branch from GitHub into a new checkout,
+      so when the push fails the attempt keeps `sha` on GitHub first,
+      through `keepReviewed` in `src/cell/push.ts`:
+      it pushes `sha`, without force, to the side ref `refs/factory/<branch>/self-review-<attempt>`,
+      and `ref` names it.
+      It keeps nothing when the cell refused the push for rewriting the branch's history (PBI 741),
+      when the push step's integration clashed, which `PushFailure.clash` says,
+      or when the cell was fenced off.
+      After a second rejection or a repository rule's, it keeps `sha`,
+      and the retry asks in its fresh clone whether `sha` merges.
+      A side ref it can't push drops `passedReview` from the report, so the retry reviews again.
+      The cell API keeps it in `stage_run.passed_review`,
+      added by `db/migrations/035_stage_run_passed_review.sql`,
+      on a failed self-review report only,
+      and drops a `ref` outside `refs/factory/`.
+      The next claim's context carries it as `passedReview` while that failed attempt is the run's last self-review attempt
+      and no attempt of another stage started after it.
+      A later attempt that was stopped before it reported anything leaves none on purpose:
+      it may have pushed work in progress that the review never saw.
+      Only a claim that starts at self-review reuses it, and only once,
+      so a self-review after a return to Green reviews Green's new commits.
+      The retry's self-review fetches `ref` into its fresh clone.
+      When the ref still points at `sha`, the checkout holds no work of its own,
+      neither uncommitted nor as commits beyond the branch head the claim cloned, such as a merge of the base,
+      and `sha` merges cleanly into HEAD,
+      it merges `sha` in.
+      That is a fast-forward when the branch on GitHub didn't move,
+      else a merge with the branch's new commits, as the shared push step's integration makes.
+      Otherwise it reviews again.
+      Before the push it restores any locked feature file that a commit in the clone edited,
+      in a commit of its own, as a fresh review's pass does.
+      After the retry's push, `commands.setup` runs again when taking `sha` in or the push moved HEAD,
+      since either can change a lockfile, and a failure blocks the run.
+      A self-review attempt that so holds the reviewed work asks the self-reviewer nothing:
+      it takes the recorded scenario notes,
+      pushes through the shared push step,
+      and passes with the reused `passedReview` on its report.
+      It logs `self-review attempt N reuses attempt M's passed review at SHA, so it asks the self-reviewer nothing and pushes again`.
+      The worker prints `PUSH_STEP_LINE` from `src/cell/push.ts` once as it starts (`src/worker/start-lines/713.ts`), as #713's live evidence.
     - **The lease fence.**
       `withRetries` takes a `RetryFence`,
       `{ signal?, beforeRetry? }`.

@@ -14,10 +14,22 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, passedReviewOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
+
+test("a passed review keeps a side ref under refs/factory/ and drops one of another shape (#713)", () => {
+  const base = { attempt: 1, sha: "a".repeat(40), scenarioNotes: [] };
+  const ref = "refs/factory/factory/pbi-713-r1/self-review-1";
+  assert.deepEqual(passedReviewOf({ ...base, ref }), { ...base, ref });
+  for (const bad of ["refs/heads/main", "refs/factory/../heads/main", "refs/factory/a b", 7]) {
+    assert.deepEqual(passedReviewOf({ ...base, ref: bad }), base, `kept ${String(bad)}`);
+  }
+  const tip = "b".repeat(40);
+  assert.deepEqual(passedReviewOf({ ...base, ref, tip }), { ...base, ref, tip });
+  for (const bad of ["main", "b".repeat(7), 7]) assert.deepEqual(passedReviewOf({ ...base, tip: bad }), base, `kept the tip ${String(bad)}`);
+});
 
 const secret = "cell-secret";
 const repo = "ricksu978/software-factory";
@@ -400,6 +412,24 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await runRow(cell.runId)).scenario_notes, notes);
     const { body } = await send(cell.runId, cell.token, "GET", "/context");
     assert.deepEqual(body.scenarioNotes, notes);
+  });
+
+  test("a failed self-review's passed review goes to the retry's context, and a later attempt leaves none (#713)", async () => {
+    const cell = await claimed("self-review");
+    const review = { attempt: 1, sha: "b".repeat(40), scenarioNotes: ["the export scenario covers the empty list"], ref: "refs/factory/factory/pbi-1-r1/self-review-1" };
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 1, status: "failed", message: "The push of b failed", passedReview: review })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, review);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 2, status: "failed", message: "the fix pass failed" })).status, 200);
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, undefined);
+  });
+
+  test("a failed self-review's passed review isn't handed on once another stage ran after it (#713)", async () => {
+    const cell = await claimed("self-review");
+    const review = { attempt: 1, sha: "b".repeat(40), scenarioNotes: [], ref: "refs/factory/factory/pbi-1-r1/self-review-1" };
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 1, status: "failed", message: "The push of b failed", passedReview: review })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, review);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "passed" })).status, 200);
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, undefined);
   });
 
   test("a PR review attempt's restates are stored on its stage row (PBI 190)", async () => {

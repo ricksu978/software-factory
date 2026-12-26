@@ -350,6 +350,11 @@ Given("its second git push is rejected because the run's branch moved on", funct
   const p = ctx(this).git.get("push");
   assert.ok(p, "no git push failure was planned before this one");
   p.tries[1] = "rejected";
+  // #713: no commit moved the branch really, so the shared push step's integration would find nothing to take in and
+  // push a third time. This feature is about the network retries, so its cell pushes once on a rejection, as before #713.
+  const r = ctx(this).pbi18;
+  assert.ok(r, "no run was set up");
+  r.deps = { ...r.deps, pushIntegration: false };
 });
 
 // ---- When ----

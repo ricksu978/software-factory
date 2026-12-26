@@ -24,6 +24,7 @@ import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
+import { PushFailure } from "./push.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 
 const BRANCH = "factory/pbi-482-r1";
@@ -928,10 +929,13 @@ describe("runCell", () => {
     test(`an attempt whose push fails because ${why} ends the claim with its failed report`, async () => {
       const h = harness({ nextStage: "green" });
       h.deps.git = { ...h.deps.git, push: async () => { throw boom; } };
-      await assert.rejects(h.run(), (e) => e === boom);
+      // #713: a push GitHub answered fails through the shared push step, whose PushFailure names the branch and the
+      // commit. The network's failure is rethrown as it is.
+      let thrown: unknown;
+      await assert.rejects(h.run(), (e) => { thrown = e; return why === "GitHub rejects it" ? e instanceof PushFailure && /rejected/.test(e.message) : e === boom; });
       const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
       assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["green started", "green failed"]);
-      assert.equal(stages.at(-1).message, boom.message);
+      assert.equal(stages.at(-1).message, (thrown as Error).message);
       assert.equal(stages.at(-1).endsClaim, true);
       assert.deepEqual(h.transitions(), []);
       // The report that ends the claim goes last: the cell API turns down an upload once the item has left InProgress.
@@ -4125,6 +4129,312 @@ describe("runCell", () => {
     assert.deepEqual(of("self-review"), [1, 2]);
     assert.deepEqual(of("open-pr"), [1, 2]);
     assert.deepEqual(of("green"), [1, 2]);
+  });
+
+  /** Keeps a commit attempt 1's reviewer approved on its side ref on origin, as a failed push leaves it (#713). */
+  const keptReview = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "attempt-1");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    commitWork(other, "reviewed.txt", "reviewed\n");
+    const sha = git(other, "rev-parse", "HEAD");
+    const ref = `refs/factory/${BRANCH}/self-review-1`;
+    git(other, "push", "-q", "origin", `HEAD:${ref}`);
+    h.deps.ctx.passedReview = { attempt: 1, sha, scenarioNotes: [], ref };
+    h.deps.ctx.stageAttempts = { red: 1, green: 1, "self-review": 1 };
+    return sha;
+  };
+  const selfReviewsPassed = (h: ReturnType<typeof harness>) =>
+    h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "passed").map((c) => c.body);
+
+  test("a reused review covers one self-review only: after a return to Green the self-reviewer is asked about the new commits (#713)", async () => {
+    let checks = 0;
+    const reviewedAt: string[] = [];
+    const h = harness({ nextStage: "self-review", script: (a, stage) => {
+      if (a.agent === "factory-self-reviewer") reviewedAt.push(git(a.cwd, "rev-parse", "HEAD"));
+      if (stage === "green" && a.mode === "cell") commitWork(a.cwd, "app.txt", "fixed for CI\n");
+    } });
+    const sha = keptReview(h);
+    h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });
+    assert.equal(await h.run(), "done");
+    const [first, second] = selfReviewsPassed(h);
+    assert.deepEqual([first.attempt, first.passedReview.attempt, first.passedReview.sha], [2, 1, sha], "attempt 2 didn't reuse attempt 1's review");
+    assert.equal(reviewedAt.length, 1, "the self-reviewer wasn't asked exactly once, after Green's new commit");
+    assert.notEqual(reviewedAt[0], sha);
+    assert.deepEqual([second.attempt, second.passedReview.attempt, second.passedReview.sha], [3, 3, reviewedAt[0]]);
+  });
+
+  test("commands.setup runs again when a reused review's commit is taken in, before Open PR's Definition of Done check (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    keptReview(h);
+    const log = fwd(join(h.root, "setup-runs"));
+    const installed = fwd(join(h.root, "installed"));
+    h.deps.config.commands.setup = `echo ran >> "${log}"; if test -f reviewed.txt; then echo yes > "${installed}"; fi`;
+    h.deps.policies.dod = policy("dod", `- [ ] The reviewed dependency is installed. \`run: test -f "${installed}"\`\n`);
+    assert.equal(await h.run(), "done");
+    assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 2);
+    assert.deepEqual(h.started(), ["self-review", "open-pr", "pr-review"], "the run went back to Green");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0);
+  });
+
+  test("commands.setup runs only at the claim when a reused review's commit is already the branch's head (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    h.deps.ctx.passedReview = { attempt: 1, sha: git(h.dir, "rev-parse", "HEAD"), scenarioNotes: [] };
+    h.deps.ctx.stageAttempts = { red: 1, green: 1, "self-review": 1 };
+    const log = fwd(join(h.root, "setup-runs"));
+    h.deps.config.commands.setup = `echo ran >> "${log}"`;
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0);
+    assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
+  });
+
+  test("a commands.setup that fails on a reused review's commit blocks the run, with the commit already pushed (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    h.deps.config.commands.setup = "if test -f reviewed.txt; then echo no registry >&2; exit 3; fi";
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /commands\.setup exited 3: no registry/);
+    assert.deepEqual(h.started(), ["self-review"]);
+    assert.equal(git(h.origin, "rev-parse", BRANCH), sha);
+  });
+
+  // The branch on GitHub is then at a commit the cell's checkout never fetched, and git answers for one as for a clash.
+  for (const [why, declined] of [["its second push is rejected too", false], ["a repository rule declines its push after the branch moved", true]] as const) {
+    test(`a self-review keeps its passed review when ${why}, and the retry reuses it (#713)`, async () => {
+      const h = harness({ nextStage: "self-review" });
+      const other = join(h.root, "other");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      commitWork(h.dir, "reviewed.txt", "reviewed\n");
+      const sha = git(h.dir, "rev-parse", "HEAD");
+      // Another commit lands on the branch just before each of the cell's pushes.
+      const own = h.deps.git;
+      let pushes = 0;
+      const cloned = git(h.origin, "rev-parse", BRANCH);
+      h.deps.git = { ...own, push: async (f) => {
+        commitWork(other, `moved-${++pushes}.txt`, "moved\n");
+        git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+        if (declined) throw Object.assign(new Error("Command failed: git push"), { stderr: ` ! [remote rejected] HEAD -> ${BRANCH} (pre-receive hook declined)` });
+        await own.push(f);
+      } };
+      await assert.rejects(h.run(), (e) => e instanceof PushFailure && !e.clash);
+      assert.equal(pushes, declined ? 1 : 2);
+      const tip = git(other, "rev-parse", "HEAD");
+      assert.throws(() => git(h.dir, "cat-file", "-e", tip), "the checkout holds the branch's newest commit, so this test proves nothing");
+      const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
+      const ref = `refs/factory/${BRANCH}/self-review-1`;
+      // The last commit the cell knew the branch held: the one it cloned, or the one its integration took in.
+      const known = declined ? cloned : git(other, "rev-parse", "HEAD~1");
+      assert.deepEqual(failed.passedReview, { attempt: 1, sha, scenarioNotes: [], ref, tip: known });
+      assert.equal(git(h.origin, "rev-parse", ref), sha);
+
+      // The retry is a new claim, in a fresh clone of the branch.
+      const dir = join(h.root, "retry");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, dir);
+      git(dir, "config", "user.email", "c@example.com");
+      git(dir, "config", "user.name", "c");
+      Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+      Object.assign(h.deps.ctx, { passedReview: failed.passedReview, stageAttempts: { red: 1, green: 1, "self-review": 1 } });
+      h.agentCalls.length = 0;
+      assert.equal(await h.run(), "done");
+      assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0, "the retry reviewed again");
+      assert.equal(selfReviewsPassed(h)[0].passedReview.sha, sha);
+      for (const c of [sha, tip]) git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`);
+    });
+  }
+
+  /** Force-pushes the branch on GitHub from another clone to a commit that replaces its last one, and returns the commit dropped (#713). */
+  const dropLast = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "dropper");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    const dropped = git(other, "rev-parse", "HEAD");
+    git(other, "reset", "-q", "--hard", "HEAD~1");
+    commitWork(other, "instead.txt", "instead\n");
+    git(other, "push", "-q", "--force", "origin", `HEAD:refs/heads/${BRANCH}`);
+    return { dropped, now: git(other, "rev-parse", "HEAD") };
+  };
+
+  test("a commit someone removed from the branch during self-review stays removed, and the review isn't kept (#713)", async () => {
+    let drop = { dropped: "", now: "" };
+    const h = harness({ nextStage: "self-review", script: (a) => { if (a.agent === "factory-self-reviewer") drop = dropLast(h); } });
+    commitWork(h.dir, "work.txt", "work\n");
+    await assert.rejects(h.run(), (e) => e instanceof PushFailure && e.dropped);
+    assert.equal(git(h.origin, "rev-parse", BRANCH), drop.now);
+    assert.equal(git(h.origin, "for-each-ref", "--contains", drop.dropped, "refs/factory"), "", "a side ref holds the removed commit");
+    const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
+    assert.equal(failed.passedReview, undefined);
+  });
+
+  test("a retry reviews again when a commit the kept review holds was removed from the branch since (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    const { dropped } = dropLast(h);
+    h.deps.ctx.passedReview!.tip = dropped;
+    const dir = join(h.root, "retry");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, dir);
+    git(dir, "config", "user.email", "c@example.com");
+    git(dir, "config", "user.name", "c");
+    Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+    await h.run();
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    for (const c of [dropped, sha]) assert.throws(() => git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`));
+  });
+
+  /** Commits `file` to the branch on GitHub from another clone, as someone else's push during a stage does (#713). */
+  const landOther = (h: ReturnType<typeof harness>, file: string, text: string) => {
+    const other = join(h.root, "lander");
+    if (!existsSync(other)) {
+      git(h.root, "clone", "-q", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+    }
+    git(other, "fetch", "-q", "origin");
+    git(other, "checkout", "-q", "-B", "landing", `origin/${BRANCH}`);
+    commitWork(other, file, text);
+    git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+    return git(other, "rev-parse", "HEAD");
+  };
+  test("a retry reviews again when the commit the failed push took in was removed from the branch and its clone lacks it (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    // Attempt 1's first push took this commit in and its second was rejected, so the side ref doesn't hold it.
+    const taken = landOther(h, "taken.txt", "taken\n");
+    assert.equal(dropLast(h).dropped, taken);
+    h.deps.ctx.passedReview!.tip = taken;
+    const dir = join(h.root, "retry");
+    // A plain clone of a local path copies the removed commit too, unlike a clone from GitHub.
+    git(h.root, "clone", "-q", "--no-local", "-b", BRANCH, h.origin, dir);
+    git(dir, "config", "user.email", "c@example.com");
+    git(dir, "config", "user.name", "c");
+    assert.throws(() => git(dir, "cat-file", "-e", taken), "the clone holds the removed commit, so this test proves nothing");
+    Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    for (const c of [taken, sha]) assert.throws(() => git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`));
+  });
+
+  test("a retry that reuses a passed review restores a locked feature file its clone holds an outside edit to, before self-review passes (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    const landed = landOther(h, FEATURE, "@pbi-482\nFeature: Edited elsewhere\n");
+    const dir = join(h.root, "retry");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, dir);
+    git(dir, "config", "user.email", "c@example.com");
+    git(dir, "config", "user.name", "c");
+    Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+    // Every head the branch on GitHub had after a push, and the one it had as self-review passed.
+    const lock = git(h.origin, "show", `${h.lockSha}:${FEATURE}`);
+    const own = h.deps.git;
+    const pushed: string[] = [];
+    h.deps.git = { ...own, push: async (f) => { await own.push(f); pushed.push(git(h.origin, "show", `${BRANCH}:${FEATURE}`)); } };
+    let atPass = "";
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (r) => {
+      if (r.stageId === "self-review" && r.status === "passed") atPass = git(h.origin, "rev-parse", BRANCH);
+      return stage(r);
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0, "the retry reviewed again");
+    assert.equal(git(h.origin, "show", `${atPass}:${FEATURE}`), lock, "self-review passed with the locked feature file edited");
+    assert.equal(pushed[0], lock, "the first push left the edit at the branch's head");
+    for (const c of [sha, landed]) git(h.origin, "merge-base", "--is-ancestor", c, atPass);
+    assert.match(selfReviewsPassed(h)[0].message, /The factory undid an edit to/);
+  });
+
+  /** Runs `land` as each of open-pr's Definition of Done verdicts are stored, and returns the commits they checked. */
+  const duringDod = (h: ReturnType<typeof harness>, land: (n: number) => void) => {
+    const checked: string[] = [];
+    const store = h.deps.api.policyResults;
+    h.deps.api.policyResults = async (b) => {
+      await store(b);
+      if (b.file === "dod" && b.stageId === "open-pr") land(checked.push(b.checkedSha));
+    };
+    return checked;
+  };
+
+  for (const [what, file, text] of [["a source file", "other.txt", "other\n"], ["the locked feature file", FEATURE, "@pbi-482\nFeature: Edited elsewhere\n"]] as const) {
+    test(`a commit to ${what} that lands during open-pr's Definition of Done check is checked before the PR opens (#713)`, async () => {
+      const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+      let landed = "";
+      let openedAt = "";
+      const checked = duringDod(h, (n) => { if (n === 1) landed = landOther(h, file, text); });
+      const open = h.deps.repoHost.openOrUpdatePr;
+      h.deps.repoHost.openOrUpdatePr = async (p) => { openedAt ||= git(h.origin, "rev-parse", BRANCH); return open(p); };
+      assert.equal(await h.run(), "done");
+      assert.equal(checked.length, 2);
+      assert.equal(checked[1], openedAt, "the PR opened at a commit the Definition of Done check never judged");
+      git(h.origin, "merge-base", "--is-ancestor", landed, openedAt);
+      assert.match(h.prs[0]!.body, new RegExp(`checked these lines at ${openedAt}`));
+      assert.equal(git(h.origin, "show", `${openedAt}:${FEATURE}`), git(h.origin, "show", `${h.lockSha}:${FEATURE}`), "the PR holds an edit to the locked feature file");
+    });
+  }
+
+  /** Sets a commands.setup that installs what landed.txt needs, and a Definition of Done line that checks it's there (#713). */
+  const needsSetup = (h: ReturnType<typeof harness>) => {
+    const log = fwd(join(h.root, "setup-runs"));
+    const installed = fwd(join(h.root, "installed"));
+    h.deps.config.commands.setup = `echo ran >> "${log}"; if test -f landed.txt; then echo yes > "${installed}"; fi`;
+    h.deps.policies.dod = policy("dod", `- [ ] What landed is installed. \`run: test ! -f landed.txt || test -f "${installed}"\`\n`);
+    return () => readFileSync(log, "utf8").trim().split("\n").length;
+  };
+
+  test("commands.setup runs again when self-review's push takes in a commit, before Open PR's Definition of Done check (#713)", async () => {
+    const h = harness({ nextStage: "self-review", script: (a) => { if (a.agent === "factory-self-reviewer") landOther(h, "landed.txt", "landed\n"); } });
+    commitWork(h.dir, "work.txt", "work\n");
+    const runs = needsSetup(h);
+    assert.equal(await h.run(), "done");
+    assert.equal(runs(), 2);
+    assert.deepEqual(h.started(), ["self-review", "open-pr", "pr-review"], "the run went back to Green");
+  });
+
+  test("commands.setup runs again when Open PR's own push takes in a commit, before the check runs again (#713)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const runs = needsSetup(h);
+    duringDod(h, (n) => { if (n === 1) landOther(h, "landed.txt", "landed\n"); });
+    assert.equal(await h.run(), "done");
+    assert.equal(runs(), 2);
+    assert.deepEqual(h.started(), ["open-pr", "pr-review"], "the run went back to Green");
+  });
+
+  test("a commit that lands during open-pr's check and fails the Definition of Done opens no PR (#713)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    h.deps.policies.dod = policy("dod", "- [ ] No bad file. `run: test ! -f bad.txt`\n");
+    duringDod(h, (n) => { if (n === 1) landOther(h, "bad.txt", "bad\n"); });
+    await h.run();
+    assert.equal(h.prs.length, 0);
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed"), "open-pr's attempt didn't fail");
+    assert.match(h.agentCalls.find((a) => a.stage === "green")!.prompt, /No bad file/, "Green wasn't handed the failed line");
+  });
+
+  test("a branch that moves during each of open-pr's checks fails the attempt and opens no PR (#713)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const checked = duringDod(h, (n) => { landOther(h, `moved-${n}.txt`, "moved\n"); });
+    await assert.rejects(h.run(), /opened no PR at a commit it hasn't checked/);
+    assert.equal(checked.length, 3);
+    assert.equal(h.prs.length, 0);
+  });
+
+  test("a claim that starts at Green never reuses an earlier review (#713)", async () => {
+    const h = harness({ nextStage: "green" });
+    keptReview(h);
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    assert.equal(selfReviewsPassed(h)[0].passedReview.attempt, 2);
+  });
+
+  test("a self-review whose checkout holds commits beyond the head it cloned reviews them, not reusing an earlier review (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    keptReview(h);
+    commitWork(h.dir, "extra.txt", "nobody reviewed this\n");
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    assert.equal(selfReviewsPassed(h)[0].passedReview.attempt, 2);
   });
 
   test("CI failing at open-pr hands green each failed check's name, URL and log (PBI 232)", async () => {

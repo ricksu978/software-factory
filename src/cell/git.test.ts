@@ -188,6 +188,20 @@ describe("shellGit", () => {
     assert.equal(await g.historyFrom(tip), "rewrites");
   });
 
+  test("pushRef keeps a commit on a side ref, and fetchRef in a fresh clone returns it without moving a branch (#713)", async () => {
+    const { origin, work } = repos();
+    const reviewed = git(work, "rev-parse", "HEAD");
+    const ref = "refs/factory/feature/self-review-1";
+    await shellGit(work, "feature").pushRef(reviewed, ref);
+    assert.equal(git(origin, "rev-parse", ref), reviewed);
+    assert.equal(git(origin, "branch", "--list", "feature"), "", "the side ref push moved the run's branch");
+    const fresh = join(origin, "..", "fresh");
+    git(join(origin, ".."), "clone", "-q", "-b", "main", origin, fresh);
+    const before = git(fresh, "rev-parse", "HEAD");
+    assert.equal(await shellGit(fresh, "feature").fetchRef(ref), reviewed);
+    assert.equal(git(fresh, "rev-parse", "HEAD"), before);
+  });
+
   test("dropSkipMarkers rewords only the commits origin doesn't hold, keeping their files, authors and merges (#1132)", async () => {
     const { pusher, work } = repos();
     const g = shellGit(work, "feature");

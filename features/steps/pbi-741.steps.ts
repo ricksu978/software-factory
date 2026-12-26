@@ -35,6 +35,7 @@ import { promisify } from "node:util";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { sentences } from "./pbi-389.steps.ts";
 import { pbi827TestRuns } from "./pbi-827-test-runs.steps.ts";
+import { pbi713 } from "./pbi-713.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 120_000 };
@@ -353,6 +354,8 @@ async function claim(world: object, stage: string): Promise<void> {
 When("the cell runs self-review", LONG, async function () {
   // PBI 827's test-run feature shares the words, and runs the cell from self-review with its own agent.
   if (pbi827TestRuns.active(this)) return pbi827TestRuns.run(this, "self-review");
+  // #713's feature shares the words too, and runs self-review against a repo host whose branch moves meanwhile.
+  if (pbi713.active(this)) return pbi713.runSelfReview(this);
   mine(this).ran = "self-review";
   await claim(this, "self-review");
 });
@@ -437,6 +440,7 @@ Then("the branch head on the repo host is the fix pass's commit", function () {
 });
 
 Then("the branch head on the repo host is still {string}", function (label: string) {
+  if (pbi713.active(this)) return pbi713.hostHeadIsStill(this, label);
   assert.equal(short(hostHead(cell(this))), short(sha(mine(this), label)), `the branch head on the repo host isn't ${label}`);
 });
 

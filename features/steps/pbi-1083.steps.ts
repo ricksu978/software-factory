@@ -511,7 +511,7 @@ Then("the startup lines' unit test passes on the branch", long, async function (
 
 /**
  * The unit test run the scenario's When made: this file's startup lines' test, or another feature's unit test run
- * left as the world's `unitTest` (#1168's GitHub client test), so "it fails" serves both.
+ * left as the world's `unitTest` (#1168's GitHub client test, #713's push-path guard test), so "it fails" serves all.
  */
 function unit(world: object): Run {
   const u = ctx(world).unit ?? (world as { unitTest?: Run }).unitTest;

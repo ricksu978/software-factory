@@ -165,6 +165,21 @@ export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
 }
 
 /**
+ * #713: a self-review attempt's passed review, as its `/stage` report gives it, or null when it isn't one. `ref` is the
+ * side ref under refs/factory/ the attempt kept the reviewed commit on; one of another shape is dropped.
+ * `tip` is the last commit the attempt knew the branch on GitHub held, dropped too unless it's a full commit id.
+ */
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string; tip?: string };
+export function passedReviewOf(v: unknown): PassedReview | null {
+  const r = v as Partial<PassedReview> | null;
+  if (!r || typeof r !== "object" || !Number.isInteger(r.attempt) || typeof r.sha !== "string" || !/^[0-9a-f]{40}$/.test(r.sha)) return null;
+  const notes = Array.isArray(r.scenarioNotes) ? r.scenarioNotes.filter((n): n is string => typeof n === "string") : [];
+  const ref = typeof r.ref === "string" && /^refs\/factory\/[\w./-]+$/.test(r.ref) && !r.ref.includes("..") ? r.ref : null;
+  const tip = typeof r.tip === "string" && /^[0-9a-f]{40}$/.test(r.tip) ? r.tip : null;
+  return { attempt: r.attempt!, sha: r.sha, scenarioNotes: notes, ...(ref ? { ref } : {}), ...(tip ? { tip } : {}) };
+}
+
+/**
  * Reads a passed `/stage` report's `gateRun` (PBI 680): the commit Green's gate passed at, its commands, at most 10, each
  * cut to 2,000 characters, and the counts of scenarios that passed and failed. A gate CI ran (PBI 550) also names its
  * checks as `ci`, at most 20, each with its run's URL.
@@ -928,6 +943,19 @@ const routes: Record<string, Route> = {
       "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
       [run.run_id],
     )).rows.map((r) => r.gate_run);
+    // #713: the run's last self-review attempt, when it failed after its reviewer answered APPROVED, hands that review
+    // to the retry. A later attempt, passed or not, leaves none standing. So does a later attempt that was stopped, by
+    // a lease that ran out or a restart's drain, before it reported anything: on purpose, since a stopped attempt may
+    // have pushed work in progress to the branch that the earlier review never saw, and its resume reviews afresh.
+    // An attempt of any other stage that started since leaves none either, as after the run went back to Green or its
+    // scenarios were unlocked: that stage's work was never reviewed.
+    const lastSelfReview = await c.query<{ passed_review: PassedReview | null }>(
+      `select case when exists (select from stage_run o where o.run_id = s.run_id and o.stage_id <> 'self-review' and o.started_at > s.started_at)
+         then null else s.passed_review end as passed_review
+       from stage_run s where s.run_id = $1 and s.stage_id = 'self-review' and s.status <> 'started' order by s.attempt desc limit 1`,
+      [run.run_id],
+    );
+    const passedReview = lastSelfReview.rows[0]?.passed_review ?? null;
     // #1075: the PR body's findings Open PR's or PR review's last attempt held, when it went back to Green on a line about
     // the branch or PR review went back to Open PR on lines about the body. Open PR's next brief holds them, even when a
     // new claim starts before Open PR runs again. An Open PR attempt that ended since, failed or passed, stored the ones
@@ -1109,6 +1137,7 @@ const routes: Record<string, Route> = {
       dodVerdicts: dod.rows.map((v) => ({ index: v.criterion_index, criterion: v.criterion, status: v.status, reason: v.reason ?? "" })),
       dodCheckedSha: dod.rows[0]?.checked_sha ?? null,
       scenarioNotes: run.scenario_notes ?? [],
+      ...(passedReview ? { passedReview } : {}),
       trustedComments,
       threadCommentCounts,
       trustedBot: run.trusted_bot,
@@ -1401,6 +1430,11 @@ const routes: Record<string, Route> = {
     // PBI 549: an attempt that ends passed or failed shows the cell lived to report it, so its deaths in a row start again.
     if (status === "passed" || status === "failed") {
       await c.query("update run set cell_deaths = 0, cell_death_stage = null where id = $1", [run.run_id]);
+    }
+    // #713: a failed self-review attempt whose reviewer answered APPROVED keeps that review, so a retry can reuse it.
+    if (status === "failed" && stageId === "self-review" && body.passedReview !== undefined) {
+      const review = passedReviewOf(body.passedReview);
+      if (review) await c.query("update stage_run set passed_review = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, JSON.stringify(review)]);
     }
     // PBI 152: a passed self-review's scenario notes stay with the run, so an open-pr in a later claim still has them.
     if (status === "passed" && stageId === "self-review") {

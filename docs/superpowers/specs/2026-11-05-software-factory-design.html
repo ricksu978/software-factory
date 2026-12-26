@@ -2644,6 +2644,60 @@ stateDiagram-v2
 
       the same loop your CLAUDE.md sets for every PR.
 
+      Self-review pushes its result through the cell's one push step,
+
+      which every stage's push goes through.
+
+      When origin turns the push down because the run's branch moved on,
+
+      that step fetches the branch,
+
+      integrates it keeping both sides' commits,
+
+      and pushes once more.
+
+      A conflict while integrating,
+
+      or a second push turned down,
+
+      ends the step with a push failure that names the branch,
+
+      the local commit and the commit on origin,
+
+      and the step pushes no more.
+
+      The stage records a passed review whose push failed,
+
+      so the stage's next attempt in the run reuses that review's result and pushes again without reviewing again.
+
+      For that reuse, the failed attempt keeps the reviewed commit on a side ref under <code>refs/factory/</code>,
+
+      which the retry takes into its fresh clone (#713).
+
+      The retry reviews again when the failed attempt kept no such commit,
+
+      or when the retry can't take it in.
+
+      The attempt keeps none after a conflict while integrating,
+
+      after a push the cell refused because HEAD no longer holds the branch's head,
+
+      after a push the step refused because someone removed a commit from the branch,
+
+      after the cell lost its lease,
+
+      or when the side ref can't be pushed.
+
+      The retry can't take it in when the side ref can't be fetched or has moved,
+
+      when the reviewed commit no longer merges cleanly into the branch,
+
+      when it holds a commit someone has since removed from the branch,
+
+      or when the retry's checkout already holds work of its own, such as a merge of the base.
+
+      It also reviews again when another stage, or a self-review attempt that was stopped, ran in between.
+
       Commits already on the item's branch are its history:
 
       their messages aren't findings,
@@ -10575,6 +10629,43 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    Every push the cell makes goes through one shared push step (#713).
+    When GitHub rejects a push as non-fast-forward,
+    because the branch gained a commit from elsewhere while a stage worked,
+    the step fetches the branch,
+    takes its new commits into the local branch once,
+    and pushes once more, never with force.
+    When those commits clash with the local ones,
+    it merges nothing and pushes nothing,
+    and its push failure names the branch, the local commit and the remote commit.
+    It never pushes a third time.
+    The cell checks its lease again before the second push.
+    When the branch no longer holds the last commit the cell knew it held,
+    someone removed that commit,
+    so the step merges nothing and pushes nothing,
+    and its push failure names the removed commit.
+    When a commit it took in edits a locked feature file,
+    the cell restores the file to the lock commit and pushes the restore.
+    When a commit lands during Open PR's Definition of Done check,
+    the check runs again at the merged commit before the PR opens,
+    at most twice in an attempt,
+    and a branch that moves once more fails the attempt with no PR opened.
+    A guard test fails when code in <code>src/cell</code>, or in the shared folders the cell runs code from, such as <code>src/bdd</code>, pushes outside that step.
+    A self-review whose reviewer answered APPROVED keeps that review on its attempt,
+    and when its push fails it also keeps the reviewed commit on a side ref under <code>refs/factory/</code>.
+    The retry merges that commit into its fresh clone of the branch,
+    and pushes again without asking the self-reviewer.
+    The failed attempt keeps no review for the retry when the branch's new commits clashed with the local ones,
+    when the cell refused the push because the local branch no longer holds the branch's head on GitHub,
+    when someone removed a commit from the branch,
+    when the cell lost its lease,
+    or when the side ref can't be pushed.
+    The retry then reviews again.
+    It also reviews again when it can't fetch the side ref or finds it moved,
+    when the reviewed commit no longer merges cleanly,
+    when that commit holds one someone has since removed from the branch,
+    when its checkout holds work of its own, such as a merge of the base,
+    or when another stage, or a self-review attempt that was stopped, ran in between.
     A stage attempt whose push fails ends its claim at once (PBI 634),
     whether GitHub rejected the push,
     a repository rule on GitHub declined it,

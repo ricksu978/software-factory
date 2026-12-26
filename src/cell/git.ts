@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { dropSkipMarkers, holdsSkipMarker } from "../core/skip-ci.ts";
+import { pushArgs, pushRefArgs } from "./push.ts";
 import { rateLimitedFrom, realSleep, type RetryFence, withRetries } from "./retry.ts";
 
 const run = promisify(execFile);
@@ -27,13 +28,25 @@ export type Git = {
    * index, through `git merge-tree --write-tree`. A commit already merged merges cleanly.
    */
   mergesCleanly(commit: string): Promise<boolean>;
+  /** #713: whether `commit`'s history holds `ancestor`. The checkout must hold both, so callers fetch them first. */
+  holds(commit: string, ancestor: string): Promise<boolean>;
   /** Commits every change, deletions included. Returns HEAD, unchanged when there's nothing to commit. */
   commitAll(msg: string): Promise<string>;
   /**
-   * Pushes HEAD to the run's branch, retrying a network fault. `fence.signal` ends the retries and kills a push in
+   * Pushes HEAD to the run's branch, retrying a network fault. Only the shared push step, src/cell/push.ts, calls it (#713). `fence.signal` ends the retries and kills a push in
    * flight. `fence.beforeRetry` runs before each retry, so a lease check there keeps a fenced-off cell from pushing.
    */
   push(fence?: RetryFence): Promise<void>;
+  /**
+   * #713: pushes `sha` to `ref`, a side ref outside refs/heads, without force, retrying a network fault as push does.
+   * Only the shared push step's file, src/cell/push.ts, calls it, to keep a self-review's reviewed commit for its retry.
+   */
+  pushRef(sha: string, ref: string, fence?: RetryFence): Promise<void>;
+  /**
+   * #713: fetches `ref` from origin, retrying a network fault, and returns the commit it points at. It moves no branch
+   * and no remote-tracking ref, so the engine's record of the branch on GitHub stays as it was.
+   */
+  fetchRef(ref: string, fence?: RetryFence): Promise<string>;
   head(): Promise<string>;
   /**
    * PBI 423: the commit the run's branch points at on origin now, read without fetching, or null when origin has no
@@ -186,7 +199,18 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
         await git("merge-tree", "--write-tree", "--no-messages", "HEAD", commit);
         return true;
       } catch (e) {
-        // Exit code 1 is a conflict. Anything else, such as an unknown commit, is a failure of its own.
+        // Exit code 1 is a conflict, but git also exits 1 for a commit the checkout doesn't hold, so callers fetch it first.
+        // Anything else is a failure of its own.
+        if ((e as { code?: unknown }).code === 1) return false;
+        throw e;
+      }
+    },
+    async holds(commit, ancestor) {
+      try {
+        await git("merge-base", "--is-ancestor", ancestor, commit);
+        return true;
+      } catch (e) {
+        // Exit code 1 says no. Anything else, such as a commit the checkout doesn't hold, is a failure of its own.
         if ((e as { code?: unknown }).code === 1) return false;
         throw e;
       }
@@ -201,7 +225,15 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       return head();
     },
     async push(fence = {}) {
-      await remote(fence, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
+      // #713: the command line comes from the shared push step's file, the one place in cell code that names a push.
+      await remote(fence, ...pushArgs(branch));
+    },
+    async pushRef(sha, ref, fence = {}) {
+      await remote(fence, ...pushRefArgs(sha, ref));
+    },
+    async fetchRef(ref, fence = {}) {
+      await remote(fence, "fetch", "-q", "origin", ref);
+      return git("rev-parse", "FETCH_HEAD^{commit}");
     },
     head,
     async branchHead(fence = {}) {

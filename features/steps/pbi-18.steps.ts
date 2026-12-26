@@ -70,6 +70,8 @@ export type Ctx = {
   prelude?: () => Promise<void>;
   /** Extra engine dependencies, as PBI 399's steps add to run the repo's commands on a fake clock. */
   deps?: Record<string, unknown>;
+  /** #713: the run's branch, when a scenario names its own. Defaults to factory/pbi-482-r1. */
+  branch?: string;
   /** PBI 423: the answers the cell's leases got, in order, as endState reads whether a restart or a drain was set. */
   leaseAnswers?: { restarting?: boolean }[];
 };
@@ -396,7 +398,7 @@ export async function runTheCell(world: object): Promise<void> {
       ctx: {
         externalId: "482", title: "Item 482", acceptanceCriteria: Array.from({ length: c.criteria }, (_, i) => `Criterion ${i + 1} holds`),
         nextStage: c.nextStage, decision: c.decision, lockSha: c.lockSha, lockedFiles: c.lockedFiles, prNumber: c.prNumber,
-        repo: "acme/app", base: "main", branch: BRANCH, configSha: "c0ffee", sopVersion: "0.1.0",
+        repo: "acme/app", base: "main", branch: c.branch ?? BRANCH, configSha: "c0ffee", sopVersion: "0.1.0",
         dodVerdicts: [], dodCheckedSha: null,
         // The control plane's filter (Run contract 10): only trusted authors reach the cell's context.
         trustedComments: comments.filter((x) => x.author === "owner"),
@@ -407,7 +409,7 @@ export async function runTheCell(world: object): Promise<void> {
         ...c.context,
       },
       agent: ((base) => c.agent ? (a: any) => c.agent!(a, base) : base)(c.wrapAgent ? c.wrapAgent(agent(c)) : agent(c)),
-      git: shellGit(c.dir, BRANCH, c.gitDeps),
+      git: shellGit(c.dir, c.branch ?? BRANCH, c.gitDeps),
       dir: c.dir,
       repoHost: c.repoHost ?? {
         async openOrUpdatePr(p: { body: string }) { c.prBodies.push(p.body); return { number: 7, url: "https://github.com/acme/app/pull/7" }; },

@@ -265,6 +265,9 @@ function branchMovesOn(world: object) {
   git("add", "-A");
   git("commit", "-q", "-m", "someone else's commit");
   git("push", "-q", "origin", BRANCH);
+  // #713: the shared push step would take in someone else's commit, which doesn't clash, and push again. This feature
+  // is about a push that stays rejected, so its cell pushes once, as before #713.
+  r.deps = { ...r.deps, pushIntegration: false };
 }
 
 Given("the cell's git push is rejected because the run's branch moved on", function () {
