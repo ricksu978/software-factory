@@ -2054,14 +2054,35 @@ describe("cell API", dbTest, () => {
       });
     }
 
-    test("approving a later request clears a note an Open PR attempt held, since the lock has moved", async () => {
+    test("approving a later request clears the note an Open PR attempt held, and keeps its other findings", async () => {
       const cell = await claimed("pr-review");
       const context = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
-      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "started", unreadNote: ["old\0 note"] })).status, 200);
-      assert.deepEqual((await context()).mergeNote, ["old\uFFFD note"]);
+      const unreadNote = [turnedDownFinding("old\0 note", true), "The summary names no log line."];
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "started", unreadNote })).status, 200);
+      assert.deepEqual((await context()).mergeNote, [turnedDownFinding("old\uFFFD note", true), unreadNote[1]]);
       await decided(cell, "approve");
-      assert.equal((await context()).mergeNote, undefined);
+      assert.deepEqual((await context()).mergeNote, [unreadNote[1]]);
     });
+
+    for (const [what, carry, left] of [
+      ["alone", { tried: 0, findings: [turnedDownFinding(note, true)] }, null],
+      ["beside a finding and a spent try", { tried: 1, findings: [turnedDownFinding(note, true), "totals include VAT fails"] }, { tried: 1, findings: ["totals include VAT fails"] }],
+    ] as const) {
+      test(`approving a later request clears the note PR review carried ${what} as it went back to Open PR`, async () => {
+        const cell = await claimed("pr-review");
+        const post = async (body: object) => assert.equal((await send(cell.runId, cell.token, "POST", "/stage", body)).status, 200);
+        const context = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
+        await decided(cell, "changes");
+        await post({ stageId: "pr-review", attempt: 1, status: "started" });
+        await post({ stageId: "pr-review", attempt: 1, status: "failed", retryCarry: carry });
+        await post({ stageId: "open-pr", attempt: 1, status: "started", unreadNote: [turnedDownFinding(note, true)] });
+        await post({ stageId: "open-pr", attempt: 1, status: "failed" });
+        assert.deepEqual((await context()).retry, { stageId: "pr-review", ...carry });
+        await decided(cell, "approve", 2);
+        const after = await context();
+        assert.deepEqual([after.mergeNote, after.retry], [undefined, left && { stageId: "pr-review", ...left }]);
+      });
+    }
 
     for (const [why, ends] of [["a failed report", { status: "failed" }], ["a stopped report whose question follows", { status: "stopped", questionFollows: true }]] as const) {
       test(`a note pr-review left unread at the pending-CI question reaches the claim after the answer, after ${why}`, async () => {

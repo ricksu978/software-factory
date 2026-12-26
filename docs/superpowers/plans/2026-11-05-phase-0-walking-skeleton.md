@@ -3606,7 +3606,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     keeping at most 50 findings of 4,000 characters each,
     and gives 400 for one that isn't a list of strings.
     `/context` hands it on as `mergeNote` while the run's last attempt, a merge aside, is that one.
-    Approving a feature change request clears it, since the lock has moved.
+    Approving a feature change request takes a merge's turned-down note out of it, since the lock has moved.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
@@ -3619,6 +3619,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
     as `{ tried: 0, findings }` with the note in one finding (PBI 365),
     or on its newest `merge` attempt when a merge of the base asked, even when Green sent the held request (PBI 840).
+    Approving a later request takes such a merge's note out of the carry of each of the run's attempts,
+    and leaves the other findings and the spent tries (PBI 840).
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
@@ -10425,8 +10427,9 @@ from spec §6 rows 1 to 7:
       when those findings are another stage's, as a pass back to green's,
       `/context` hands the note beside them as `mergeNote`,
       so the claim's stage reads it before any pass back to Green.
-      Approve clears a note still held on a `merge` attempt,
-      since the lock has moved.
+      Approve clears such a note from every attempt of the run that still holds it,
+      since the lock has moved,
+      and leaves the other findings held beside it.
       Either way the item moves through `feature_change_decided` to Queued,
       and `next_stage` is left as it was:
       the stage that asked,

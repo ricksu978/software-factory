@@ -221,6 +221,29 @@ export function turnedDownFinding(note: string, byMerge = false): string {
 }
 
 /**
+ * PBI 840: an approval moves the run's lock, so the note on a merge's earlier request that was turned down no longer
+ * holds. It may still wait for an agent on any of the run's attempts: the `merge` one, the ones that handed it on in
+ * their carry, and the Open PR one that held it for the PR review. Only that note goes, since the same lists can hold
+ * findings that still stand, and the tries a carry spent stay spent.
+ */
+async function dropMergeNotes(c: pg.PoolClient, runId: string): Promise<void> {
+  const head = turnedDownFinding("", true);
+  const kept = (findings: string[]) => findings.filter((f) => !f.startsWith(head));
+  const rows = (await c.query<{ id: string; retry_carry: { tried: number; findings: string[] } | null; unread_note: string[] | null }>(
+    "select id, retry_carry, unread_note from stage_run where run_id = $1 and (retry_carry is not null or unread_note is not null)", [runId])).rows;
+  for (const { id, retry_carry: carry, unread_note: unread } of rows) {
+    const findings = kept(carry?.findings ?? []);
+    const held = kept(unread ?? []);
+    if (findings.length === (carry?.findings.length ?? 0) && held.length === (unread?.length ?? 0)) continue;
+    await c.query("update stage_run set retry_carry = $2::jsonb, unread_note = $3::jsonb where id = $1", [
+      id,
+      carry && (findings.length || carry.tried > 0) ? JSON.stringify({ ...carry, findings }) : null,
+      held.length ? JSON.stringify(held) : null,
+    ]);
+  }
+}
+
+/**
  * PBI 365: the Product Owner's decision on the feature change request the item waits on in FeatureChangeRequest. Only
  * a product owner's applies, as at sign-off (spec §8). Approve commits each file's proposed version to the run's
  * branch in one commit on top of its head, through the repo host, and moves the run's lock to that commit, so every
@@ -271,10 +294,7 @@ export async function decideFeatureChange(
         files: files.map((f) => ({ path: f.path, text: f.after })),
       });
       await c.query("update run set features_lock_sha = $2 where id = $1", [run.id, sha]);
-      // PBI 840: a merge's earlier request may have been turned down with its note not yet briefed. The lock has moved
-      // since, so that note no longer holds.
-      await c.query("update stage_run set retry_carry = null where run_id = $1 and stage_id = 'merge' and retry_carry is not null", [run.id]);
-      await c.query("update stage_run set unread_note = null where run_id = $1 and unread_note is not null", [run.id]);
+      await dropMergeNotes(c, run.id);
     } else {
       // `/context` reads the note on the attempt that asked as the next claim's retry. For pr-review, which runs while
       // the run stays at open-pr or address, `/context` hands it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
