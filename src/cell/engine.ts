@@ -1733,9 +1733,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     answeredAt?: string;
   } | null = null;
   // #1102: the question and the owner's answer the claim's next agent that can change the branch is briefed with:
-  // Red's, Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
+  // Red's (#820, #1181), Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
   // Each attempt whose agent runs gets them until one passes, so a failed attempt's retry gets them again, and no agent
-  // after that one is briefed with them.
+  // after that one is briefed with them. A base merge before Red is briefed with them too, but its pass leaves them for Red.
   let answered: AnsweredQuestion | null = ctx.answered ?? null;
   // #1102: the stage that took up a wait on a commit an attempt briefed with an answer pushed, and that answer's time.
   // An attempt of that stage that passes uses the answer, though its own agent didn't run, as the cell API counts it.
@@ -2256,10 +2256,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const retryNote = (findings: string[]) => findings.length ? `## Your last attempt failed\n\n${findings.map((f) => `- ${f}`).join("\n")}` : "";
   const brief = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
   // #1102: the question and the owner's answer, for the brief of the agent the attempt in flight runs, which the attempt
-  // then records. Empty when there's none to brief.
-  const answeredNow = (): string => {
+  // then records. Empty when there's none to brief. #1181: with `keep`, the attempt only notes it in its message and
+  // records no `answeredAt`, so neither this claim nor the cell API counts its pass as using the answer.
+  const answeredNow = ({ keep = false } = {}): string => {
     if (!answered || !current) return "";
-    current.answeredAt = answered.at;
+    if (keep) current.notes = [...(current.notes ?? []), answeredNote(answered.at)];
+    else current.answeredAt = answered.at;
     return answeredBrief(answered);
   };
   // PBI 140: a stage whose last attempt a stop cut short resumes from the work in progress that attempt pushed.
@@ -4525,8 +4527,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     if (conflict.length) {
       await begin("merge");
+      // #1181: a merge before Red leaves the answer for Red, which keeps getting it until an attempt of its own passes.
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow(), lockedNote(), await commitNote()));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow({ keep: stage === "red" }), lockedNote(), await commitNote()));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];

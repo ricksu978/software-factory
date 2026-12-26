@@ -6,7 +6,8 @@
 // that takes over that CI wait, in a later attempt of the same stage with no agent and no `answeredAt`; that pass uses
 // the answer too. Until then each claim's context hands it on, so a claim that only waits on CI, a push that cancels CI
 // on the commit the item waited on and a failed attempt's retry don't drop it. Of two unused answers, only the newer
-// one is handed on.
+// one is handed on. A base merge before Red is briefed with the answer but names no `answeredAt`, so its pass leaves the
+// answer for Red (#1181).
 import { fenced } from "./fence.ts";
 
 /** The line the worker prints as it starts, the live evidence that this code runs (src/worker/start-lines/1102.ts). */

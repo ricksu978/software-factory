@@ -3272,11 +3272,12 @@ stateDiagram-v2
 
       A claim after an answer to a question that blamed the base still merges the base (PBI 754).
 
-      When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
-      Red's agent gets them too, since Red's own question can send the item to Needs input (#820).
+      When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Red, Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
+      Red is one of them since Red's own question can send the item to Needs input (#820, #1181).
 
       The answer holds until an attempt whose agent was briefed with it passes, so a claim that only waited on CI, or an attempt that failed or was stopped, doesn't use it up.
       A push that cancels CI on the waited commit doesn't drop it either.
+      The exception is a base merge in a claim that resumes at Red: its agent is briefed with the answer, but its pass leaves the answer for Red (#1181).
 
       A newer answer replaces it.
       It unlocks no signed-off scenario.
