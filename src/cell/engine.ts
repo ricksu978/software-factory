@@ -1245,12 +1245,16 @@ export function resumeNote(base: string, stop: ResumeStop | undefined): string {
 /**
  * #850: the gate run that stands in for Green's agent and gate at `head` in a resumed Green claim: the last gate run an
  * earlier attempt reported passing at `head`, else each CI check the Definition of Done names, `gateChecks`, that passed
- * on `head`. A run or check on any other commit stands in for nothing. Null when none stands in.
+ * on `head`. `ci` is what CI says of `head`: its overall status and each check. As in Green's gate on CI, the named checks
+ * stand in only when CI as a whole passed there, so none does while another check failed, still runs or was cancelled. A
+ * run or check on any other commit stands in for nothing. Null when none stands in.
  */
-export function earlierGateAt(head: string, gateRuns: GateRun[], commands: string[], gateChecks: string[], checks: CiCheck[] | null): GateRun | null {
+export function earlierGateAt(head: string, gateRuns: GateRun[], commands: string[], gateChecks: string[], ci: { status: CheckAnswer["status"]; checks: CiCheck[] | null } | null): GateRun | null {
   const gate = gateRuns.findLast((g) => g.sha === head && g.failed === 0);
   if (gate) return gate;
-  const passed = (checks ?? []).filter((c) => gateChecks.includes(c.name) && c.conclusion === "success");
+  // The checks are read after the status, so one that began or failed in between shows only in them.
+  if (ci?.status !== "success" || !ci.checks?.every((c) => c.conclusion === "success")) return null;
+  const passed = ci.checks.filter((c) => gateChecks.includes(c.name));
   return passed.length ? { sha: head, commands, passed: 0, failed: 0, ci: passed.map((c) => ({ name: c.name, url: c.url })) } : null;
 }
 
@@ -3134,7 +3138,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // #850: in a later Green claim, the gate pass at the branch's head an earlier attempt reported, or the Definition of
-  // Done's CI check that passed there, stands in for Green's agent and gate. The Definition of Done is checked at that
+  // Done's CI check that passed there with the rest of CI, stands in for Green's agent and gate. The Definition of Done is checked at that
   // head: when it passes, so does the attempt, with no agent call. Otherwise Green's agent runs, briefed with the lines
   // that failed. Null when nothing stands in at the head, and Green runs as it did before.
   type EarlierPass = { gate: GateRun; passed: true } | { gate: GateRun; passed: false; findings: string[] };
@@ -3142,12 +3146,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const head = await git.head();
     const gateRuns = ctx.gateRuns ?? [];
     const ask = !gateRuns.some((g) => g.sha === head && g.failed === 0) && gateChecks.length && api.ciChecks;
-    const checks = ask ? await api.ciChecks!(head).catch((e: unknown) => {
+    const readHead = async () => {
+      const { status } = await api.checks(head);
+      return { status, checks: status === "success" ? await api.ciChecks!(head) : null };
+    };
+    const ci = ask ? await readHead().catch((e: unknown) => {
       if (e instanceof LeaseLost) throw e;
-      console.error("reading CI's checks at the resumed Green's head failed, so Green's agent runs:", e);
+      console.error("reading CI at the resumed Green's head failed, so Green's agent runs:", e);
       return null;
     }) : null;
-    const gate = earlierGateAt(head, gateRuns, gateCommands(), gateChecks, checks);
+    const gate = earlierGateAt(head, gateRuns, gateCommands(), gateChecks, ci);
     if (!gate) return null;
     gateRun = gate;
     const dod = dodFindings(await checkDod("green", attempt));

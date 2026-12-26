@@ -18,9 +18,28 @@ test("earlierGateAt takes no gate run at another commit, nor one with a failed s
 });
 
 test("earlierGateAt falls back to the Definition of Done's CI checks that passed on the head", () => {
-  const g = earlierGateAt(HEAD, [gate("beef002")], COMMANDS, ["ci"], [check("ci", "success"), check("lint", "success")]);
+  const g = earlierGateAt(HEAD, [gate("beef002")], COMMANDS, ["ci"], { status: "success", checks: [check("ci", "success"), check("lint", "success")] });
   assert.deepEqual(g, { sha: HEAD, commands: COMMANDS, passed: 0, failed: 0, ci: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/ci" }] });
-  assert.equal(earlierGateAt(HEAD, [], COMMANDS, ["ci"], [check("ci", "failure")]), null);
+  assert.equal(earlierGateAt(HEAD, [], COMMANDS, ["ci"], { status: "failure", checks: [check("ci", "failure")] }), null);
+});
+
+test("earlierGateAt takes no passed CI check while another check on the head failed, still runs or was cancelled", () => {
+  for (const other of ["failure", "pending", "cancelled"] as const) {
+    const checks = [check("ci", "success"), check("images", other)];
+    assert.equal(earlierGateAt(HEAD, [], COMMANDS, ["ci"], { status: other, checks }), null, other);
+    // The check list is read after the status, so it can show a check the status didn't.
+    assert.equal(earlierGateAt(HEAD, [], COMMANDS, ["ci"], { status: "success", checks }), null, `${other}, seen only in the list`);
+  }
+});
+
+test("earlierGateAt takes no passed CI check while a second named check, or a re-run of the same one, hasn't finished", () => {
+  assert.equal(earlierGateAt(HEAD, [], COMMANDS, ["ci", "e2e"], { status: "pending", checks: [check("ci", "success"), check("e2e", "pending")] }), null);
+  assert.equal(earlierGateAt(HEAD, [], COMMANDS, ["ci"], { status: "pending", checks: [check("ci", "success"), check("ci", "pending")] }), null);
+});
+
+test("earlierGateAt takes no CI check when CI as a whole is still pending, though every listed check passed", () => {
+  // A workflow between its jobs, whose check suite hasn't completed (#1175).
+  assert.equal(earlierGateAt(HEAD, [], COMMANDS, ["ci"], { status: "pending", checks: [check("ci", "success")] }), null);
 });
 
 test("earlierGateMessage names the commit, the gate run's attempt, and that Green's agent didn't run", () => {

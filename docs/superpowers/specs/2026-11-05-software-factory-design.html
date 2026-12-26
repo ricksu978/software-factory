@@ -6251,7 +6251,9 @@ Feature: Export invoices to CSV
 
     An earlier attempt's gate run that passed at the head comes first.
 
-    Next comes each CI check a <code>dod.md</code> <code>ci:</code> line names that passed on the head.
+    Next comes each CI check a <code>dod.md</code> <code>ci:</code> line names that passed on the head,
+
+    but only when CI as a whole passed there: while any check failed, still runs or was cancelled, none stands in.
 
     With either, Green checks the Definition of Done at the head, with that gate run standing in for the lines it covers.
 

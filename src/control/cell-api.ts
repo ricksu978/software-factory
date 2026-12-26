@@ -126,20 +126,20 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
  * #850: what stopped an attempt a later claim resumes, from the overrides that stood when it ended, newest first, and
  * whether a restart's lease_expired ended its claim or its message says its lease ran out: a restart that ended its
  * claim, then a lost lease, whatever override stood, since the cell never wrapped up for one and may have pushed
- * nothing. Then a restart, a drain or a pause, the last two with the operator's reason, then an operator's stop of the
- * item's run. Undefined when none of them shows.
+ * nothing. Then an operator's stop of the item's run, then a pause, with the operator's reason: each cuts a stage short
+ * (leaseAnswer). A restart or a drain, the latter with its reason, only ends a claim at a stage boundary, so it's named
+ * only when neither of those stood. Undefined when none of them shows.
  */
 export function resumeStopOf(overrides: { scope: string; kind: string; reason: string }[], o: { restarted: boolean; leaseRanOut: boolean }): ResumeStop | undefined {
   const find = (kind: string) => overrides.find((x) => x.kind === kind);
   if (o.restarted) return { cause: "restart" };
   if (o.leaseRanOut) return { cause: "lease-lost" };
-  if (find("restart")) return { cause: "restart" };
-  for (const kind of ["drain", "pause"] as const) {
-    const x = find(kind);
-    if (x) return { cause: kind, ...(x.reason.trim() ? { reason: Array.from(x.reason.trim()).slice(0, 500).join("") } : {}) };
-  }
+  const withReason = (cause: "pause" | "drain"): ResumeStop | undefined => {
+    const x = find(cause);
+    return x && { cause, ...(x.reason.trim() ? { reason: Array.from(x.reason.trim()).slice(0, 500).join("") } : {}) };
+  };
   if (find("stop_run")) return { cause: "operator" };
-  return undefined;
+  return withReason("pause") ?? (find("restart") ? { cause: "restart" } : withReason("drain"));
 }
 
 /**

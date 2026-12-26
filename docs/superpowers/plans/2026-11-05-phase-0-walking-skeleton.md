@@ -567,7 +567,8 @@ A task that touches one of them follows this section and does not restate it.
      `resumeStopOf` reads it from the overrides that stood when the attempt ended, and from its claim's `lease_expired`:
      `restart` when a restart's `lease_expired` ended the claim,
      then `lease-lost` for a green attempt whose message says its lease ran out, whatever override stood,
-     then `restart`, `drain` or `pause`, the last two with the operator's reason, then `operator` for an item's `stop_run`.
+     then `operator` for an item's `stop_run`, then `pause`, with the operator's reason, since each cuts a stage short,
+     then `restart` or `drain`, the latter with its reason, since those only end a claim at a stage boundary.
      With none of them, `stop` is absent.
      The resume brief, `resumeNote`, says the factory stopped the earlier attempt and names that cause,
      such as `a drain of the factory, for "upgrading Docker"`,
@@ -1361,8 +1362,11 @@ A task that touches one of them follows this section and does not restate it.
       A claim that starts at green, in a run with an earlier green attempt,
       looks at `HEAD` before its first attempt runs Green's agent, whether or not it has a `resume`.
       `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
-      With none, it reads `/ci-checks` at `HEAD` when `dod.md` names a `ci:` check,
-      and takes each such check that passed there, as `ciGate` would.
+      With none, it reads CI at `HEAD` when `dod.md` names a `ci:` check.
+      Like `ciGate`, it needs `/checks` to answer `success` for the whole commit,
+      and then takes each named check that passed there from `/ci-checks`.
+      Unlike `ciGate`, it doesn't wait for a pending CI or act on a failed one:
+      while any check failed, still runs or was cancelled, no check stands in, and Green runs its agent.
       A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
       With one, that gate run is the `gate` of the Definition of Done check at `HEAD`.
       When every line passes, the attempt passes with no agent call and no tokens,

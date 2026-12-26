@@ -4944,7 +4944,7 @@ describe("runCell", () => {
   });
 
   // #850: the harness's head is the lock commit, on which a gate run an earlier attempt reported passed.
-  const atPassedHead = async (ctx: Partial<CellContext>) => {
+  const atPassedHead = async (ctx: Partial<CellContext>, prepare?: (h: ReturnType<typeof harness>, head: string) => void) => {
     let commits = 0;
     const h = harness({ nextStage: "green", script: (a, stage) => {
       if (stage !== "green" || a.mode !== "cell") return;
@@ -4954,6 +4954,7 @@ describe("runCell", () => {
     const head = h.lockSha!;
     h.deps.ctx = { ...h.deps.ctx, stageAttempts: { green: 1 }, gateRuns: [{ sha: head, commands: ["npm test"], passed: 2, failed: 0, attempt: 1 }], ...ctx };
     if (ctx.failedCiHeads) h.deps.ctx.failedCiHeads = [{ sha: head, checks: [{ name: "ci", url: "https://ci/ci", failingTests: [] }] }];
+    prepare?.(h, head);
     await h.run();
     const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.prompt.startsWith("# Definition of Done"));
     return { ran: green.length, prompts: green.map((a) => a.prompt), passed: h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")?.body };
@@ -4974,6 +4975,21 @@ describe("runCell", () => {
     assert.equal(answered.ran, 1);
     assert.match(answered.prompts[0]!, /The short one/);
     assert.equal((await atPassedHead({ failedCiHeads: [] })).ran, 1);
+  });
+
+  test("a named CI check that passed at the head stands in for Green's gate only when CI as a whole passed there (#850)", async () => {
+    const withCi = (status: "success" | "failure" | "pending") => atPassedHead({ gateRuns: [] }, (h, head) => {
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const checks = h.deps.api.checks;
+      h.deps.api.checks = async (sha) => sha === head ? { status, failedChecks: [] } : checks(sha);
+      // The named check passed in every case: only CI's overall status tells of the check that didn't.
+      h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "success", url: "https://ci/ci" }];
+    });
+    const passed = await withCi("success");
+    assert.equal(passed.ran, 0);
+    assert.match(passed.passed.message, /the CI check "ci" passed/);
+    assert.equal((await withCi("failure")).ran, 1);
+    assert.equal((await withCi("pending")).ran, 1);
   });
 
   // PBI 562: a cell in Open PR that a red main stopped resumes Open PR from the work in progress it pushed.

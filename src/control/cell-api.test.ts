@@ -2426,12 +2426,16 @@ test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and reje
   assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
 });
 
-test("resumeStopOf names a restart first, then a drain or a pause with its reason, then an operator's stop, and a lost lease whatever stood (#850)", () => {
+test("resumeStopOf names an operator's stop, then a pause, before a restart or a drain, which cut no stage short, and a lost lease whatever stood (#850)", () => {
   const o = (kind: string, reason = "r", scope = "factory") => ({ scope, kind, reason });
   const none = { restarted: false, leaseRanOut: false };
   assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("restart")], none), { cause: "restart" });
   assert.deepEqual(resumeStopOf([], { restarted: true, leaseRanOut: true }), { cause: "restart" });
-  assert.deepEqual(resumeStopOf([o("stop_run", "x", "item"), o("drain", "upgrading Docker")], none), { cause: "drain", reason: "upgrading Docker" });
+  assert.deepEqual(resumeStopOf([o("stop_run", "x", "item"), o("drain", "upgrading Docker")], none), { cause: "operator" });
+  assert.deepEqual(resumeStopOf([o("restart"), o("stop_run", "x", "item")], none), { cause: "operator" });
+  assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("pause", "quiet hour")], none), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("restart"), o("pause", "quiet hour", "backlog")], none), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker")], none), { cause: "drain", reason: "upgrading Docker" });
   assert.deepEqual(resumeStopOf([o("pause", "quiet hour", "backlog")], none), { cause: "pause", reason: "quiet hour" });
   assert.deepEqual(resumeStopOf([o("stop_run", "x", "item")], none), { cause: "operator" });
   assert.deepEqual(resumeStopOf([], { restarted: false, leaseRanOut: true }), { cause: "lease-lost" });
