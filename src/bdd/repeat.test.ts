@@ -135,12 +135,13 @@ test("a run that throws still has its listed processes killed, and the error com
   assert.ok(!running(pid), `process ${pid} still runs`);
 });
 
-// The leftover writes `expired` if it lives out its own minute, which it does when the sweep waits for the output it holds.
+// The leftover writes `expired` if it lives out its own two minutes, which it does when the sweep waits for the output it
+// holds. That is longer than the minute the sweep may wait for the killed leftover to go.
 test("a listed process that holds a killed cucumber-js's output open is killed, not waited for, and the output so far is kept", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bdd-repeat-held-output-"));
   const pidFile = join(dir, "pid");
   const expired = join(dir, "expired");
-  const leftover = `setTimeout(() => { require("node:fs").writeFileSync(${JSON.stringify(expired)}, ""); process.exit(); }, 60_000)`;
+  const leftover = `setTimeout(() => { require("node:fs").writeFileSync(${JSON.stringify(expired)}, ""); process.exit(); }, 120_000)`;
   const bin = join(dir, "cucumber.mjs");
   writeFileSync(bin, `
 import { spawn } from "node:child_process";
@@ -153,7 +154,7 @@ writeSync(1, "said before the kill\\n");
 process.kill(process.pid, "SIGKILL");
 `);
   try {
-    const r = await runScenario({ cwd: dir, env: process.env, bin }, "Leaves a process");
+    const r = await runScenario({ cwd: dir, env: process.env, bin }, "Leaves a process", { waitMs: 60_000 });
     const pid = Number(readFileSync(pidFile, "utf8"));
     assert.ok(!existsSync(expired), "the sweep waited for the process to end by itself");
     assert.ok(!running(pid), `process ${pid} still runs`);

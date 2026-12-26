@@ -174,9 +174,9 @@ export function runResult(r: { code: number | null; output: string }, left: numb
   return { passed: false, output: `${r.output}\nbdd:repeat: processes ${left.join(", ")} the run started were still running when it gave up on them\n` };
 }
 
-/** One run of the scenario, and the sweep of the processes it started. */
-export async function runScenario(c: Cucumber, name: string): Promise<RunResult> {
-  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name), "exit"));
+/** One run of the scenario, and the sweep of the processes it started, which waits up to `waitMs` for them to go, or KILL_MS when unset. */
+export async function runScenario(c: Cucumber, name: string, o: { waitMs?: number } = {}): Promise<RunResult> {
+  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name), "exit"), { waitMs: o.waitMs });
   return runResult(value, left);
 }
 
