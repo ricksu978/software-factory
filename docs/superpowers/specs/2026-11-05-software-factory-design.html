@@ -3253,6 +3253,7 @@ stateDiagram-v2
       When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Red, Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
 
       The answer holds until an attempt whose agent was briefed with it passes, so a claim that only waited on CI, or an attempt that failed or was stopped, doesn't use it up.
+      The exception is a base merge in a claim that resumes at Red: its agent is briefed with the answer, but its pass leaves the answer for Red (#1181).
       A push that cancels CI on the waited commit doesn't drop it either.
 
       A newer answer replaces it.
