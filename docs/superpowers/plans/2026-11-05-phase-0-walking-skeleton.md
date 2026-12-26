@@ -627,6 +627,17 @@ A task that touches one of them follows this section and does not restate it.
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
+   When `/context` also hands `retry` findings for address,
+   such as the note on a merge's turned-down request,
+   the stage's agent runs on them first, and CI is read on the head it leaves (PBI 840).
+   Green's `retry` beside a `ciWait` holds findings its agent has read already,
+   so Green does the same only when `/context` marks them `unread: true`,
+   as it does when they hold that note.
+   Open-pr with `retry` findings reads CI on the branch head first, as before every session (#701, below),
+   and its agent runs on them once that CI has finished.
+   An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
+   hands them to the next claim as `retryCarry`, with `tried: 0` when no try is spent,
+   and so does a pr-review claim that ends that way before the review (PBI 840).
    Address's `ciPending` also names `seen`,
    each line thread its attempt read and left open, with the thread's trusted comment count then,
    plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).
@@ -641,7 +652,7 @@ A task that touches one of them follows this section and does not restate it.
    a retry's and a resumed claim's included.
    `pending` there ends the claim with no session,
    through the same `stopped` report with `ciPending` and `reason: "CI pending"`,
-   carrying a retry's spent tries as `retryCarry`.
+   carrying a retry's spent tries, and any findings its session would have been briefed with, as `retryCarry`.
    Every other stage's stop with `ciPending` gives that `reason` too.
    `/checks` answers `failure` as soon as one check fails,
    so on `failure` the cell reads `/ci-checks` too, and a check still pending there counts as `pending`.
@@ -3586,11 +3597,15 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
     under a drain or a restart being prepared,
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
+    or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
+    or, at open-pr, with tries spent (#701, PBI 840),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
-    as `{ tried: 0, findings }` with the note in one finding (PBI 365).
+    as `{ tried: 0, findings }` with the note in one finding (PBI 365),
+    or on its newest `merge` attempt when a merge of the base asked, even when Green sent the held request (PBI 840).
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
+    `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
     and drops it on any other report,
     keeping at most 50 findings of 4,000 characters each,
     and gives 400 for one of another shape,
@@ -8549,6 +8564,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
+  mergeNote?: string[];   // the note on a merge's turned-down request, beside another stage's findings in retry (PBI 840)
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
@@ -8621,6 +8637,38 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and the next claim merges the newer base (PBI 331).
   The engine looks for conflict markers in those paths before it calls `commitAll`,
   which would otherwise commit the markers as the resolution.
+  After the check, when the run has a lock,
+  and after a merge with no conflict that changed a locked file,
+  which gets a `merge` attempt of its own with no agent,
+  the engine reads each locked file at the merge's head and runs `restoreLock`,
+  committing any file it put back as `merge(<tag>): restore the locked feature files` (PBI 840).
+  Each restored file whose merged text differs from the branch's before the merge is one the merge changed.
+  For those it first records the request on the `merge` attempt,
+  as `mergeRequest` on a second `started` report,
+  with the commit the push will put on the branch,
+  which the cell API keeps in `stage_run.merge_request` until a request is sent.
+  `/context` hands it to the next claim while the run's lock is the one it was made under,
+  so a claim that ended between the push and the request loses nothing:
+  a branch that holds the commit asks at once, before any stage,
+  and one that doesn't merges the base again and asks afresh.
+  A GitHub rate limit on that push pushes nothing more,
+  and the run stays at the stage the merge came before.
+  When the claim is at address or PR review,
+  the request is held and nothing is pushed until the merge, its locked files restored,
+  passes the Definition of Done lines that name no CI check,
+  which run after `commands.setup` (#1074).
+  A failed line ends the `merge` attempt failed and goes back to Green with the request still held,
+  and Green sends the request, before its gate, once its commit passes those lines.
+  Then it ends the `merge` attempt failed, or Green's when Green sent the held request,
+  with a message that says the merge of the base asks to change them,
+  pushes the rest of the merge,
+  posts `feature_change_requested` with each file's text at the lock commit as `before`,
+  the merge's as `after`, empty for a file it deleted,
+  a `reason` that names the base and says whether the change is the base's own or the agent's,
+  and `merge: true`, which the comment on the item words itself by,
+  and returns `waiting`,
+  as a stage's request does.
+  A merge that changed no locked file passes as before.
   From red onward,
   that is red,
   green,
@@ -10340,9 +10388,29 @@ from spec §6 rows 1 to 7:
       so a decision handled again after its transaction rolled back leaves one approval commit (PBI 412).
       Changes keeps the lock,
       and sets `retry_carry` on the run's last attempt,
-      other than a merge pass,
+      the one that asked,
       to `{ tried: 0, findings: [turnedDownFinding(note)] }`,
       so `/context` hands the note to the stage that asked as its `retry`.
+      A merge's request, told by the `merge: true` its files carry,
+      sets it on the run's newest `merge` attempt instead,
+      even when Green sent the request the merge held.
+      `/context` then hands the note to the run's next stage,
+      the one the merge came before,
+      until an attempt at another stage has started since the decision (PBI 840).
+      At pr-review the PR reviewer and its addresser both read it,
+      and a pass back to green before the review hands it to Green.
+      A claim there that ends before the review,
+      as on running CI or the pending-CI question,
+      reports it as its `retryCarry`,
+      so the next claim still gets it.
+      It goes in front of any findings the claim already carries,
+      whose spent tries stay spent.
+      At address and pr-review,
+      when those findings are another stage's, as a pass back to green's,
+      `/context` hands the note beside them as `mergeNote`,
+      so the claim's stage reads it before any pass back to Green.
+      Approve clears a note still held on a `merge` attempt,
+      since the lock has moved.
       Either way the item moves through `feature_change_decided` to Queued,
       and `next_stage` is left as it was:
       the stage that asked,

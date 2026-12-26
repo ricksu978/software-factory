@@ -33,6 +33,7 @@ import { ctx as dashCtx } from "./pbi-175.steps.ts";
 import { db as baseFailDb } from "./pbi-215.steps.ts";
 import { ctx as base260 } from "./pbi-260.steps.ts";
 import { pbi809 } from "./pbi-809.steps.ts";
+import { pbi840 } from "./pbi-840.steps.ts";
 
 const REPO = "acme/widgets";
 const BOT = "factory[bot]";
@@ -181,6 +182,8 @@ function prOf(world: object, n: number) {
 }
 
 Given("GitHub reports PR {int} as conflicting with its base", function (n: number) {
+  // PBI 840's claim at address reads the PR's state from its own repo host.
+  if (pbi840.active(this)) return pbi840.conflicting(this, n);
   prOf(this, n).mergeable = false;
 });
 

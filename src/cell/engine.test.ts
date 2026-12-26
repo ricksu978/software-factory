@@ -202,6 +202,13 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
   return { deps, calls, agentCalls, prs, routes, transitions, started, dir, origin, root, lockSha, run: () => runCell(deps) };
 }
 
+/** The feature change request the claim's merge recorded before its push (PBI 840), as the next claim's context has it. */
+function recordedRequest(h: ReturnType<typeof harness>) {
+  const r = h.calls.filter((c) => c.route === "/stage" && c.body.mergeRequest).at(-1)?.body.mergeRequest;
+  assert.ok(r, "the merge recorded no request");
+  return r;
+}
+
 describe("commandEnv", () => {
   test("passes FACTORY_PG_BIN to the gates' commands when the image sets it, and none of the cell's tokens", () => {
     const cell = { PATH: "/usr/bin", HOME: "/home/factory", FACTORY_PG_BIN: "/usr/lib/postgresql/17/bin", RUN_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "x" };
@@ -1058,6 +1065,281 @@ describe("runCell", () => {
     } });
     assert.equal(await h.run(), "done");
     assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed"));
+  });
+
+  test("a merge agent that changes a locked feature file asks for the feature change, and the rest of the merge is pushed with the file restored (PBI 840)", async () => {
+    let mergeSha = "";
+    const h = harness({ conflict: true, script: (a, stage) => {
+      if (stage === "merge" && a.prompt.includes("merge conflict")) {
+        writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+        appendFileSync(join(a.cwd, FEATURE), "# fits the base\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--no-edit");
+        mergeSha = git(a.cwd, "rev-parse", "HEAD");
+      }
+    } });
+    const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "feature_change_requested");
+    assert.equal(t.featureChange.length, 1);
+    const f = t.featureChange[0];
+    assert.equal(f.path, FEATURE);
+    assert.equal(f.before, `${lock}\n`);
+    assert.equal(f.after, `${git(h.dir, "show", `${mergeSha}:${FEATURE}`)}\n`);
+    assert.match(f.reason, /merge of main/);
+    const pushed = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
+    assert.equal(git(h.dir, "show", `${pushed}:${FEATURE}`), lock);
+    assert.equal(git(h.dir, "show", `${pushed}:app.txt`), "both sides");
+    const ended = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status !== "started");
+    assert.equal(ended.at(-1)!.body.status, "failed");
+    assert.match(ended.at(-1)!.body.message, /merge of main asks to change features\/pbi-482\.feature/);
+    // The second started report records the request, before the push, with the commit the push put on the branch.
+    assert.deepEqual(h.started(), ["merge", "merge"]);
+    assert.deepEqual(recordedRequest(h), { head: pushed, files: t.featureChange });
+  });
+
+  describe("a base merge that changes a locked feature file (PBI 840)", () => {
+    const mergeEdits: Script = (a, stage) => {
+      if (stage !== "merge") return;
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      appendFileSync(join(a.cwd, FEATURE), "# fits the base\n");
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "commit", "-q", "--no-edit");
+    };
+    const fresh = (h: ReturnType<typeof harness>, name: string) => {
+      const dir = join(h.root, name);
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, dir);
+      git(dir, "config", "user.email", "c@example.com");
+      git(dir, "config", "user.name", "c");
+      return dir;
+    };
+    /** main takes the branch's feature file, then changes it, and app.txt too when `app` says so. */
+    const mainChanges = (h: ReturnType<typeof harness>, app?: string) => {
+      const seed = join(h.root, "seed");
+      git(seed, "checkout", "-q", "main");
+      git(seed, "merge", "-q", "--ff-only", BRANCH);
+      writeFileSync(join(seed, FEATURE), "@pbi-482\nFeature: Item 482\n# main changed it\n");
+      if (app) writeFileSync(join(seed, "app.txt"), app);
+      git(seed, "commit", "-qam", "another item changes the feature");
+      git(seed, "push", "-q", "origin", "main");
+    };
+
+    test("a rate limit on the push of the request leaves nothing pushed, and the next claim merges and asks afresh", async () => {
+      let t = Date.parse("2026-12-25T14:00:00Z"), n = 0;
+      const h = harness({ nextStage: "open-pr", conflict: true, script: mergeEdits, deps: { now: () => new Date(t), sleep: async (ms) => { t += ms; } } });
+      const real = h.deps.git;
+      h.deps.git = { ...real, push: async (f) => {
+        if (++n <= 2) throw new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T14:40:00Z"));
+        return real.push(f);
+      } };
+      await h.run();
+      const last = h.calls.filter((c) => c.route === "/stage").at(-1)!.body;
+      assert.deepEqual([last.stageId, last.status, last.workPushed, h.transitions().length, n], ["merge", "stopped", false, 0, 2]);
+      const dir = fresh(h, "next");
+      const merges = h.agentCalls.length;
+      h.deps.ctx.mergeRequest = recordedRequest(h);
+      await runCell({ ...h.deps, dir, git: shellGit(dir, BRANCH) });
+      assert.deepEqual(h.transitions().map((x) => x.event), ["feature_change_requested"]);
+      assert.ok(h.agentCalls.length > merges, "the next claim ran no merge agent");
+    });
+
+    test("the next claim asks, running no agent, when a stop came between the push and the request", async () => {
+      let pushed = false;
+      const h = harness({ nextStage: "open-pr", conflict: true, script: mergeEdits, lease: async () => ({ stop: pushed }) });
+      const push = h.deps.git.push;
+      h.deps.git = { ...h.deps.git, push: async (f) => { await push(f); pushed = true; } };
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(h.transitions(), []);
+      pushed = false;
+      const ran = h.agentCalls.length;
+      const dir = fresh(h, "next");
+      const request = recordedRequest(h);
+      h.deps.ctx.mergeRequest = request;
+      assert.equal(await runCell({ ...h.deps, dir, git: shellGit(dir, BRANCH) }), "waiting");
+      assert.deepEqual(h.transitions(), [{ event: "feature_change_requested", featureChange: request.files }]);
+      assert.equal(h.agentCalls.length, ran);
+    });
+
+    for (const nextStage of ["address", "pr-review"] as const) {
+      const failing = (green: Script) => {
+        const h = harness({ nextStage, conflict: true, script: (a, stage) => {
+          if (stage === "merge") writeFileSync(join(a.cwd, "bad.txt"), "bad\n");
+          mergeEdits(a, stage);
+          return green(a, stage);
+        } });
+        h.deps.ctx.prNumber = 7;
+        h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: false, lastChangesRequestedAt: null });
+        h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+        h.deps.shell = async (c) => ({ code: c === "test ! -f bad.txt" && existsSync(join(h.dir, "bad.txt")) ? 1 : 0, out: "", all: "", stopped: false });
+        const pushed: string[] = [];
+        const real = h.deps.git;
+        h.deps.git = { ...real, push: async (f) => { pushed.push(git(h.dir, "ls-tree", "--name-only", "HEAD")); return real.push(f); } };
+        return { h, pushed };
+      };
+
+      test(`at ${nextStage}, a merge that asks and fails a line naming no CI check is held, and Green sends the request once it passes (#1074)`, async () => {
+        let greens = 0;
+        const { h, pushed } = failing((a, stage) => {
+          if (stage !== "green" || ++greens < 2) return;
+          git(a.cwd, "rm", "-q", "bad.txt");
+          git(a.cwd, "commit", "-qm", "remove the bad file");
+        });
+        assert.equal(await h.run(), "waiting");
+        assert.equal(greens, 2);
+        assert.equal(pushed.length, 1);
+        assert.doesNotMatch(pushed[0]!, /bad\.txt/);
+        assert.deepEqual(h.transitions().map((x) => x.event), ["feature_change_requested"]);
+        assert.match(h.transitions()[0].featureChange[0].after, /# fits the base/);
+        assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
+        const merge = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "failed")!;
+        assert.match(JSON.stringify(merge.body), /Prose rules hold/);
+        assert.match(h.agentCalls.find((a) => a.prompt.includes("asks to change a locked feature file"))!.prompt, /Prose rules hold/);
+      });
+
+      test(`at ${nextStage}, a merge that asks and never passes the line is never pushed (#1074)`, async () => {
+        const { h, pushed } = failing(() => undefined);
+        assert.equal(await h.run(), "failed");
+        assert.deepEqual(pushed, []);
+        assert.deepEqual(h.transitions().map((x) => x.event), ["retries_exhausted"]);
+      });
+    }
+
+    describe("a claim that takes up a CI wait with the owner's note on a turned-down request", () => {
+      const NOTE = "Their note: keep the old step";
+      const waiting = (nextStage: string, o: Parameters<typeof harness>[0] = {}) => {
+        const h = harness({ nextStage, ...o });
+        h.deps.ctx.prNumber = 7;
+        h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null });
+        const sha = git(h.origin, "rev-parse", BRANCH);
+        h.deps.ctx.ciWait = { stageId: nextStage, sha, since: new Date().toISOString(), seen: {} };
+        h.deps.ctx.retry = { stageId: nextStage, tried: 0, findings: [NOTE], ...(nextStage === "green" ? { unread: true as const } : {}) };
+        if (nextStage === "green") {
+          h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+          h.deps.api.ciChecks = async () => [{ name: "ci", url: "https://github.com/acme/shop/runs/1", conclusion: "success", completedAt: "2026-12-26T10:00:00Z" }];
+        }
+        return { h, sha };
+      };
+      const readers = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.prompt.includes(NOTE)).map((a) => a.stage);
+
+      for (const nextStage of ["green", "address", "open-pr", "pr-review"]) {
+        test(`at ${nextStage}, that stage's agent reads the note before the PR is handed over`, async () => {
+          const { h } = waiting(nextStage);
+          assert.equal(await h.run(), "done");
+          assert.ok(readers(h).includes(nextStage as never), "the stage's agent didn't read the note");
+        });
+      }
+
+      for (const nextStage of ["green", "address"]) {
+        test(`at ${nextStage}, the note is read even when CI on the waited commit still runs, and the wait keeps its start`, async () => {
+          const { h, sha } = waiting(nextStage);
+          h.deps.ctx.ciWait!.since = new Date(Date.now() - 60_000).toISOString();
+          h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+          assert.equal(await h.run(), "stopped");
+          assert.deepEqual(readers(h), [nextStage]);
+          const stop = h.calls.filter((c) => c.route === "/stage" && c.body.status === "stopped").at(-1)!.body;
+          assert.deepEqual([stop.ciPending.sha, stop.ciPending.since, stop.retryCarry], [sha, h.deps.ctx.ciWait!.since, nextStage === "green" ? { tried: 0, findings: [NOTE] } : undefined]);
+        });
+      }
+
+      test("at green, the agent reads the note before a CI failure on the waited commit sends it round again", async () => {
+        const { h, sha } = waiting("green");
+        h.deps.api.checks = async (s) => ({ status: s === sha ? "failure" : "success", failedChecks: s === sha ? [{ name: "ci", url: "https://github.com/acme/shop/runs/1", log: "not ok" }] : [] });
+        await h.run();
+        const greens = h.agentCalls.filter((a) => a.stage === "green");
+        assert.ok(greens[0]!.prompt.includes(NOTE), "Green's first agent didn't read the note");
+        assert.match(greens[1]!.prompt, /CI/);
+        assert.doesNotMatch(greens[0]!.prompt, /not ok/);
+      });
+
+      test("at green, findings its agent has read already leave the claim to read CI alone", async () => {
+        const { h } = waiting("green");
+        delete h.deps.ctx.retry!.unread;
+        h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+        assert.equal(await h.run(), "stopped");
+        assert.deepEqual(h.agentCalls, []);
+      });
+
+      // Open PR starts no session while CI runs (#701), so its note waits for the next claim as the PR review's does.
+      for (const nextStage of ["open-pr", "pr-review"]) {
+        test(`at ${nextStage}, CI still running before its agent hands the note to the next claim`, async () => {
+          const { h, sha } = waiting(nextStage);
+          h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+          assert.equal(await h.run(), "stopped");
+          assert.deepEqual(readers(h), []);
+          const stop = h.calls.filter((c) => c.route === "/stage" && c.body.status === "stopped").at(-1)!.body;
+          assert.deepEqual([stop.ciPending.sha, stop.ciPending.since, stop.retryCarry], [sha, h.deps.ctx.ciWait!.since, { tried: 0, findings: [NOTE] }]);
+        });
+      }
+
+      for (const nextStage of ["open-pr", "pr-review"]) for (const [how, status] of [["pending", "failed"], ["failing to read", "stopped"]] as const) {
+        test(`at ${nextStage}, CI ${how} past the cap hands the note on with the pending-CI question`, async () => {
+          const { h } = waiting(nextStage);
+          h.deps.ctx.ciWait!.since = new Date(Date.now() - 60 * 60_000).toISOString();
+          h.deps.api.checks = async () => {
+            if (how === "pending") return { status: "pending", failedChecks: [] };
+            throw new NetworkError("GET /checks", 5, new Transient("GET /checks: 503"));
+          };
+          h.deps.api.pendingChecks = async () => ["ci"];
+          assert.equal(await h.run(), "waiting");
+          assert.deepEqual(readers(h), []);
+          assert.equal(h.transitions()[0].question.pendingCi.stageId, nextStage);
+          const end = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === nextStage).at(-1)!.body;
+          assert.deepEqual([end.status, end.retryCarry], [status, { tried: 0, findings: [NOTE] }]);
+        });
+      }
+
+      for (const nextStage of ["address", "pr-review"]) {
+        test(`at ${nextStage}, that stage's agent reads the note when the claim also carries Green's findings`, async () => {
+          const { h } = waiting(nextStage);
+          delete h.deps.ctx.ciWait;
+          h.deps.ctx.retry = { stageId: "green", tried: 1, findings: ["totals include VAT fails"] };
+          h.deps.ctx.mergeNote = [NOTE];
+          assert.equal(await h.run(), "done");
+          assert.deepEqual([...new Set(readers(h))], [nextStage]);
+        });
+      }
+
+      test("address still resolves the threads the waiting claim fixed, without briefing them again", async () => {
+        const { h } = waiting("address", { ctx: { trustedComments: [ownerComment] } });
+        const id = ownerComment.threadId;
+        h.deps.ctx.ciWait = { ...h.deps.ctx.ciWait!, fixed: { [id]: 1 }, seen: { [id]: 1 } };
+        assert.equal(await h.run(), "done");
+        const told = h.agentCalls.find((a) => a.stage === "address")!.prompt;
+        assert.ok(told.includes(NOTE) && !told.includes(ownerComment.body));
+        assert.ok(h.calls.some((c) => c.route === "/repo/resolveThread" && JSON.stringify(c.body).includes(id)), "the fixed thread stays open");
+      });
+    });
+
+    test("a clean merge that changes a locked file asks too, naming main's own change", async () => {
+      const h = harness({ nextStage: "open-pr" });
+      mainChanges(h);
+      assert.equal(await h.run(), "waiting");
+      assert.deepEqual(h.transitions().map((x) => x.event), ["feature_change_requested"]);
+      const f = h.transitions()[0].featureChange[0];
+      assert.match(f.after, /# main changed it/);
+      assert.match(f.reason, /main's own change/);
+      assert.equal(h.agentCalls.length, 0);
+      assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
+    });
+
+    test("the reason names main's own change when the conflict was in another file, and the agent's when it edited the file", async () => {
+      for (const edits of [false, true]) {
+        const h = harness({ nextStage: "open-pr", script: (a, stage) => {
+          if (stage !== "merge") return;
+          writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+          if (edits) appendFileSync(join(a.cwd, FEATURE), "# fits the base\n");
+          git(a.cwd, "add", "-A");
+          git(a.cwd, "commit", "-q", "--no-edit");
+        } });
+        mainChanges(h, "main side\n");
+        writeFileSync(join(h.dir, "app.txt"), "branch side\n");
+        git(h.dir, "commit", "-qam", "branch moves");
+        git(h.dir, "push", "-q", "origin", `HEAD:${BRANCH}`);
+        await h.run();
+        assert.match(h.transitions().at(-1)!.featureChange[0].reason, edits ? /where the agent resolved the conflict/ : /main's own change/);
+      }
+    });
   });
 
   test("the rubric can't drop the factory's BDD checks, which come after it under the outranking heading", async () => {
@@ -5941,6 +6223,26 @@ describe("the PR review at a commit the repo host has (PBI 727)", () => {
     assert.match(failed.body.message, new RegExp(`CI failed on ${merged}, the claim's merge of \`origin/main\``));
     assert.ok(!h.calls.some((c) => c.route === "/repo/postReview" && c.body.commitSha === merged), "the failed head is never reviewed");
     assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
+  });
+
+  const turnedDown = { stageId: "pr-review" as const, tried: 0, findings: ["Their note: keep the old step"] };
+  test("the PR reviewer reads a turned-down request's note, so a clean review doesn't leave it unread (PBI 840)", async () => {
+    const h = harness({ nextStage: "pr-review", ctx: { retry: turnedDown } });
+    assert.equal(await h.run(), "done");
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!.prompt, /keep the old step/);
+  });
+
+  test("Green reads a turned-down request's note when CI fails on the base merge before the review (PBI 840)", async () => {
+    const h = harness({ nextStage: "pr-review", ctx: { retry: turnedDown } });
+    moveMain(h);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let merged: string | null = null;
+    h.deps.api.checks = async (sha) => {
+      if (merged === null && sha !== before) merged = sha;
+      return { status: sha === merged ? "failure" : "success", failedChecks: [] };
+    };
+    await h.run().catch(() => {});
+    assert.match(h.agentCalls.find((a) => a.stage === "green")!.prompt, /keep the old step/);
   });
 
   test("a base merge failing a line that names no CI check isn't pushed, and goes back to Green (#1074)", async () => {

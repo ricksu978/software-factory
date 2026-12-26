@@ -160,7 +160,7 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
     const featureChange = Array.isArray(p.featureChange) ? (p.featureChange as FeatureChangeFile[]) : null;
     await mirror(deps, row.itemId, p.to as ItemState, how, { eventId: row.eventId, seq: row.seq, question, featureChange });
   } else if (row.consumer === CONSUMER.decisionAnnouncement) {
-    const body = announcement(p.kind as DecisionKind, typeof p.text === "string" ? p.text : "", typeof p.about === "string" ? p.about : undefined, p.offBoard === true);
+    const body = announcement(p.kind as DecisionKind, typeof p.text === "string" ? p.text : "", typeof p.about === "string" ? p.about : undefined, p.offBoard === true, p.byMerge === true);
     // The item's stored repo takes the comment straight to its issue, which an item off the board needs (PBI 583).
     await deps.backlogFor(item.source_id).comment(item.external_id, body, `decision:${row.eventId}`, item.repo);
     // Both a comment's /approve and the dashboard's Approve write this row from decide, so either starts a pass. A

@@ -42,6 +42,7 @@ import { at, commit, ensure, featureText, lockText, mine as pbi152, pushedHead, 
 import { text } from "./pbi-189.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
+import { pbi840 } from "./pbi-840.steps.ts";
 
 const ORDERS = "features/pbi-482-orders.feature";
 const CODE = "export const holdEmptyOrders = true;\n";
@@ -166,6 +167,8 @@ Given("item {int} is InProgress", async function (_item: number) {
 });
 
 Given("the {word} agent changes {string} to {string} in {string}", function (stage: string, from: string, to: string, path: string) {
+  // PBI 840's merge agent edits the file in the claim's base merge, before any stage.
+  if (stage === "merge" && pbi840.active(this)) return pbi840.changes(this, from, to, path);
   act(this, roleOf(stage), (cwd, x) => edit(x, cwd, path, from, to));
 });
 

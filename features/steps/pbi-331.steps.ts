@@ -34,6 +34,7 @@ import { pbi727 } from "./pbi-727.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
 import { pbi809 } from "./pbi-809.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
+import { pbi840 } from "./pbi-840.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -257,6 +258,8 @@ Given("the green, refactor and open-pr stages pass", function () {
 });
 
 When("the cell runs the claim", { timeout: 120_000 }, async function () {
+  // PBI 840's claims run on PBI 152's locked-file harness, with a merge agent of their own.
+  if (pbi840.active(this)) return pbi840.runClaim(this);
   // PBI 727's claim at pr-review runs through the same harness, with no fetch log.
   if (pbi727.active(this)) return pbi727.runClaim(this);
   // PBI 754's claims, one cell per item.
@@ -275,6 +278,7 @@ Then("the item is not blocked", function () {
 });
 
 Then("the {string} attempt ends as passed", function (stage: string) {
+  if (pbi840.active(this)) return pbi840.attemptPassed(this, stage);
   if (pbi928.active(this)) return pbi928.attemptPassed(this, stage);
   if (pbi754.active(this)) return pbi754.attemptPassed(this, stage);
   const c = ctx(this).cell;
@@ -285,6 +289,7 @@ Then("the {string} attempt ends as passed", function (stage: string) {
 });
 
 Then("the run goes on to the green stage", function () {
+  if (pbi840.active(this)) return pbi840.goesOnToGreen(this);
   const c = ctx(this).cell;
   settled(c);
   const starts = c.calls.filter((x) => x.route === "/stage" && x.body.status === "started").map((x) => x.body.stageId as string);

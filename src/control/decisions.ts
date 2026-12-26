@@ -125,14 +125,19 @@ const featureChangeAnnouncements: Record<"approve" | "changes", string> = {
   approve: "Feature change approved. The factory committed the proposed feature files to the branch, locked them there, and resumes the stage that asked.",
   changes: "Feature change turned down. The locked feature files stay as they were, and the stage that asked runs again with this note.",
 };
+/** PBI 840: the same for a request a merge of the base asked, where no stage asked. */
+const mergeChangeAnnouncements: typeof featureChangeAnnouncements = {
+  approve: "Feature change approved. The factory committed the proposed feature files to the branch, locked them there, and resumes the run at the stage the merge came before.",
+  changes: "Feature change turned down. The locked feature files stay as they were, and the stage the merge came before runs with this note.",
+};
 
 /**
  * The comment that announces an applied decision on the item, quoting its text. The worker posts it from the decision's
  * outbox row (PBI 219), so the dashboard and a comment command only apply the decision, and it's announced once.
  */
-export function announcement(kind: DecisionKind, text: string, about?: string, offBoard = false): string {
+export function announcement(kind: DecisionKind, text: string, about?: string, offBoard = false, byMerge = false): string {
   const said = offBoard && kind === "answer" ? OFF_BOARD_ANSWER
-    : about === FEATURE_CHANGE && kind !== "answer" ? featureChangeAnnouncements[kind] : announcements[kind];
+    : about === FEATURE_CHANGE && kind !== "answer" ? (byMerge ? mergeChangeAnnouncements : featureChangeAnnouncements)[kind] : announcements[kind];
   return text ? `${said}\n\n> ${text.replace(/\n/g, "\n> ")}` : said;
 }
 
@@ -205,9 +210,13 @@ async function refuseEmpty(pool: pg.Pool, itemId: string, e: { externalId: strin
   );
 }
 
-/** The finding a turned-down feature change request hands the stage that asked, the Product Owner's note whole. */
-export function turnedDownFinding(note: string): string {
-  const head = "The Product Owner turned down your feature change request, so the locked feature files stay as they were at the lock commit. Make the scenarios pass as they're locked.";
+/**
+ * The finding a turned-down feature change request hands the stage that asked, the Product Owner's note whole. For a
+ * request a merge of the base asked (PBI 840), the stage the merge came before gets it, and it says whose request it was.
+ */
+export function turnedDownFinding(note: string, byMerge = false): string {
+  const asked = byMerge ? "the feature change request made when the base was merged into this branch" : "your feature change request";
+  const head = `The Product Owner turned down ${asked}, so the locked feature files stay as they were at the lock commit. Make the scenarios pass as they're locked.`;
   return note ? `${head} Their note:\n\n${note}` : head;
 }
 
@@ -216,7 +225,8 @@ export function turnedDownFinding(note: string): string {
  * a product owner's applies, as at sign-off (spec §8). Approve commits each file's proposed version to the run's
  * branch in one commit on top of its head, through the repo host, and moves the run's lock to that commit, so every
  * later gate compares the feature files against it. Changes keeps the lock and puts the note in the findings of the
- * run's last attempt, which `/context` hands the stage's next attempt as its retry. Either way the item goes back to
+ * run's last attempt, which `/context` hands the stage's next attempt as its retry. A merge's request puts it on the
+ * `merge` attempt, which `/context` hands the next attempt of the stage the merge came before (PBI 840). Either way the item goes back to
  * Queued at the stage that asked, and the decision is logged with `about: "feature_change"` and announced from its
  * outbox row. The item's row stays locked while the commit is made, so the same decision handled twice commits once:
  * the second finds the item Queued and is ignored. The commit outlives a transaction that then rolls back, so a decision
@@ -243,6 +253,13 @@ export async function decideFeatureChange(
       // The request was asked after the command was posted, so its author never saw it.
       if (asked && asked.at.getTime() > d.askedBy.getTime()) return "ignored";
     }
+    // PBI 840: a merge's request is told by its files, not by the run's last attempt: Green sends one held at address or
+    // PR review, after the `merge` attempt has ended. Its note goes on the run's newest `merge` attempt all the same.
+    // Any other request was asked by the run's last attempt.
+    const byMerge = run.feature_change.some((f) => f.merge);
+    const asker = (await c.query<{ id: string }>(
+      `select id from stage_run where run_id = $1 and (stage_id = 'merge' or not $2)
+       order by started_at desc, attempt desc limit 1`, [run.id, byMerge])).rows[0];
     if (d.kind === "approve") {
       if (!deps.repoHost) throw new Error("approving a feature change request needs a repo host to commit the proposed files");
       if (!run.repo_url) throw new Error(`run ${run.id} has no repo`);
@@ -254,19 +271,21 @@ export async function decideFeatureChange(
         files: files.map((f) => ({ path: f.path, text: f.after })),
       });
       await c.query("update run set features_lock_sha = $2 where id = $1", [run.id, sha]);
+      // PBI 840: a merge's earlier request may have been turned down with its note not yet briefed. The lock has moved
+      // since, so that note no longer holds.
+      await c.query("update stage_run set retry_carry = null where run_id = $1 and stage_id = 'merge' and retry_carry is not null", [run.id]);
     } else {
-      // The run's last attempt, at any stage but a claim's base merge, is the one that asked, which `/context` reads as
-      // the next claim's retry. For pr-review, which runs while the run stays at open-pr or address, `/context` hands
-      // it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
+      // `/context` reads the note on the attempt that asked as the next claim's retry. For pr-review, which runs while
+      // the run stays at open-pr or address, `/context` hands it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
       // gives the stage its tries afresh.
-      await c.query(
-        `update stage_run set retry_carry = $2 where id = (
-           select id from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1)`,
-        [run.id, JSON.stringify({ tried: 0, findings: [turnedDownFinding(d.text)] })]);
+      if (asker) {
+        await c.query("update stage_run set retry_carry = $2 where id = $1",
+          [asker.id, JSON.stringify({ tried: 0, findings: [turnedDownFinding(d.text, byMerge)] })]);
+      }
     }
     await transitionItem(c, d.itemId, "feature_change_decided", { actor: "human", actorId: d.userId }, { decision: d.kind });
     const eventId = await appendEvent(c, {
-      actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { about: FEATURE_CHANGE, kind: d.kind, via: d.via, text: d.text },
+      actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { about: FEATURE_CHANGE, kind: d.kind, via: d.via, text: d.text, ...(byMerge ? { byMerge } : {}) },
     });
     await writeOutboxRows(c, CONSUMER.decisionAnnouncement, eventId, [d.itemId]);
     return "applied";

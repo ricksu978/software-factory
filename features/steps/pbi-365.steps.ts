@@ -288,7 +288,7 @@ export async function lock(x: Ctx): Promise<string | null> {
 
 // ---- comments ----
 
-async function comment(world: object, login: string, body: string, again = false): Promise<void> {
+export async function comment(world: object, login: string, body: string, again = false): Promise<void> {
   const x = await built(world);
   const e = again ? x.comments.at(-1) : { login, body, commentId: `c${x.comments.length + 1}` };
   assert.ok(e, "no comment was made");

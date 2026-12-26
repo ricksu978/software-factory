@@ -53,3 +53,9 @@ test("the PBI comment names each file, its reason and its diff (PBI 364)", () =>
   assert.match(first, /```diff\n-  Then refused\n\+  Then held\n```/);
   assert.match(body.slice(b), /Reason: Needs a number[\s\S]*-x\n\+y/);
 });
+
+test("the comment of a merge's request says the merge changed the file, not a stage", () => {
+  const body = featureChangeComment([{ path: "features/a.feature", reason: "The merge of main changed it", before: "a\n", after: "b\n", merge: true }]);
+  assert.match(body, /^Feature change request\. The merge of the base into the item's branch changed a locked feature file\./);
+  assert.doesNotMatch(body.split("\n")[0]!, /stage/);
+});

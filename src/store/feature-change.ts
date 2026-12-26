@@ -11,6 +11,8 @@ import { transitionItem } from "./items.ts";
 export async function requestFeatureChange(c: pg.PoolClient, runId: string, files: FeatureChangeFile[]): Promise<void> {
   const r = await c.query<{ item_id: string }>("update run set feature_change = $2, feature_change_reminders = 0 where id = $1 returning item_id", [runId, JSON.stringify(files)]);
   if (!r.rows[0]) throw new Error(`no run ${runId}`);
+  // #840: a request a merge recorded before its push is asked now, or is out of date, so no later claim sends it again.
+  await c.query("update stage_run set merge_request = null where run_id = $1 and merge_request is not null", [runId]);
   await transitionItem(c, r.rows[0].item_id, "feature_change_requested", { actor: "agent", actorId: runId }, { featureChange: files });
 }
 
