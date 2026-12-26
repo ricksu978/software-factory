@@ -3101,6 +3101,28 @@ stateDiagram-v2
 
       and the freed WIP slot starts the next item.
 
+      Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
+
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
+
+      CI on the head that has finished starts the agent as before.
+
+      The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
+
+      An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
+
+      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+
+      So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
+
+      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again, unless a <code>dod.md</code> line names a <code>ci:</code> check, when Open PR's agent runs again (PBI 807).
+
+      The wait after Open PR's session counts from when the earlier claim began waiting on the commit,
+
+      unless the read before that session found no CI on it, when it counts afresh from the next read that finds CI still running.
+
+      At Open PR, a check that failed while another still runs counts as CI still running, in the read before its agent runs and in the agent's own reads.
+
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.
@@ -3251,6 +3273,7 @@ stateDiagram-v2
       A claim after an answer to a question that blamed the base still merges the base (PBI 754).
 
       When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Red, Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
+      Red is one of them since Red's own question can send the item to Needs input (#820, #1181).
 
       The answer holds until an attempt whose agent was briefed with it passes, so a claim that only waited on CI, or an attempt that failed or was stopped, doesn't use it up.
       A push that cancels CI on the waited commit doesn't drop it either.
@@ -3268,6 +3291,8 @@ stateDiagram-v2
       The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
 
       and records that tier without classifying the change again.
+
+      A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
 
       The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
 
@@ -4560,6 +4585,88 @@ Feature: Export invoices to CSV
 
     Red's stage on Run detail names the command it ran.
 
+    Red reads only the report that run writes during the attempt (#820).
+
+    The report file is removed just before the run,
+
+    so neither a report left from before the attempt nor the one Red's dry run wrote stands in for it.
+
+    A run that writes no report fails Red,
+
+    and every scenario Red expects is reported as not run,
+
+    whatever the agent says.
+
+    Red passes only on the factory's own red verdict for every scenario it expects,
+
+    and a scenario with no verdict is reported as not run.
+
+    Red also reads how its agent ended.
+
+    An agent whose last message says it couldn't read the run's results,
+
+    or asks anything, on any line of it,
+
+    never passes Red,
+
+    even when the report holds a red verdict for every expected scenario.
+
+    Either ending by itself moves the item to Needs input,
+
+    with the agent's last message whole in the question,
+
+    and pushes the attempt's work first.
+
+    Red's prompt asks an agent that couldn't read the results, or needs an answer, for a line that starts <code>QUESTION:</code>,
+
+    and that line counts whatever the rest of the message says,
+
+    unless it is empty, says only that there is no question, such as "none" or "N/A", or sits inside a code block.
+
+    A message without a line that counts is read for what it says.
+
+    A <code>?</code> inside code, a table, quoted text or the name of one of the item's scenarios asks nothing,
+
+    and nor does a failure in which the product, not the agent, couldn't read something.
+
+    An empty output from the command under test isn't an unread result either.
+
+    A plain request, such as "let me know how you'd like to go on", asks as a question does.
+
+    So does saying the work is stopped until the owner answers, such as "I won't go on without your go-ahead".
+
+    So does leaving a choice to the owner, such as "it's up to you whether I stub the service".
+
+    So does asking the owner to allow a read, or saying the agent needs permission or access.
+
+    An attempt that also edited a locked feature file still moves to Needs input,
+
+    with the file restored and the question saying so.
+
+    An agent refused the results couldn't read them,
+
+    but one that says it then read them another way, or on a later try, did.
+
+    An agent that says it hasn't seen the results, or isn't certain the scenarios fail, didn't read them either.
+
+    Saying what the results don't hold, such as "I did not get any results with an undefined step", shows it did.
+
+    A Red attempt that reaches its real run of <code>bdd.run</code> keeps red evidence on its record:
+
+    the report's path and each expected scenario's verdict from it,
+
+    red, green, crash or not run,
+
+    with an entry for each row of an outline whose rows share a name.
+
+    One that ends before that run keeps none,
+
+    as when its agent's last message asks something, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
+
+    The cell never reports Red as passed with no red evidence, or with evidence that holds a crash or not run verdict.
+
+    The worker prints a line saying so as it starts.
+
     Traceability still counts every scenario,
 
     filtered or not.
@@ -5486,6 +5593,22 @@ Feature: Export invoices to CSV
     so Red fails every expected scenario as not run,
 
     and Green fails too (<a href="https://github.com/cucumber/messages/blob/main/jsonschema/messages.md" target="_blank" rel="noopener">schema</a>).
+
+    Red passes only on verdicts the factory read itself from the report <code>bdd.run</code> wrote in that attempt,
+
+    with a red verdict for every scenario Red expects,
+
+    and never on what the agent says about the run.
+
+    An attempt whose agent ends by saying it couldn't read the run's results,
+
+    or by asking how to go on,
+
+    never passes Red:
+
+    the stage goes to Needs input with the agent's question.
+
+    The red evidence kept for the Increment names the report it was read from and each expected scenario's verdict.
 
     cucumber-js writes <code>testRunStarted</code> first and <code>testRunFinished</code> last,
 
@@ -12113,7 +12236,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       finished,
 
-      denied_tools.
+      denied_tools,
+
+      red_evidence.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -12123,7 +12248,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL or unpaired surrogate replaced by U+FFFD.
 
-      Both are null for any other stage's attempt (#545).</td></tr>
+      Both are null for any other stage's attempt (#545).
+
+      A Red attempt's <code>red_evidence</code> names the report its real run of <code>bdd.run</code> wrote during the attempt and gives each scenario Red expects with its verdict from it, red, green, crash or not run,
+
+      as <code>{ report, scenarios: [{ name, verdict }] }</code>.
+
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
 
       <tr><td>readiness_check</td>
 
@@ -12307,7 +12438,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       One row per commit a cell asked about,
 
-      which starts that commit's 10-minute clock for "no CI ran".</td></tr>
+      which starts that commit's 10-minute clock for "no CI ran".
+
+      The clock starts again, for every commit of the run, when the run's PR is first recorded,
+
+      since CI that runs only on <code>pull_request</code> starts once the PR is open (#701).</td></tr>
 
       <tr><td>event</td>
 

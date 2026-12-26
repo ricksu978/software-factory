@@ -432,6 +432,17 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(other, { finished: null, denied_tools: null });
   });
 
+  test("a Red attempt keeps its red evidence, and a malformed one is turned down (#820)", async () => {
+    const cell = await claimed("red");
+    const redEvidence = { report: "reports/cucumber.ndjson", scenarios: [{ name: "Totals add up", verdict: "red" }, { name: "Tax rounds half up", verdict: "not run" }] };
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 1, status: "failed", failureReason: "not run", redEvidence });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = (await db.pool.query("select red_evidence from stage_run where run_id = $1 and stage_id = 'red'", [cell.runId])).rows[0];
+    assert.deepEqual(row.red_evidence, redEvidence);
+    const bad = { report: "r", scenarios: [{ name: "Totals add up", verdict: "passed" }] };
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 2, status: "passed", redEvidence: bad })).status, 400);
+  });
+
   test("a denied call whose input holds a NUL is still recorded (#545)", async () => {
     const cell = await claimed("address");
     const deniedTools = [{ tool: "Bash", input: { command: "printf 'a\u0000b'" } }];
@@ -961,6 +972,29 @@ describe("cell API", dbTest, () => {
     assert.ok(next);
     const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
     assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, rerun });
+  });
+
+  test("open-pr's stop before its session marks its ciPending, and the next claim's wait hands the mark and its results back (#701)", async () => {
+    const results = { selfReviewRounds: 2, scenarios: [["Criterion 1 holds", "red", "green"], ["Criterion 2 holds", null, "green"]] };
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    const since = "2026-11-06T09:55:00.000Z";
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, sessionAgain: true, results }, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, sessionAgain: true, results });
+  });
+
+  test("a ciPending whose sessionAgain isn't true is turned down (#701)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    for (const sessionAgain of [false, "yes", 1, null]) {
+      const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", sessionAgain } });
+      assert.equal(r.status, 400, JSON.stringify(sessionAgain));
+    }
   });
 
   test("a ciPending whose re-run names no checks, or a malformed old run or note, is turned down (#974)", async () => {
@@ -1656,6 +1690,23 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since: answeredAt.toISOString(), rerun });
   });
 
+  test("a pending-CI question open-pr asked before its summary was done hands the claim after the answer its sessionAgain and results (#701)", async () => {
+    const results = { selfReviewRounds: 2, scenarios: [["Criterion 1 holds", "red", "green"]] };
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    const ask = (sessionAgain: unknown, results?: unknown) => post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending.", pendingCi: { stageId: "open-pr", sha: "f1x0001", sessionAgain, results } } });
+    for (const bad of [false, "yes", 1, null]) assert.equal((await ask(bad)).status, 400, JSON.stringify(bad));
+    for (const bad of [null, {}, { selfReviewRounds: -1, scenarios: [] }, { selfReviewRounds: 1, scenarios: [["a", "red"]] }]) assert.equal((await ask(true, bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await ask(true, results)).status, 200);
+    const answeredAt = new Date(Date.now() + 60_000);
+    await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = $2 where item_id = $1", [cell.itemId, answeredAt]);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", new Date(at.getTime() + 60_000)));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since: answeredAt.toISOString(), sessionAgain: true, results });
+  });
+
   test("an answered question with no pendingCi hands the next claim no wait, and a malformed pendingCi gets 400 (#941)", async () => {
     const cell = await claimed("green");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/transition", body);
@@ -2067,6 +2118,23 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body, { status: "pending", failedChecks: [] });
     clock = new Date(at.getTime() + 600_000);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body, { status: "none", failedChecks: [] });
+  });
+
+  test("checks: a commit with no checks until its PR opens is pending for 10 minutes again from when the PR is first recorded (#701)", async () => {
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    const status = async () => (await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body.status;
+    const pr = async () => assert.equal((await send(cell.runId, cell.token, "POST", "/pr", { prNumber: 9 })).status, 200);
+    assert.equal(await status(), "pending");
+    clock = new Date(at.getTime() + 600_000);
+    assert.equal(await status(), "none");
+    await pr();
+    assert.equal(await status(), "pending");
+    clock = new Date(at.getTime() + 1_199_000);
+    await pr();
+    assert.equal(await status(), "pending");
+    clock = new Date(at.getTime() + 1_200_000);
+    assert.equal(await status(), "none", "recording the PR again doesn't start the 10 minutes again");
   });
 
   test("checks: a commit already on the branch is answered without waiting (PBI 617)", async () => {

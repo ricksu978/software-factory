@@ -1133,7 +1133,8 @@ describe("runCell", () => {
     const h = harness();
     await h.run();
     const r = h.routes();
-    assert.ok(r.indexOf("/pr") < r.indexOf("/checks"));
+    // #701: open-pr reads CI once before its session too, so the read after the PR is the last one.
+    assert.ok(r.indexOf("/pr") < r.lastIndexOf("/checks"));
     assert.deepEqual(h.calls.find((c) => c.route === "/repo/requestReviewers")!.body.fallback, ["owner"]);
     assert.match(h.prs[0].body, /Refs #482/);
     assert.doesNotMatch(h.prs[0].body, /Closes/);
@@ -1724,7 +1725,8 @@ describe("runCell", () => {
     assert.equal(await h.run(), "stopped");
     const last = stopReport(h, "open-pr");
     assert.equal(last.status, "stopped");
-    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z", capMinutes: 60, pr: undefined });
+    // #701's check before the session is what finds CI running here, so the wait marks that the session runs again.
+    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z", capMinutes: 60, sessionAgain: true, pr: undefined });
     assert.match(last.message, /is still running, so the cell ended its claim/);
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
     assert.deepEqual(h.transitions(), []);
@@ -1879,8 +1881,11 @@ describe("runCell", () => {
   });
 
   test("open-pr's stop on running CI carries what the PR body was written from, for the next claim (PBI 515)", async () => {
-    const h = harness({ nextStage: "open-pr" });
-    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    // #701: CI on the branch head has finished, so the session starts. Its commit is the head the PR gets, and CI
+    // there still runs.
+    const h = harness({ nextStage: "open-pr", script: (a, stage) => { if (stage === "open-pr" && a.mode === "cell") commitWork(a.cwd, "notes.txt", "n\n"); } });
+    const start = git(h.dir, "rev-parse", "HEAD");
+    h.deps.api.checks = async (sha) => ({ status: sha === start ? "success" : "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
     const { pr } = stopReport(h, "open-pr").ciPending;
     assert.equal(typeof pr.summary, "string");
@@ -2186,6 +2191,33 @@ describe("runCell", () => {
     assert.equal(passed("merge").answeredAt, undefined, "the merge's report doesn't count the answer as used, so a later claim's red still gets it");
     assert.match(passed("merge").message, /brief carried the owner's answer/);
     assert.equal(passed("red").answeredAt, answeredCtx.answered.at);
+  });
+
+  test("a claim resumed at Red after an answer briefs Red's agent with it, and Red's pass uses it (#820)", async () => {
+    const h = harness({ nextStage: "red", ctx: answeredCtx });
+    await h.run();
+    const reds = h.agentCalls.filter((a) => a.stage === "red");
+    assert.ok(reds.length >= 1, "red's agent ran");
+    assert.ok(reds[0]!.prompt.includes("Which total?") && reds[0]!.prompt.includes("ANSWER-MARKER"), "red's brief holds the question and the answer");
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "red" && c.body.status === "passed" && c.body.answeredAt), "the passed attempt names the answer");
+    assert.ok(!h.agentCalls.some((a) => a.stage !== "red" && a.prompt.includes("ANSWER-MARKER")), "no agent after the pass is briefed with it");
+  });
+
+  test("a red agent that asks and also edited a locked feature file has the file restored and its question put to the owner (#820)", async () => {
+    const asked = "Step definitions are written. Should I also stub the totals service, or leave that for Green?";
+    const h = harness({ nextStage: "red", script: (a, stage) => {
+      if (stage !== "red") return;
+      appendFileSync(join(a.cwd, FEATURE), "# edited\n");
+      return { text: asked };
+    } });
+    await h.run();
+    assert.equal(h.agentCalls.filter((a) => a.stage === "red").length, 1, "red retried");
+    const q = h.transitions().at(-1)!.question!;
+    assert.equal(q.kind, "needs_input");
+    assert.ok(q.body.includes(asked), q.body);
+    assert.match(q.body, /undid an edit to features\/pbi-482\.feature/);
+    const pushed = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
+    assert.equal(git(h.dir, "show", `${pushed}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
   });
 
   test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
@@ -2503,7 +2535,7 @@ describe("runCell", () => {
     const last = stopReport(h, "open-pr");
     const head = git(h.origin, "rev-parse", BRANCH);
     assert.equal(last.status, "stopped");
-    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: head, since: "2026-12-06T09:00:00.000Z", capMinutes: 60, pr: undefined });
+    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: head, since: "2026-12-06T09:00:00.000Z", capMinutes: 60, sessionAgain: true, pr: undefined });
     assert.match(last.message, /GET \/checks/);
     assert.ok(last.message.includes(head));
     assert.match(last.message, /503 \{"error":"GitHub answered 502 Bad Gateway"\}/);
@@ -4121,11 +4153,13 @@ describe("runCell", () => {
   });
 
   test("a second pass after back to green writes new self-review and open-pr attempts", async () => {
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     // Green's second pass changes the commit CI failed on, so CI has something new to judge (PBI 292).
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] }));
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: onFirst(sha) ? "failure" : "success", failedChecks: [] }));
     assert.equal(await h.run(), "done");
     const of = (id: string) => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === id && c.body.status === "started").map((c) => c.body.attempt);
     assert.deepEqual(of("self-review"), [1, 2]);
@@ -4134,13 +4168,15 @@ describe("runCell", () => {
   });
 
   test("CI failing at open-pr hands green each failed check's name, URL and log (PBI 232)", async () => {
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     // Green's second pass changes the commit CI failed on, so CI has something new to judge (PBI 292).
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     const unit = { name: "unit", url: "https://ci/unit", log: "line 1\nAssertionError: expected 3 to equal 4" };
     const lint = { name: "lint", url: "https://ci/lint", log: null };
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [unit, lint] } : { status: "success", failedChecks: [] });
+    h.deps.api.checks = async (sha) => (onFirst(sha) ? { status: "failure", failedChecks: [unit, lint] } : { status: "success", failedChecks: [] });
     // In production `/ci-checks` names the same failed checks, so Green gets both findings.
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }, { name: "lint", conclusion: "failure", url: "https://ci/lint" }];
     assert.equal(await h.run(), "done");
@@ -4317,11 +4353,13 @@ describe("runCell", () => {
 
   test("CI failing at open-pr whose re-run is refused is charged to the attempt, saying the check couldn't be re-run", async (t) => {
     t.mock.method(console, "error", () => {});
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
-    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: checks === 1 ? "failure" : "success", url: "https://ci/unit" }];
+    h.deps.api.checks = async (sha) => (onFirst(sha) ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async (sha) => [{ name: "unit", conclusion: onFirst(sha) ? "failure" : "success", url: "https://ci/unit" }];
     let asked = 0;
     h.deps.api.rerunFailedChecks = async () => { asked++; throw new Error("403 Forbidden"); };
     assert.equal(await h.run(), "done");
@@ -4356,10 +4394,12 @@ describe("runCell", () => {
   });
 
   test("CI failing at open-pr with `/ci-checks` unreadable doesn't say no check was named while `/checks` named some (PBI 232)", async () => {
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: "boom" }] } : { status: "success", failedChecks: [] });
+    h.deps.api.checks = async (sha) => (onFirst(sha) ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: "boom" }] } : { status: "success", failedChecks: [] });
     h.deps.api.ciChecks = async () => { throw new Error("ci-checks down"); };
     assert.equal(await h.run(), "done");
     const retry = h.agentCalls.find((a) => a.stage === "green" && a.prompt.includes("## Your last attempt failed"))?.prompt ?? "";
@@ -4436,7 +4476,8 @@ describe("runCell", () => {
     h.deps.api.checks = async (sha) => (reads.push(sha), h.calls.push({ route: "/checks", body: { sha } }), ({ status: "failure", failedChecks: [] }));
     h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
     assert.equal(await h.run(), "waiting");
-    assert.equal(new Set(reads).size, reads.length);
+    // #701: open-pr read the commit before its session and after its push, the read CI failed on, and never again.
+    assert.deepEqual(reads, [reads[0], reads[0]]);
     const q = h.transitions().at(-1).question.body;
     assert.match(q, /left \w{7} unchanged/);
     assert.ok(q.includes("https://ci.example/1") && q.includes("totals"));
@@ -6867,10 +6908,11 @@ describe("a failed attempt's reason (#756)", () => {
 
   // #1005: a pass back to Green records the findings it hands Green as the reason, not the PR body or the agent's reply.
   test("open-pr that finds CI failed on its head gives the failed check as the reason, not the PR body", async () => {
-    let checks = 0;
     let greens = 0;
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: null }] } : { status: "success", failedChecks: [] });
+    // CI fails until Green's second pass fixes it. #701's read before open-pr's session reads it too, so it's keyed to
+    // Green's fix rather than counted.
+    h.deps.api.checks = async () => (greens < 2 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: null }] } : { status: "success", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }];
     assert.equal(await h.run(), "done");
     const r = closing(h, "open-pr").find((x) => x.status === "failed")!;
@@ -6900,6 +6942,454 @@ describe("a failed attempt's reason (#756)", () => {
     const r = closing(h, "green")[0];
     assert.equal(r.status, "passed");
     assert.equal("failureReason" in r, false);
+  });
+});
+
+// #701: open-pr reads CI on the commit its attempt works on before every agent session, and its session's CI status
+// tool answers at once.
+describe("open-pr's check for pending CI before every attempt (#701)", () => {
+  const FINDING = `the reply didn't start with "## Problem"`;
+  const atOpenPr = (ctx: Partial<CellContext>, ci: (n: number) => CheckAnswer["status"]) => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null, ...ctx } });
+    let reads = 0;
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: ci(++reads), failedChecks: [] });
+    return h;
+  };
+  const sessions = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.stage === "open-pr" && a.mode === "cell");
+  const lastOpenPr = (h: ReturnType<typeof harness>) =>
+    h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").at(-1)!.body;
+
+  test("a first attempt on a commit whose CI is pending starts no session and ends the claim with the reason CI pending", async () => {
+    const h = atOpenPr({}, () => "pending");
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(sessions(h), []);
+    const last = lastOpenPr(h);
+    assert.equal(last.status, "stopped");
+    assert.equal(last.reason, "CI pending");
+    assert.equal(last.ciPending.sha, git(h.dir, "rev-parse", "HEAD"));
+    assert.equal(last.retryCarry, undefined, "a first attempt has no tries to hand on");
+    assert.deepEqual(h.transitions(), []);
+    assert.ok(!h.routes().includes("/repo/openOrUpdatePr"));
+  });
+
+  // #550's attempt 4: a retry, carried from earlier claims, that started a session while CI ran.
+  test("#550's attempt 4, a retry while CI runs, starts no session and hands its spent try on", async () => {
+    const h = atOpenPr({ stageAttempts: { "open-pr": 3 }, retry: { stageId: "open-pr", tried: 1, findings: [FINDING] } }, () => "pending");
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(sessions(h), []);
+    const last = lastOpenPr(h);
+    assert.equal(last.status, "stopped");
+    assert.equal(last.reason, "CI pending");
+    assert.deepEqual(last.retryCarry, { tried: 1, findings: [FINDING] });
+    assert.deepEqual(h.transitions(), []);
+  });
+
+  // `/checks` answers failure as soon as one check fails, while the others run on.
+  const LINT_FAILED_CI_RUNNING = [{ name: "lint", conclusion: "failure" as const, url: "https://ci/lint" }, { name: "ci", conclusion: "pending" as const, url: "https://ci/ci" }];
+
+  test("one check failed while another still runs is pending CI, so no session starts", async () => {
+    const h = atOpenPr({}, () => "failure");
+    h.deps.api.ciChecks = async () => LINT_FAILED_CI_RUNNING;
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(sessions(h), []);
+    assert.equal(lastOpenPr(h).reason, "CI pending");
+    assert.equal(lastOpenPr(h).ciPending.sessionAgain, true);
+  });
+
+  test("the CI status tool answers pending when one check failed while another still runs, and failure once all finished", async () => {
+    for (const running of [true, false]) {
+      const h = atOpenPr({}, (n) => (n === 1 ? "success" : "failure"));
+      h.deps.api.ciChecks = async () => running ? LINT_FAILED_CI_RUNNING : LINT_FAILED_CI_RUNNING.slice(0, 1);
+      const answers: (string | undefined)[] = [];
+      h.deps.agent = ((base) => async (a: AgentArgs) => {
+        const r = await base(a);
+        if (a.ciStatus && !answers.length) answers.push((await a.ciStatus(git(h.dir, "rev-parse", "HEAD"))).status);
+        return r;
+      })(h.deps.agent);
+      const outcome = await h.run();
+      assert.deepEqual(answers, [running ? "pending" : "failure"]);
+      if (running) {
+        assert.equal(outcome, "stopped");
+        assert.equal(lastOpenPr(h).ciPending.sessionAgain, true);
+      }
+    }
+  });
+
+  test("a claim that resumes open-pr after a lease expired starts no session while CI runs", async () => {
+    const h = atOpenPr({ stageAttempts: { "open-pr": 2 }, resume: { stageId: "open-pr", attempt: 2 } }, () => "pending");
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(sessions(h), []);
+    assert.equal(lastOpenPr(h).reason, "CI pending");
+  });
+
+  test("a read before the session refused for GitHub's rate limit stops the attempt with no session (#1167)", async () => {
+    const reset = new Date("2026-12-25T10:00:00Z");
+    const h = atOpenPr({}, () => { throw new RateLimitedCall("GET /checks", 5, reset); });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(sessions(h), []);
+    assert.equal(lastOpenPr(h).status, "stopped");
+    assert.equal(lastOpenPr(h).rateLimitedUntil, reset.toISOString());
+  });
+
+  test("a read before the session that is refused any other way lets the session start", async () => {
+    const h = atOpenPr({}, (n) => { if (n === 1) throw new Error("400: unknown commit"); return "success"; });
+    assert.equal(await h.run(), "done");
+    assert.equal(sessions(h).length, 1);
+  });
+
+  test("a retry in the same claim reads CI again before its session", async () => {
+    // The first read passes; the read before attempt 2 finds CI re-run and running.
+    const h = atOpenPr({}, (n) => (n === 1 ? "success" : "pending"));
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      const r = await base(a);
+      return a.mode === "cell" && !a.agent && !a.prompt.includes('{"index":') ? { ...r, text: "Here it is." } : r;
+    })(h.deps.agent);
+    assert.equal(await h.run(), "stopped");
+    assert.equal(sessions(h).length, 1);
+    const last = lastOpenPr(h);
+    assert.equal(last.attempt, 2);
+    assert.equal(last.reason, "CI pending");
+    assert.equal(last.retryCarry.tried, 1);
+  });
+
+  test("the session's CI status tool reads CI once and answers pending at once, and the session's end releases the claim unfailed", async () => {
+    const h = atOpenPr({}, (n) => (n === 1 ? "success" : "pending"));
+    const head = git(h.dir, "rev-parse", "HEAD");
+    const answers: unknown[] = [];
+    let reads = -1;
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      const r = await base(a);
+      if (a.mode !== "cell" || a.agent || a.prompt.includes('{"index":')) return r;
+      assert.ok(a.ciStatus, "the open-pr session got no CI status tool");
+      const before = h.calls.length;
+      answers.push(await a.ciStatus(head));
+      reads = h.calls.slice(before).filter((c) => c.route === "/checks").length;
+      return { ...r, text: "CI is still running, so I stopped." };
+    })(h.deps.agent);
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(answers, [{ sha: head, status: "pending" }]);
+    assert.equal(reads, 1);
+    const last = lastOpenPr(h);
+    assert.equal(last.status, "stopped");
+    assert.equal(last.reason, "CI pending");
+    assert.deepEqual(h.transitions(), []);
+  });
+
+  test("the session's CI status tool answers none at once for a local commit that isn't pushed, without reading CI", async () => {
+    const h = atOpenPr({}, () => "success");
+    const answers: unknown[] = [];
+    let reads = -1;
+    let local = "";
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      const r = await base(a);
+      if (a.mode !== "cell" || a.agent || a.prompt.includes('{"index":')) return r;
+      assert.ok(a.ciStatus, "the open-pr session got no CI status tool");
+      git(h.dir, "commit", "--allow-empty", "-m", "local only");
+      local = git(h.dir, "rev-parse", "HEAD");
+      const before = h.calls.length;
+      answers.push(await a.ciStatus(local));
+      reads = h.calls.slice(before).filter((c) => c.route === "/checks").length;
+      return r;
+    })(h.deps.agent);
+    await h.run();
+    assert.deepEqual(answers, [{ sha: local, status: "none" }]);
+    assert.equal(reads, 0);
+  });
+
+  // The wait a claim ended on before its session keeps counting from when it began, through the session and past it.
+  describe("the next claim after a stop before the session keeps when open-pr began waiting", () => {
+    const now = Date.parse("2026-12-06T09:00:00Z");
+    const resumedAfter = (minutes: number, ci: (n: number) => CheckAnswer["status"]) => {
+      const h = atOpenPr({ prNumber: 7 }, ci);
+      const since = new Date(now - minutes * 60_000).toISOString();
+      h.deps.now = () => new Date(now);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since, sessionAgain: true };
+      return { h, since };
+    };
+    const readsCiInSession = (h: ReturnType<typeof harness>) => {
+      h.deps.agent = ((base) => async (a: AgentArgs) => {
+        const r = await base(a);
+        if (a.ciStatus) await a.ciStatus(git(h.dir, "rev-parse", "HEAD"));
+        return r;
+      })(h.deps.agent);
+    };
+
+    test("CI still running past the cap asks the pending-CI question with no session, and marks its wait", async () => {
+      const { h } = resumedAfter(70, () => "pending");
+      assert.equal(await h.run(), "waiting");
+      assert.deepEqual(sessions(h), []);
+      assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
+      assert.equal(h.transitions()[0].question.pendingCi.sessionAgain, true);
+    });
+
+    test("CI that has finished past the cap starts the session", async () => {
+      const { h } = resumedAfter(70, () => "success");
+      assert.equal(await h.run(), "done");
+      assert.equal(sessions(h).length, 1);
+    });
+
+    test("the read after the session asks the pending-CI question once the cap has passed", async () => {
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : "pending"));
+      assert.equal(await h.run(), "waiting");
+      assert.equal(sessions(h).length, 1);
+      assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
+      assert.equal("sessionAgain" in h.transitions()[0].question.pendingCi, false, "the session is done, so its wait isn't marked");
+    });
+
+    test("the read after the session, still inside the cap, ends the claim with the earlier claim's since", async () => {
+      const { h, since } = resumedAfter(30, (n) => (n === 1 ? "success" : "pending"));
+      assert.equal(await h.run(), "stopped");
+      assert.equal(sessions(h).length, 1);
+      assert.equal(lastOpenPr(h).ciPending.since, since);
+    });
+
+    // CI that runs only on `pull_request`: the commit has no checks until its PR opens, which isn't the earlier wait.
+    test("a commit with no checks until its PR opens is waited on from then, not from the earlier claim's since", async () => {
+      for (const minutes of [30, 70]) {
+        const { h, since } = resumedAfter(minutes, () => "none");
+        h.deps.ctx.prNumber = null;
+        h.deps.api.checks = async () => ({ status: h.routes().includes("/pr") ? "pending" : "none", failedChecks: [] });
+        assert.equal(await h.run(), "stopped");
+        assert.equal(sessions(h).length, 1);
+        assert.deepEqual(h.transitions(), [], "nothing is asked of the owner");
+        const { ciPending } = lastOpenPr(h);
+        assert.ok(Date.parse(ciPending.since) > Date.parse(since), "the wait counts from the earlier claim's");
+        assert.equal("sessionAgain" in ciPending, false, "the session is done, so its wait isn't marked");
+      }
+    });
+
+    test("a session told CI is pending inside the cap ends the claim with the earlier claim's since", async () => {
+      const { h, since } = resumedAfter(30, (n) => (n === 1 ? "success" : "pending"));
+      readsCiInSession(h);
+      assert.equal(await h.run(), "stopped");
+      assert.equal(lastOpenPr(h).ciPending.since, since);
+      assert.equal(lastOpenPr(h).ciPending.sessionAgain, true);
+    });
+
+    test("a session told CI is pending past the cap asks the pending-CI question, instead of running a session every claim", async () => {
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : "pending"));
+      readsCiInSession(h);
+      assert.equal(await h.run(), "waiting");
+      assert.equal(sessions(h).length, 1);
+      const { body, pendingCi } = h.transitions()[0].question;
+      assert.match(body, /stayed pending for 60 minutes/);
+      assert.equal(pendingCi.sessionAgain, true);
+
+      // The claim after the answer gets the question's pendingCi back as its wait, counted from the answer.
+      const next = atOpenPr({ prNumber: 7 }, () => "success");
+      next.deps.ctx.ciWait = { ...pendingCi, sha: git(next.dir, "rev-parse", "HEAD"), since: new Date().toISOString() };
+      assert.equal(await next.run(), "done");
+      assert.equal(sessions(next).length, 1, "the claim after the answer ran no open-pr session");
+      assert.ok(next.calls.some((c) => c.route === "/policy-results" && c.body.stageId === "open-pr"), "open-pr checked no Definition of Done");
+      assert.ok(next.routes().includes("/repo/openOrUpdatePr"), "the PR body wasn't updated");
+    });
+
+    test("a session told CI is pending past the cap, with one check failed and another still running, asks the question too", async () => {
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : "failure"));
+      h.deps.api.ciChecks = async () => LINT_FAILED_CI_RUNNING;
+      readsCiInSession(h);
+      assert.equal(await h.run(), "waiting");
+      assert.equal(sessions(h).length, 1);
+      assert.equal(h.transitions()[0].question.pendingCi.sessionAgain, true);
+    });
+
+    test("a session told CI is pending past the cap, whose run a person then cancelled, marks the wait it ends on", async () => {
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : n === 2 ? "pending" : "cancelled"));
+      h.deps.api.ciChecks = async () => [];
+      // A cap shorter than the cancelled run's hour, so the claim ends on that run instead of asking about it.
+      h.deps.ctx.ciWait!.since = new Date(now - 40 * 60_000).toISOString();
+      h.deps.config = { ...h.deps.config, ciPendingMinutes: 30 };
+      readsCiInSession(h);
+      assert.equal(await h.run(), "stopped");
+      assert.equal(sessions(h).length, 1);
+      assert.ok(lastOpenPr(h).ciPending.cancelledAt);
+      assert.equal(lastOpenPr(h).ciPending.sessionAgain, true);
+    });
+  });
+
+  // The claim's base merge makes a head GitHub lacks. It's pushed first, so CI is read on it before a session is spent.
+  describe("a claim whose base merge moved the head", () => {
+    const merged = (ci: (n: number) => CheckAnswer["status"]) => {
+      const h = atOpenPr({}, ci);
+      const before = git(h.origin, "rev-parse", BRANCH);
+      const seed = join(h.root, "seed");
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(join(seed, "main.txt"), "main moved\n");
+      git(seed, "add", "-A");
+      git(seed, "commit", "-q", "-m", "main moves");
+      git(seed, "push", "-q", "origin", "main");
+      git(seed, "checkout", "-q", BRANCH);
+      return { h, before };
+    };
+
+    test("pushes the merged head, reads CI on it and starts no session while CI there runs", async () => {
+      const { h, before } = merged(() => "pending");
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+      const head = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(head, before, "the merged head wasn't pushed");
+      assert.equal(head, git(h.dir, "rev-parse", "HEAD"));
+      assert.deepEqual(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha), [head]);
+      const last = lastOpenPr(h);
+      assert.equal(last.reason, "CI pending");
+      assert.equal(last.ciPending.sha, head);
+      assert.equal(last.ciPending.sessionAgain, true);
+    });
+
+    test("starts the session once CI on the merged head has finished", async () => {
+      const { h } = merged(() => "success");
+      assert.equal(await h.run(), "done");
+      assert.equal(sessions(h).length, 1);
+    });
+  });
+
+  // #974: right after a re-run is asked for, the repo host may still show the old failed run, or list no run at all.
+  describe("a re-run an earlier claim asked for", () => {
+    const OLD = { name: "ci", url: "https://ci/1" };
+    const rerun = (status: CheckAnswer["status"], url: string) => {
+      const h = atOpenPr({}, () => status);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since: new Date().toISOString(), sessionAgain: true, rerun: { checks: ["ci"], old: [OLD] } };
+      h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: status === "failure" ? "failure" : "success", url }];
+      return h;
+    };
+
+    test("that still shows its old failed run counts as CI running, so no session starts and the re-run is handed on", async () => {
+      const h = rerun("failure", OLD.url);
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+      assert.equal(lastOpenPr(h).reason, "CI pending");
+      assert.deepEqual(lastOpenPr(h).ciPending.rerun.checks, ["ci"]);
+    });
+
+    test("that isn't listed yet, while the other checks passed, counts as CI running", async () => {
+      const h = rerun("success", "https://ci/2");
+      h.deps.api.ciChecks = async () => [{ name: "lint", conclusion: "success", url: "https://ci/lint" }];
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+    });
+
+    test("that has finished lets the session start", async () => {
+      const h = rerun("success", "https://ci/2");
+      assert.equal(await h.run(), "done");
+      assert.equal(sessions(h).length, 1);
+    });
+  });
+
+  test("the CI status tool tries each of its reads once, and the read before the session keeps its retries", async () => {
+    const h = atOpenPr({}, () => "success");
+    const reads: string[] = [];
+    let inSession = false;
+    h.deps.api.checks = async (_sha, opts) => {
+      reads.push(`checks ${inSession ? "tool" : "cell"} ${opts?.once === true}`);
+      return { status: inSession ? "failure" : "success", failedChecks: [] };
+    };
+    h.deps.api.ciChecks = async (_sha, _on, opts) => {
+      if (inSession) reads.push(`ciChecks tool ${opts?.once === true}`);
+      return [];
+    };
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      if (a.ciStatus) {
+        inSession = true;
+        await a.ciStatus(git(h.dir, "rev-parse", "HEAD"));
+        inSession = false;
+      }
+      return base(a);
+    })(h.deps.agent);
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(reads.slice(0, 3), ["checks cell false", "checks tool true", "ciChecks tool true"]);
+  });
+
+  test("CI that has finished lets the session start as before", async () => {
+    const h = atOpenPr({}, () => "success");
+    assert.equal(await h.run(), "done");
+    assert.equal(sessions(h).length, 1);
+    assert.ok(sessions(h)[0]!.ciStatus, "the open-pr session got no CI status tool");
+  });
+
+  test("only the summary call gets the CI status tool, not the Definition of Done judge's", async () => {
+    const h = atOpenPr({}, () => "success");
+    h.deps.policies.dod = policy("dod", "- [ ] Prose holds.\n");
+    const judges: AgentArgs[] = [];
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      const r = await base(a);
+      if (!a.prompt.startsWith("# Definition of Done")) return r;
+      judges.push(a);
+      const index = Number(/"index":(\d+)/.exec(a.prompt)![1]);
+      return { ...r, text: JSON.stringify({ index, status: "passed", reason: "ok" }) };
+    })(h.deps.agent);
+    assert.equal(await h.run(), "done");
+    assert.ok(sessions(h)[0]!.ciStatus, "the open-pr session got no CI status tool");
+    assert.ok(judges.length, "no judge ran");
+    assert.deepEqual(judges.filter((a) => a.ciStatus), []);
+  });
+
+  // With the PR open and no `ci:` line, a wait open-pr ended on after its session (PBI 515) goes on from the CI read
+  // alone. A #701 stop before the session marks its wait, so the next claim runs the session, the Definition of Done
+  // check and the PR body update on the head instead.
+  test("with the PR open and no ci: line, a stop before the session marks its wait, and the next claim runs the session and updates the PR body", async () => {
+    const first = atOpenPr({ prNumber: 7 }, () => "pending");
+    assert.equal(await first.run(), "stopped");
+    assert.deepEqual(sessions(first), []);
+    const wait = lastOpenPr(first).ciPending;
+    assert.equal(wait.sessionAgain, true);
+
+    const h = atOpenPr({ prNumber: 7 }, () => "success");
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString(), sessionAgain: true };
+    assert.equal(await h.run(), "done");
+    assert.equal(sessions(h).length, 1, "the next claim ran no open-pr session");
+    assert.ok(h.calls.some((c) => c.route === "/policy-results" && c.body.stageId === "open-pr"), "open-pr checked no Definition of Done");
+    assert.ok(h.routes().includes("/repo/openOrUpdatePr"), "the PR body wasn't updated");
+  });
+
+  // A stop before the session writes no PR body, so what the body lists from this claim goes on the wait.
+  describe("a claim from Red that stops at open-pr hands its self-review rounds and scenario results on", () => {
+    const RESULTS = { selfReviewRounds: 1, scenarios: [["Criterion 1 holds", "red", "green"], ["Criterion 2 holds", "red", "green"]] };
+    const listsThem = (h: ReturnType<typeof harness>) => {
+      const body = h.prs.at(-1)!.body;
+      assert.match(body, /Self-review took 1 round\./);
+      for (const n of [1, 2]) assert.ok(body.includes(`| Criterion ${n} holds | red | green |`), body);
+    };
+    const nextWith = (wait: Record<string, unknown>, ci: CheckAnswer["status"], since = new Date()) => {
+      const h = atOpenPr({}, () => ci);
+      h.deps.ctx.ciWait = { ...wait, stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since: since.toISOString() } as never;
+      return h;
+    };
+    const stoppedFromRed = async () => {
+      const h = harness({ nextStage: "red" });
+      h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+      return lastOpenPr(h).ciPending;
+    };
+
+    test("on its wait, and the next claim's PR body lists them", async () => {
+      const wait = await stoppedFromRed();
+      assert.deepEqual(wait.results, RESULTS);
+      const next = nextWith(wait, "success");
+      assert.equal(await next.run(), "done");
+      assert.equal(sessions(next).length, 1);
+      listsThem(next);
+    });
+
+    test("through a second stop and the pending-CI question, to the claim after the answer", async () => {
+      const again = nextWith(await stoppedFromRed(), "pending");
+      assert.equal(await again.run(), "stopped");
+      const asks = nextWith(lastOpenPr(again).ciPending, "pending", new Date(Date.now() - 70 * 60_000));
+      assert.equal(await asks.run(), "waiting");
+      const { pendingCi } = asks.transitions()[0].question;
+      assert.deepEqual(pendingCi.results, RESULTS);
+      const next = nextWith(pendingCi, "success");
+      assert.equal(await next.run(), "done");
+      listsThem(next);
+    });
+  });
+
+  test("with the PR open and no ci: line, a wait not marked so still goes on from the CI read alone (PBI 515)", async () => {
+    const h = atOpenPr({ prNumber: 7 }, () => "success");
+    h.deps.ctx.ciWait = { stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since: new Date().toISOString() };
+    await h.run();
+    assert.deepEqual(sessions(h), []);
   });
 });
 
