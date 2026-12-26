@@ -626,6 +626,9 @@ A task that touches one of them follows this section and does not restate it.
    When `/context` also hands `retry` findings for address or open-pr,
    such as the note on a merge's turned-down request,
    the stage's agent runs on them first, and CI is read on the head it leaves (PBI 840).
+   Green's `retry` beside a `ciWait` holds findings its agent has read already,
+   so Green does the same only when `/context` marks them `unread: true`,
+   as it does when they hold that note.
    Address's `ciPending` also names `seen`,
    each line thread its attempt read and left open, with the thread's trusted comment count then,
    plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).

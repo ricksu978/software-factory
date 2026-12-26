@@ -110,7 +110,7 @@ export type CellContext = {
   /**
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again,
-   * unless `retry` holds findings for address or open-pr: its agent runs on those first (PBI 840).
+   * unless `retry` holds findings for address or open-pr, or `unread` ones for green: its agent runs on those first (PBI 840).
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
    * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each thread its attempt read and left open, with
    * the thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
@@ -176,7 +176,9 @@ export type CellContext = {
 };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
-export type RetryCarry = { stageId: string; tried: number; findings: string[] };
+// `unread` (PBI 840) says no agent has read some of green's findings, the note on a merge's turned-down request, beside a
+// CI wait. Green's own carry beside a wait holds what its agent was briefed with, so without the mark it only reads CI.
+export type RetryCarry = { stageId: string; tried: number; findings: string[]; unread?: true };
 
 /** What a stage attempt is recorded under: an SOP stage, or the merge pass that opens a claim. */
 type Recorded = StageId | "merge";
@@ -2278,12 +2280,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the Product Owner's note on a feature change request pr-review's addresser raised.
   let carry = ctx.retry && (ctx.retry.stageId === ctx.nextStage || ((ctx.retry.stageId === "green" || ctx.retry.stageId === "pr-review") && backStage))
     ? ctx.retry : null;
-  const carriedOver = (stageId: StageId): { spent: number; findings: string[] } => {
+  const carriedOver = (stageId: StageId): { spent: number; findings: string[]; unread?: true } => {
     const c = carry?.stageId === stageId ? carry : null;
     // Address runs before the pass back to green it may lead to, so it leaves green's carry for that pass. Pr-review's
     // carry waits for pr-review, whichever stages run in this claim before it.
     if (c || !((stageId === "address" && carry?.stageId === "green") || carry?.stageId === "pr-review")) carry = null;
-    return c ? { spent: c.tried, findings: c.findings } : { spent: 0, findings: [] };
+    return c ? { spent: c.tried, findings: c.findings, unread: c.unread } : { spent: 0, findings: [] };
   };
   // PBI 393: after a failed attempt with retries left, the lease is checked afresh. Under a drain or a restart being
   // prepared the cell starts no further attempt. A stop is left to the renewal's handling, as mid-attempt.
@@ -3011,14 +3013,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // findings, each failed check with its URL and the scenarios the control plane read from its job log as failing, so
   // the next attempt's brief names them. A pass sets gateRun with each check the Definition of Done names. Null when CI
   // can't stand in, as when no CI ran on the commit or none of those checks did, so the gate runs in the cell.
-  const ciGate = async (waited: { sha: string; since: string } | null): Promise<string[] | null> => {
+  // PBI 840: `ranFirst` is the wait of a claim whose agent ran before CI was read. A head it left on that commit keeps
+  // the wait's start.
+  const ciGate = async (waited: { sha: string; since: string } | null, ranFirst: { sha: string; since: string } | null): Promise<string[] | null> => {
     let sha: string;
     let ci: CheckAnswer;
     if (waited) ({ sha, ci } = await ciAfterWait(waited));
     else {
       await push();
       sha = await git.head();
-      ci = await readCi(sha);
+      if (ranFirst) keptNote(sha);
+      ci = await readCi(sha, ranFirst?.sha === sha ? ranFirst.since : undefined);
     }
     const short = sha.slice(0, 7);
     if (ci.status === "failure") {
@@ -3110,6 +3115,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     fixing = fix;
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
     // takes it and reads CI there instead of running Green's agent again.
+    // PBI 840: when the claim also carries the Product Owner's note on a merge's turned-down request, no agent has read
+    // it, so Green's agent runs on it first, and CI is read on the head it leaves.
     let wait = takeWait("green");
     const findings = await attempts("green", max, async (attempt, last) => {
       // The tries spent before this one, and the findings that brief it, which a stop on running CI hands the next claim.
@@ -3117,8 +3124,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const briefed = last.length ? last : carried;
       greenTries++;
       gateRun = null;
-      const waited = wait;
+      const waited = from.unread ? null : wait;
+      const ranFirst = from.unread ? wait : null;
       wait = null;
+      if (ranFirst) note(`The claim carried a note no agent had read, so Green's agent ran on it before CI was read. An earlier claim waited on CI for ${ranFirst.sha}.`);
       if (!waited) {
         const tree = await treeSnapshot();
         const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
@@ -3143,7 +3152,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       // A claim that ends while CI on Green's commit still runs carries Green's budget over, as an attempt boundary does
       // (PBI 393). The next claim's attempt reads that CI as this try, so it counts the tries before this one.
-      const viaCi = gateChecks.length ? await ciGate(waited).catch((e) => {
+      const viaCi = gateChecks.length ? await ciGate(waited, ranFirst).catch((e) => {
         if (e instanceof CiRunning && current && (before || briefed.length)) current.retryCarry = { tried: before, findings: briefed };
         throw e;
       }) : null;

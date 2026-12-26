@@ -1912,6 +1912,23 @@ describe("cell API", dbTest, () => {
       });
     }
 
+    test("/changes marks the note unread for Green beside its CI wait, and the findings of the attempt it briefs aren't marked", async () => {
+      const cell = await claimed("green");
+      const waits = async (attempt: number, findings: string[]) => {
+        await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, 'green', $2, 'stopped', $3, clock_timestamp())",
+          [cell.runId, attempt, JSON.stringify({ tried: 1, findings })]);
+        await db.pool.query("insert into event (item_id, actor, actor_id, kind, payload) values ($1, 'system', 'scheduler', 'transition', $2)",
+          [cell.itemId, JSON.stringify({ event: "ci_pending", stageId: "green", attempt, sha: "a".repeat(40), since: at.toISOString() })]);
+      };
+      await waits(1, ["totals include VAT fails"]);
+      assert.deepEqual(await retryOf(cell), { stageId: "green", tried: 1, findings: ["totals include VAT fails"] });
+      await decided(cell, "changes");
+      const findings = [turnedDownFinding(note, true), "totals include VAT fails"];
+      assert.deepEqual(await retryOf(cell), { stageId: "green", tried: 1, findings, unread: true });
+      await waits(2, findings);
+      assert.deepEqual(await retryOf(cell), { stageId: "green", tried: 1, findings });
+    });
+
     for (const next of ["address", "pr-review"]) {
       test(`/changes on a held request Green sent hands the note to ${next}, not to Green`, async () => {
         const cell = await claimed(next);

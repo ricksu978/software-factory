@@ -1005,7 +1005,7 @@ const routes: Record<string, Route> = {
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
     // attempt with that attempt's findings, as a retry within one claim would.
-    let retry: { stageId: string | null; tried: number; findings: string[] } | null =
+    let retry: { stageId: string | null; tried: number; findings: string[]; unread?: true } | null =
       (l?.status === "failed" || (l?.status === "stopped" && l.ci_wait)) && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
     // A pass back to green from open-pr, pr-review or address runs while the run is still at that stage, so its carry
     // is green's, or pr-review's own: the run's last attempt, at any stage but a claim's base merge, when that was green's and it failed
@@ -1062,6 +1062,8 @@ const routes: Record<string, Route> = {
         [run.run_id, run.item_id],
       )).rows[0]?.retry_carry;
       if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
+      // Green's findings beside a CI wait are ones its agent has read, so the note is marked as unread for it to run on.
+      if (noted && retry?.stageId === "green" && ciWait?.stageId === "green") retry.unread = true;
     }
     // PBI 840: the request a merge recorded before its push, not yet sent. One made under another lock no longer holds.
     const recorded = (await c.query<{ merge_request: MergeRequest & { lockSha: string } }>(

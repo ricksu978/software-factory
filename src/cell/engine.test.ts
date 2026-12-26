@@ -1212,12 +1212,16 @@ describe("runCell", () => {
         h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null });
         const sha = git(h.origin, "rev-parse", BRANCH);
         h.deps.ctx.ciWait = { stageId: nextStage, sha, since: new Date().toISOString(), seen: {} };
-        h.deps.ctx.retry = { stageId: nextStage, tried: 0, findings: [NOTE] };
+        h.deps.ctx.retry = { stageId: nextStage, tried: 0, findings: [NOTE], ...(nextStage === "green" ? { unread: true as const } : {}) };
+        if (nextStage === "green") {
+          h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+          h.deps.api.ciChecks = async () => [{ name: "ci", url: "https://github.com/acme/shop/runs/1", conclusion: "success", completedAt: "2026-12-26T10:00:00Z" }];
+        }
         return { h, sha };
       };
       const readers = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.prompt.includes(NOTE)).map((a) => a.stage);
 
-      for (const nextStage of ["address", "open-pr", "pr-review"]) {
+      for (const nextStage of ["green", "address", "open-pr", "pr-review"]) {
         test(`at ${nextStage}, that stage's agent reads the note before the PR is handed over`, async () => {
           const { h } = waiting(nextStage);
           assert.equal(await h.run(), "done");
@@ -1225,7 +1229,7 @@ describe("runCell", () => {
         });
       }
 
-      for (const nextStage of ["address", "open-pr"]) {
+      for (const nextStage of ["green", "address", "open-pr"]) {
         test(`at ${nextStage}, the note is read even when CI on the waited commit still runs, and the wait keeps its start`, async () => {
           const { h, sha } = waiting(nextStage);
           h.deps.ctx.ciWait!.since = new Date(Date.now() - 60_000).toISOString();
@@ -1233,9 +1237,27 @@ describe("runCell", () => {
           assert.equal(await h.run(), "stopped");
           assert.deepEqual(readers(h), [nextStage]);
           const stop = h.calls.filter((c) => c.route === "/stage" && c.body.status === "stopped").at(-1)!.body;
-          assert.deepEqual([stop.ciPending.sha, stop.ciPending.since, stop.retryCarry], [sha, h.deps.ctx.ciWait!.since, undefined]);
+          assert.deepEqual([stop.ciPending.sha, stop.ciPending.since, stop.retryCarry], [sha, h.deps.ctx.ciWait!.since, nextStage === "green" ? { tried: 0, findings: [NOTE] } : undefined]);
         });
       }
+
+      test("at green, the agent reads the note before a CI failure on the waited commit sends it round again", async () => {
+        const { h, sha } = waiting("green");
+        h.deps.api.checks = async (s) => ({ status: s === sha ? "failure" : "success", failedChecks: s === sha ? [{ name: "ci", url: "https://github.com/acme/shop/runs/1", log: "not ok" }] : [] });
+        await h.run();
+        const greens = h.agentCalls.filter((a) => a.stage === "green");
+        assert.ok(greens[0]!.prompt.includes(NOTE), "Green's first agent didn't read the note");
+        assert.match(greens[1]!.prompt, /CI/);
+        assert.doesNotMatch(greens[0]!.prompt, /not ok/);
+      });
+
+      test("at green, findings its agent has read already leave the claim to read CI alone", async () => {
+        const { h } = waiting("green");
+        delete h.deps.ctx.retry!.unread;
+        h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+        assert.equal(await h.run(), "stopped");
+        assert.deepEqual(h.agentCalls, []);
+      });
 
       test("at pr-review, CI still running before the review hands the note to the next claim", async () => {
         const { h } = waiting("pr-review");
