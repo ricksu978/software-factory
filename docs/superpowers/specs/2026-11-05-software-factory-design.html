@@ -6277,6 +6277,10 @@ Feature: Export invoices to CSV
 
     so the next claim runs the agent on them.
 
+    So does one a usage limit, a failed push or another error ended,
+
+    unless its gate passed on a commit that reached the branch.
+
     An earlier attempt's gate run that passed at the head comes first.
 
     Next comes each CI check a <code>dod.md</code> <code>ci:</code> line names that passed on the head,

@@ -1931,6 +1931,25 @@ describe("cell API", dbTest, () => {
     assert.equal((await context()).retry, null);
   });
 
+  test("context keeps a failed merge check's finding when a usage limit follows the stop that ended its first Green attempt (#850)", async () => {
+    const cell = await claimed("green");
+    const findings = ["The merge check \"merge_check\" failed"];
+    const { runId, token } = cell;
+    const report = async (attempt: number, status: string, extra: Record<string, unknown> = {}) => assert.equal((await send(runId, token, "POST", "/stage",
+      { stageId: "green", attempt, status, model: "m", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra })).status, 200);
+    const retry = async () => (await send(runId, token, "GET", "/context")).body.retry;
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'poller', $1, 'transition', $2)",
+      [cell.itemId, JSON.stringify({ event: "changes_requested", from: "InReview", to: "Queued", cause: { kind: "merge_check_failed" }, findings })]);
+    await report(1, "started", { briefedFindings: findings });
+    await report(1, "stopped", { message: "stopped" });
+    const carry = await retry();
+    assert.deepEqual(carry, { stageId: "green", tried: 0, findings });
+    // The cell's failed report after a usage limit, as engine.test.ts shows, carries what the attempt was briefed with.
+    await report(2, "started", { briefedFindings: carry.findings });
+    await report(2, "failed", { message: "usage limit", retryCarry: { tried: carry.tried, findings: carry.findings } });
+    assert.deepEqual(await retry(), { stageId: "green", tried: 0, findings });
+  });
+
   test("context hands a claim at red no green carry, since no pass back to green runs before red (PBI 393)", async () => {
     const cell = await claimed("red");
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry) values ($1, 'green', 1, 'failed', $2)",

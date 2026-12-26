@@ -4996,6 +4996,54 @@ describe("runCell", () => {
     assert.equal((await atPassedHead({ failedCiHeads: [] })).ran, 1);
   });
 
+  // The merge check's finding, one try already spent, on a Green attempt that ends in each way.
+  const endsBriefed = async (prepare: (h: ReturnType<typeof harness>) => void, script?: Script) => {
+    const h = harness({ nextStage: "green", ...(script ? { script } : {}) });
+    h.deps.ctx = { ...h.deps.ctx, stageAttempts: { green: 1 }, retry: { stageId: "green", tried: 1, findings: ["the merge check failed"] } };
+    prepare(h);
+    await h.run().catch(() => {});
+    const reports = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").map((c) => c.body);
+    assert.ok(reports.filter((b) => b.status === "started").at(-1)!.briefedFindings?.length, "the attempt was briefed with findings");
+    return reports.filter((b) => b.status !== "started").at(-1)!;
+  };
+  const owed = { tried: 1, findings: ["the merge check failed"] };
+
+  test("a Green attempt a usage limit or a failed agent call ends hands on the findings it was briefed with, and the tries before it (#850)", async () => {
+    const limited = await endsBriefed(() => {}, (_a, stage) => (stage === "green" ? { ok: false, limit: { resetsAt: 1762400000 } } : undefined));
+    assert.equal(limited.status, "failed");
+    assert.deepEqual(limited.retryCarry, owed);
+    const crashed = await endsBriefed(() => {}, (_a, stage) => { if (stage === "green") throw new Error("the agent call failed"); });
+    assert.equal(crashed.status, "failed");
+    assert.deepEqual(crashed.retryCarry, owed);
+  });
+
+  const commitsWork = (a: AgentArgs, stage: string) => {
+    if (stage === "green" && a.mode === "cell") commitWork(a.cwd, "app.txt", "green's work\n");
+  };
+
+  test("a Green attempt whose gate passed on a commit that never reached the branch still hands its findings on (#850)", async () => {
+    const failed = await endsBriefed((h) => {
+      h.deps.git = { ...h.deps.git, push: async () => { throw new Error("remote rejected"); } };
+    }, commitsWork);
+    assert.equal(failed.status, "failed");
+    assert.ok(failed.gateRun, "the gate passed before the push failed");
+    assert.deepEqual(failed.retryCarry, owed);
+    // Stopped, the cell API hands the findings on itself, unless the report names a passed gate run.
+    const refused = await endsBriefed((h) => {
+      h.deps.git = { ...h.deps.git, push: async () => { throw new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T14:40:00Z")); } };
+    }, commitsWork);
+    assert.equal(refused.gateRun, undefined);
+  });
+
+  test("a Green attempt that ends by asking the owner hands on no findings (#850)", async () => {
+    const asked = await endsBriefed((h) => {
+      h.deps.ctx.retry = null;
+      h.deps.ctx.failedCiHeads = [{ sha: h.lockSha!, checks: [{ name: "ci", url: "https://ci/ci", failingTests: [] }] }];
+    }, () => undefined);
+    assert.equal(asked.status, "failed");
+    assert.equal(asked.retryCarry, undefined);
+  });
+
   test("a named CI check that passed at the head stands in for Green's gate only when CI as a whole passed there (#850)", async () => {
     const withCi = (status: "success" | "failure" | "pending") => atPassedHead({ gateRuns: [] }, (h, head) => {
       h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");

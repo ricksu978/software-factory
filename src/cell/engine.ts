@@ -137,7 +137,8 @@ export type CellContext = {
    * spent, and `findings` are that attempt's, for the next attempt's brief. A pass back to green from open-pr, pr-review
    * or address runs while the run is still at that stage, so its carry names green while `nextStage` names that stage.
    * #850: also the findings a stopped Green attempt was briefed with and may not have acted on, with `tried` 0, next to
-   * its `resume` when it has one. Absent or null otherwise.
+   * its `resume` when it has one, and those of a Green attempt a usage limit or another error ended, with the tries
+   * spent before it. Absent or null otherwise.
    */
   retry?: RetryCarry | null;
   /**
@@ -1790,6 +1791,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. PBI 550: a
      *  green attempt stopped on running CI hands them on too, so Green's budget holds across its claims. */
     retryCarry?: { tried: number; findings: string[] };
+    /** #850: the findings this attempt was briefed with, and the tries spent before it, which a Green attempt that an
+     *  error ends before its work is done hands the next claim as its `retryCarry`. */
+    briefedWith?: { tried: number; findings: string[] };
     /** #1075: the PR body's findings this failed Open PR attempt holds for Open PR's next brief, past this claim. */
     bodyFindings?: string[];
     /** #1202: what this attempt last wrote the PR's description from, so a later claim knows the summary it wrote. */
@@ -1957,9 +1961,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   /**
    * Starts the stage's next attempt and returns its number. `briefed` is the findings the attempt's brief holds, which
-   * its `started` report names, so the stall check can hand them to its retry (#1292).
+   * its `started` report names, so the stall check can hand them to its retry (#1292). `tried` is the tries spent before it.
    */
-  const begin = async (stageId: Recorded, briefed: string[] = []): Promise<number> => {
+  const begin = async (stageId: Recorded, briefed: string[] = [], tried = 0): Promise<number> => {
     // ponytail: wall_clock counts this cell's own time, not the item's across claims; a run-level clock needs the control plane.
     if (d.now().getTime() - started > WALL_CLOCK_MS) throw new Blocked("the run used up its 8h wall clock");
     const attempt = (lastAttempt.get(stageId) ?? 0) + 1;
@@ -1968,7 +1972,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #962: a request held at a stage carries to its next attempt, which goes on from the same commits.
     if (heldAt !== stageId) heldAsk = new Map();
     heldAt = stageId;
-    current = { stageId, attempt, report: null };
+    current = { stageId, attempt, report: null, ...(briefed.length ? { briefedWith: { tried, findings: briefed } } : {}) };
     meter.open(stageId, attempt);
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
@@ -2388,7 +2392,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     from = carriedOver(stageId), briefedBy = (last: string[]) => last) => {
     let findings = from.findings;
     for (let i = from.spent; i < tries; i++) {
-      const attempt = await begin(stageId, briefedBy(findings));
+      const attempt = await begin(stageId, briefedBy(findings), i);
       // #756: an agent stopped at the stage's time limit fails its attempt, as a finding the next attempt's brief names.
       findings = await body(attempt, findings).catch((e: unknown) => {
         if (e instanceof TimedOut) return [e.message];
@@ -4844,11 +4848,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   async function wrapUp(): Promise<Outcome> {
     // From red on, a commit that changed a locked feature file is never pushed, as at every gate. The stopped report
     // still goes out, so the claim ends and the next cell carries on from the last commit that held the lock.
-    if (!(await pushWorkInProgress("work in progress, stopped")).leased) return "stopped";
+    const { leased, pushed } = await pushWorkInProgress("work in progress, stopped");
+    if (!leased) return "stopped";
+    if (!pushed) dropUnpushedGate();
     // A stop the guard found after a stage ended, before its transition, leaves no attempt open. The claim still ends.
     if (current) await end("stopped");
     else await release();
     return "stopped";
+  }
+
+  // #850: a stopped report whose gate run passed on a commit the branch never got leaves it out. No later claim's head is
+  // that commit, and the cell API would take the findings the attempt was briefed with as dealt with.
+  function dropUnpushedGate(): void {
+    if (current?.gateRun && current.gateRun.sha !== pushedTip) delete current.gateRun;
   }
 
   // Commits what the agent left, checks the lease once more and pushes it, unless a commit changed a locked feature
@@ -4932,6 +4944,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return "waiting";
   }
 
+  // #850: a Green attempt that a usage limit, a failed push or any other error ended may not have acted on the findings
+  // its brief held, such as a failed merge check's, so its failed report hands them on, with the tries spent before it.
+  // Else the next claim could pass on an earlier gate run or CI check at the head, which may not cover them. One whose
+  // gate passed at the pushed tip was done with them, but a gate that passed on a commit GitHub never got wasn't: the
+  // next claim starts from the old head. An attempt that ended by asking the owner hands on none.
+  function handOnBriefed(): void {
+    if (current?.stageId !== "green" || !current.briefedWith || (current.gateRun && current.gateRun.sha === pushedTip)) return;
+    current.retryCarry ??= current.briefedWith;
+  }
+
   async function finish(e: unknown): Promise<Outcome> {
     if (e instanceof LeaseLost || lost) return "stopped"; // fenced: no push and no further calls
     // #756: the error that ends an open attempt is why it failed, unless the attempt ran out its time limit. An error
@@ -4946,6 +4968,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         return "stopped";
       }
       // The message goes first, so the cell API reads it and starts the stage afresh: nothing reached the branch.
+      dropUnpushedGate();
       current.message = PUSH_WAIT_STOPPED;
       current.messageFirst = true;
       await end("stopped");
@@ -5016,11 +5039,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       current.messageFirst = true;
       current.rateLimitedUntil = e.resetAt.toISOString();
       current.rateLimitedPushed = pushed;
+      if (!pushed) dropUnpushedGate();
       await end("stopped");
       return "stopped";
     }
     if (e instanceof Limited) {
       await git.commitAll("work in progress, usage limit").catch(() => {});
+      handOnBriefed();
       await end("failed");
       await transition({ event: "usage_limited", resumeAt: new Date(e.resetsAt * 1000).toISOString() });
       return "limited";
@@ -5073,6 +5098,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // runs (PBI 142). A merged PR needs no transition: the poller or the webhook moves the item to Accepted. Nor does
     // one closed without a merge: the poller withdraws the item (PBI 212).
     if (current) current.message = e instanceof Error ? e.message : String(e);
+    handOnBriefed();
     // PBI 634: a failed push ends the claim with the attempt's failed report, so the item goes back to Queued at once
     // rather than when the lease runs out. The cell still exits on the push's error. A report that can't reach the cell
     // API leaves the claim to the lease, as before.

@@ -605,6 +605,10 @@ A task that touches one of them follows this section and does not restate it.
      when the last green attempt was stopped with `briefed_findings` and reported no passed gate run,
      so the findings it may not have acted on, such as a failed merge check's, reach the next attempt that runs the agent.
      A claim with a `ciWait`, or one after an unlock, gets none.
+     A green attempt that a usage limit, a failed push or another error ended reports them itself, as `retryCarry`,
+     with the tries spent before it, unless its gate passed at the pushed tip.
+     One that ended by asking the owner reports none.
+     A stopped report leaves out a gate run that passed on a commit the branch never got.
      Next to a `resume`, the brief carries them under "What the earlier attempt still had to fix".
 6. **CI status.**
    Only the control plane reads checks,
