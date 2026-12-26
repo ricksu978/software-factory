@@ -4099,6 +4099,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             if (r.lastMessage?.trim() && current) current.failure = { ...current.failure, lastMessage: r.lastMessage };
             // A blank message is no detail, so the finding below, which only says so, isn't made the reason: the fallback is.
             else if (!r.text.trim() && current) current.failure = { ...current.failure, findings: [] };
+            // #843: a request the session made before it failed is held for the stage's next attempt, which would
+            // otherwise find the edited locked file with no line asking for it, and restore it silently.
+            const report = sessionReport(r);
+            if (featureChangeAsks(report).size) await keepLock("address", `address(${tag}): review fixes`, report, true);
             return [`The PR addresser ended its attempt saying it failed${r.text.trim() ? `: ${r.text.trim()}` : ", with no message"}`];
           }
           said = sessionReport(r);

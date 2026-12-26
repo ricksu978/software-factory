@@ -5979,6 +5979,24 @@ describe("a held feature-change request (#962)", () => {
     assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
   });
 
+  test("a request in an earlier result of an address session whose last result is an error is held for the next attempt (#843)", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser" || ++n > 1) return;
+      appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+      commitWork(a.cwd, "app.txt", "held\n");
+      return { ok: false, text: "API Error: 529 overloaded", earlierResults: [`Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held`] };
+    } });
+    const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    assert.equal(await h.run(), "waiting");
+    assert.equal(n, 2);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.match(JSON.stringify(failed?.body), /API Error: 529 overloaded/);
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "feature_change_requested");
+    assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
+  });
+
   test("a PR review whose commit never passes restores the locked files before Green, so Green's attempt doesn't fail on them", async () => {
     let reviews = 0, fixes = 0;
     const h = harness({ nextStage: "open-pr", script: (a, stage) => {
