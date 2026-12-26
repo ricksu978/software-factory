@@ -165,7 +165,12 @@ const RUNS_OWN_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those|an
 const GOT_NOUN = String.raw`(?:${RUNS_OWN_NOUN}|(?:the|its|their|those|these|that|any)\s+(?:(?:actual|full|whole|final|real)\s+)?${NOUN}(?!${PRODUCT}|\s+to\b))`;
 // "I haven't seen the run's results", "I've not read them", "I have yet to see the output".
 const HAVE_NOT = String.raw`(?:(?:haven|hadn)['’]t|(?:(?:have|had)\s+)?(?:not|never))\s+${ADVERBS}(?:seen|read|opened|viewed|accessed|looked\s+at|got(?:ten)?|received|obtained|retrieved)`;
-const NO_GET = String.raw`(?:${HAVE_NOT}|(?:have\s+)?yet\s+to\s+(?:see|read|open|view|get|receive)|${CANNOT}\s+${ADVERBS}(?:get(?:\s+(?:to|hold\s+of))?|retrieve|obtain|find|fetch|receive)|(?:didn['’]t|did\s+not)\s+${ADVERBS}(?:get|see|read|receive|obtain|${LOOK})|never\s+(?:got|saw|received|obtained)|(?:(?:was|were)n['’]t|(?:was|were)\s+(?:not|never))\s+${ADVERBS}(?:shown|given|sent))\s+${GOT_NOUN}`;
+// What makes "the" results or output the product's by the words after it: "the log line", "the output format", "the results
+// of the search", "the report the export writes". Naming the run, or where the agent would read it, leaves it the run's:
+// "the output from the terminal", "the output the run wrote". A name in backticks is a wide gap by now, which rules nothing out.
+const ITS_SOURCE = String.raw`(?:[\w'’-]+\s+){0,2}?(?:${RUN}|re-?runs?|attempts?|terminal|console|shell|bash|tool|stdout|stderr|file|results?|output|report|logs?|[\w./-]*\.ndjson)`;
+const OF_THE_PRODUCT = String.raw`\s+(?:(?:format|line|message|entry|change)s?\b|entries\b|(?:of|from)\s{1,2}(?:the|an?)\s{1,2}(?=\w)(?!${ITS_SOURCE}s?\b)|the\s{1,2}(?=\w)(?!(?:[\w'’-]+\s+){0,2}?(?:(?:re-?)?runs?|tests|bdd|cucumber|suite|command|tool)\b))`;
+const NO_GET = String.raw`(?:${HAVE_NOT}|(?:have\s+)?yet\s+to\s+(?:see|read|open|view|get|receive)|${CANNOT}\s+${ADVERBS}(?:get(?:\s+(?:to|hold\s+of))?|retrieve|obtain|find|fetch|receive)|(?:didn['’]t|did\s+not)\s+${ADVERBS}(?:get|see|read|receive|obtain|${LOOK})|never\s+(?:got|saw|received|obtained)|(?:(?:was|were)n['’]t|(?:was|were)\s+(?:not|never))\s+${ADVERBS}(?:shown|given|sent))\s+(?:${RUNS_OWN_NOUN}|${GOT_NOUN}(?!${OF_THE_PRODUCT}))`;
 // "I don't have the run's results." A bare "the report" may be one the product has yet to make.
 const HAS_NONE = String.raw`(?:(?:(?:don|didn)['’]t|(?:do|did)\s+not)\s+${ADVERBS}have|(?:have|had)\s+(?:no|none\s+of))\s+(?:${RUNS_OWN_NOUN}|(?:(?:the|its|their|those|these|that|any)\s+)?(?:(?:actual|full|whole|final|real)\s+)?(?:results|output)\b(?!${PRODUCT}|\s+to\b))`;
 // The agent is the subject: "I" or "we", also as in "I ran them but couldn't read …", or left out at a sentence's start.

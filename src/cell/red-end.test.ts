@@ -666,6 +666,28 @@ test("not knowing how @local scenarios end is a caveat, since Red never runs the
   ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
 });
 
+test("not finding a product's log line, output format, search results or report isn't an unread result", () => {
+  for (const said of [
+    "I couldn't find the log line the scenario expects, so the Then fails.",
+    "I couldn't get the results of the search to render, so the Then fails.",
+    "I couldn't find the output format in the spec, so I followed the feature file.",
+    "I didn't see any output from the product, as expected.",
+    "I haven't seen the output change between runs.",
+    "I've not opened the report the export writes, as it doesn't exist yet.",
+    "I couldn't find the report the scenario expects.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+  for (const said of [
+    "I couldn't get the output of the last run.",
+    "I haven't seen the results.",
+    "I couldn't get the output the run wrote.",
+    "I couldn't get the output from the terminal.",
+    "I haven't seen the results from the output file.",
+    "I couldn't get the results of the three scenarios.",
+    "I couldn't get the output of the `npm run bdd` command.",
+    "I couldn't get the output of the `bdd.run`.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });
