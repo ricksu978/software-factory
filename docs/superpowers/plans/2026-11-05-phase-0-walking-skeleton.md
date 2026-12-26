@@ -589,6 +589,9 @@ A task that touches one of them follows this section and does not restate it.
    The control plane polls the checks on each sha it has been asked about,
    and on every merge commit.
    A sha with no checks reported 10 minutes after the control plane first saw it returns `none`.
+   Those 10 minutes start again when the run's PR is first recorded through `POST /pr` (#701),
+   since open-pr reads CI before its PR is open and CI that runs only on `pull_request` starts once it is.
+   Recording the PR again doesn't start them again.
    A sha CI failed on returns each failed check's name and URL,
    and the last 100 lines of the log of each of the first 5 (`LOGGED_CHECKS`),
    read by the control plane,
@@ -680,8 +683,11 @@ A task that touches one of them follows this section and does not restate it.
    A `ciWait` with `sessionAgain` doesn't take the shortcut above, even with the PR open:
    the next claim runs open-pr's agent session, its Definition of Done check and the PR body update again,
    since none of them has run on that head yet.
-   The read after that session keeps the wait's `since`, so the cap counts from when open-pr began waiting.
-   A session told `pending` on that head keeps it too,
+   The read after that session keeps the wait's `since`, so the cap counts from when open-pr began waiting,
+   unless the read before the session answered `none`.
+   No CI had run on the head then, so the cell drops the earlier claim's wait,
+   and the cap counts afresh from the first read that answers `pending` after it.
+   A session told `pending` on that head keeps the wait's `since` too, with the same exception,
    and once the cap has passed, the claim asks the pending-CI question instead of ending with `CI pending`.
    That question's `pendingCi` carries `sessionAgain: true` as well,
    so the `ciWait` of the claim after the answer runs the session again too.
@@ -6452,6 +6458,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   which `decide` writes in Task 15 and `/context` returns as `decision.kind`,
   and `check_watch(run_id, sha, first_asked_at)`,
   which starts each sha's 10-minute clock.
+  `POST /pr` starts the clock again for every sha of the run when it first records the run's PR (#701).
   `/context` returns `decision.kind` `unlocked` instead,
   with the override's reason as `text`,
   when the item's latest `unlock_scenarios` override in this run is newer than the run's last decided question (PBI 358).
@@ -6566,6 +6573,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The first request for a sha records it in `check_watch`,
     which starts its 10-minute `none` clock,
     and `none` from the host reads as `pending` until then.
+    The first `POST /pr` that records the run's PR sets `first_asked_at` to its own time on each of the run's rows,
+    so the clock starts again from there (#701).
     A sha that `RepoHost.onBranch` doesn't place on the run's branch gets 400,
     and so does one it places on main,
     since the branch starts from main and main's commits are its ancestors too.
@@ -8967,7 +8976,7 @@ from spec §6 rows 1 to 7:
   - **Open PR.**
     The PR body contains `Refs #482` and never `Closes`,
     and lists each `dod.md` criterion as a `- [ ]` line,
-    `POST /pr` comes before the first `GET /checks`,
+    `POST /pr` comes before the last `GET /checks`, the read after the session (#701),
     and `requestReviewers` is called once with `config.reviewers`,
     after the last `postReview` and before pr-review's `/stage passed`.
     On a repo host with no review methods it is called at the end of open-pr instead,
