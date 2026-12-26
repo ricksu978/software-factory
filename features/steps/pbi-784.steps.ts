@@ -31,6 +31,7 @@ import assert from "node:assert/strict";
 import { httpCellApi } from "../../src/cell/api-client.ts";
 import { retryCarryOf, runToken } from "../../src/control/cell-api.ts";
 import { call } from "./pbi-140.steps.ts";
+import { ctx as p17 } from "./pbi-17.steps.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { runTheCell } from "./pbi-18.steps.ts";
 import { ctx as p265, itemOf, newItem } from "./pbi-265.steps.ts";
@@ -424,7 +425,9 @@ When(re(`the scheduler ticks once at "([^"]+)"`), long, async function (at: stri
   await p89(this).runTick!(async () => undefined);
 });
 
+// #950's feature sets its items up through PBI 17's harness, so an item PBI 265's context lacks is looked up there.
 Then(re(`item "([^"]+)" is not "([^"]+)"`), long, async function (name: string, state: string) {
-  const r = (await pool().query<{ state: string }>("select state from item where id = $1", [itemOf(this, name).id])).rows[0];
+  const id = p265(this).items.get(name)?.id ?? p17(this).items[name] ?? itemOf(this, name).id;
+  const r = (await pool().query<{ state: string }>("select state from item where id = $1", [id])).rows[0];
   assert.notEqual(r.state, state, `item "${name}" is still ${r.state}`);
 });

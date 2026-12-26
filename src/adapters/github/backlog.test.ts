@@ -18,11 +18,16 @@ describe("githubBacklog", () => {
   // An org-owned board goes through the installation client, so one stub serves both the board and the issues.
   function orgBoard(comments: { body: string; user: { type: string } }[], failFirstLookup = false, map: FieldMap = fieldMap) {
     const posted: string[] = [];
+    const to: string[] = [];
     let lookups = 0;
+    let scanned = 0;
     const client = {
       async request(route: string, params: Record<string, any> = {}) {
         if (route.startsWith("GET") && route.endsWith("/comments")) return { data: comments };
-        if (route.startsWith("POST") && route.endsWith("/comments")) posted.push(params.body);
+        if (route.startsWith("POST") && route.endsWith("/comments")) {
+          posted.push(params.body);
+          to.push(`${params.owner}/${params.repo}#${params.issue_number}`);
+        }
         return { data: {} };
       },
       async graphql(query: string) {
@@ -30,6 +35,7 @@ describe("githubBacklog", () => {
           if (failFirstLookup && lookups++ === 0) throw new Error("rate limited");
           return { organization: { projectV2: { id: "P1", fields: { nodes: [] } } } };
         }
+        scanned++;
         return { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
           id: "I1", updatedAt: "2026-11-06T00:00:00Z", fieldValues: { nodes: [{ field: { name: "Size" }, text: "3" }, { field: { name: "Priority" }, number: 1 }] },
           content: { number: 7, title: "t", body: "", state: "OPEN", createdAt: "2026-11-05T08:00:00Z", updatedAt: "2026-11-06T00:00:00Z", repository: { nameWithOwner: "o/r" }, labels: { nodes: [{ name: "factory" }] } },
@@ -37,7 +43,7 @@ describe("githubBacklog", () => {
       },
     };
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap: map });
-    return { adapter, posted };
+    return { adapter, posted, to, scans: () => scanned };
   }
 
   test("a dedupe marker posted by a person doesn't stop the factory's comment, and one posted by a bot does", async () => {
@@ -47,6 +53,16 @@ describe("githubBacklog", () => {
     const own = orgBoard([{ body: "<!-- factory:pr:x -->\nhello", user: { type: "Bot" } }]);
     await own.adapter.comment("7", "hello", "pr:x");
     assert.equal(own.posted.length, 0);
+  });
+
+  test("a comment given the issue's repo goes to that issue without reading the board, so an item off the board gets it (PBI 583)", async () => {
+    const { adapter, posted, to, scans } = orgBoard([]);
+    await adapter.comment("131", "off the board", "off-board:1", "acme/widgets");
+    assert.deepEqual(posted, ["<!-- factory:off-board:1 -->\noff the board"]);
+    assert.deepEqual(to, ["acme/widgets#131"]);
+    assert.equal(scans(), 0, "the comment read the board");
+    // Without its repo, the issue is looked for on the board, which holds only issue 7.
+    await assert.rejects(adapter.comment("131", "off the board", "off-board:1"), /no issue #131/);
   });
 
   test("a failed project lookup isn't cached, so the next call tries again", async () => {

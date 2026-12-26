@@ -95,6 +95,20 @@ test("past the limit, reading a new URL drops the answer used longest ago", asyn
   assert.notEqual(s.seen.at(-1)!.inm, null);
 });
 
+test("#1318: the cache counts the answers it dropped to make room, but not one replaced under its own key", async () => {
+  const s = standIn();
+  const cache = etagCache(2);
+  const f = etagFetch(cache, s.base);
+  for (const u of ["a", "b"]) await get(f, `https://x/${u}`);
+  assert.equal(cache.dropped(), 0);
+  await get(f, "https://x/c");
+  await get(f, "https://x/d");
+  assert.equal(cache.dropped(), 2);
+  cache.set("k", { etag: '"1"', status: 200, statusText: "OK", headers: [], body: new ArrayBuffer(1) });
+  cache.set("k", { etag: '"2"', status: 200, statusText: "OK", headers: [], body: new ArrayBuffer(1) });
+  assert.equal(cache.dropped(), 3, "the first set of k dropped c; setting k again dropped nothing more");
+});
+
 test("the cache holds 500 answers by default and the startup line says so", () => {
   assert.equal(ETAG_ANSWERS, 500);
   assert.equal(etagCache().max, 500);

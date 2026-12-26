@@ -27,6 +27,7 @@ import { runTheCell, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { CELL_SECRET } from "./pbi-89.steps.ts";
 import { serveCells } from "./pbi-140.steps.ts";
 import { tryWaitFor } from "../../src/testing/wait.ts";
+import { isPbi1320, setStallTimeout } from "./pbi-1320.steps.ts";
 
 const REPO = "ricksu978/software-factory";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop/default.yml"), "utf8");
@@ -43,7 +44,7 @@ defineParameterType({ name: "stage", regexp: /[a-z]+(?:-[a-z]+)*/ });
 type Answer = { status: number; body: Record<string, any> };
 
 /** One cell the scenario launched, running one item's attempt. */
-type Cell = {
+export type Cell = {
   item: string;
   exec: string;
   run: { runId: string; generation: number };
@@ -56,6 +57,8 @@ type Cell = {
   calls: { route: string; at: Date }[];
   /** The engine's calls to the cell API still in flight, so a step can wait for what it sent to land. */
   inflight: Set<Promise<unknown>>;
+  /** Each prompt the engine called its agent with, in order (#1292 reads the brief of a stage's first attempt). */
+  prompts: string[];
   /** The onMessage of the agent call the engine is waiting on, once it has called its agent. */
   say?: (line: string) => void;
   engine?: Promise<void>;
@@ -84,7 +87,7 @@ type Ctx = {
   closed: boolean;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi739?: Ctx };
   w.pbi739 ??= { clock: START, stallMs: STALL_TIMEOUT_MS, cellNames: new Map(), cells: new Map(), expiryBefore: new Map(), closed: false };
   return w.pbi739;
@@ -93,7 +96,7 @@ function ctx(world: object): Ctx {
 const minutesFrom = (at: Date, n: number) => new Date(at.getTime() + n * MINUTE);
 
 /** Moves the scenario's clock, which the cell API and the scheduler read through PBI 17's context. */
-function setClock(world: object, at: Date) {
+export function setClock(world: object, at: Date) {
   const c = ctx(world);
   assert.ok(at.getTime() >= c.clock.getTime(), `the clock can't go back from ${c.clock.toISOString()} to ${at.toISOString()}`);
   c.clock = at;
@@ -107,7 +110,12 @@ Before({ tags: "@pbi-739", ...long }, async function () {
 });
 
 After({ tags: "@pbi-739", ...long }, async function () {
-  const c = ctx(this);
+  await closeCells(this);
+});
+
+/** Closes the scenario's cell API and removes each launched engine's checkout. #1292's @db scenario does the same. */
+export async function closeCells(world: object): Promise<void> {
+  const c = ctx(world);
   c.closed = true;
   if (c.server) {
     c.server.closeAllConnections();
@@ -115,7 +123,7 @@ After({ tags: "@pbi-739", ...long }, async function () {
   }
   // Each engine is left waiting on an agent that never answers. Its checkout goes, as PBI 18's own After does for its world.
   for (const cell of c.cells.values()) if (cell.sub.pbi18) rmSync(cell.sub.pbi18.root, { recursive: true, force: true });
-});
+}
 
 // ---- the control plane's cell API, on the scenario's clock ----
 
@@ -134,7 +142,7 @@ async function cellServer(world: object): Promise<Server> {
   return c.server;
 }
 
-async function call(world: object, run: { runId: string; generation: number }, method: "GET" | "POST", route: string, body?: unknown): Promise<Answer> {
+export async function call(world: object, run: { runId: string; generation: number }, method: "GET" | "POST", route: string, body?: unknown): Promise<Answer> {
   const port = ((await cellServer(world)).address() as AddressInfo).port;
   const res = await fetch(`http://127.0.0.1:${port}/internal/cells/${run.runId}/${route}`, {
     method,
@@ -159,7 +167,7 @@ function itemId(world: object, name: string): string {
   return id;
 }
 
-async function openRun(world: object, name: string): Promise<{ id: string; next_stage: string; execution_name: string; generation: number }> {
+export async function openRun(world: object, name: string): Promise<{ id: string; next_stage: string; execution_name: string; generation: number }> {
   const r = await need().pool.query<{ id: string; next_stage: string; execution_name: string; generation: number }>(
     `select r.id, r.next_stage, r.execution_name, i.lease_generation as generation from run r join item i on i.id = r.item_id
      where r.item_id = $1 and r.ended_at is null order by r.run_number desc limit 1`, [itemId(world, name)]);
@@ -168,7 +176,7 @@ async function openRun(world: object, name: string): Promise<{ id: string; next_
 }
 
 /** Item `name`, InProgress in cell `cell` with its lease ending at `until`, its run at `stage` with every earlier stage passed. */
-async function running(world: object, name: string, cell: string, stage: string, until?: Date) {
+export async function running(world: object, name: string, cell: string, stage: string, until?: Date) {
   const c = ctx(world);
   assert.ok(STAGES.includes(stage), `the SOP has no stage ${stage} that a cell runs`);
   const pool = need().pool;
@@ -190,9 +198,11 @@ async function running(world: object, name: string, cell: string, stage: string,
   w.pbi16!.server = await cellServer(world);
 }
 
-const cellFor = (name: string) => `cell-${name.toLowerCase()}`;
+export const cellFor = (name: string) => `cell-${name.toLowerCase()}`;
 
 Given("the stall timeout is {int} minutes", function (n: number) {
+  // #1320: the stall check over the fake control plane its cell runs against.
+  if (isPbi1320(this)) return setStallTimeout(this, n);
   const c = ctx(this);
   assert.ok(n > 0, `a stall timeout of ${n} minutes`);
   // The timeout holds for every attempt the scenario launches, so it's set before the first.
@@ -242,22 +252,32 @@ Given(/^item "([^"]+)"'s (\S+) attempts ((?:\d+, )*\d+ and \d+) failed$/, long, 
 // ---- launching an attempt through the stage's production launch path ----
 
 /** Every attempt the run has made at each stage, as the cell API's context hands a cell `stageAttempts`. */
-async function stageAttempts(runId: string): Promise<Record<string, number>> {
+export async function stageAttempts(runId: string): Promise<Record<string, number>> {
   const r = await need().pool.query<{ stage_id: string; n: number }>("select stage_id, max(attempt)::int as n from stage_run where run_id = $1 group by stage_id", [runId]);
   return Object.fromEntries(r.rows.map((x) => [x.stage_id, x.n]));
 }
 
 /**
+ * What #1292 adds to a launch: fields for the cell's context on top of its attempts, such as the CI failures and the
+ * carry the cell API hands a claim, the cell API's `ciChecks`, and a step that runs once the engine's checkout exists.
+ */
+export type LaunchExtra = {
+  context?: Record<string, unknown>;
+  ciChecks?: (sha: string) => Promise<unknown>;
+  prepare?: (e: Pbi18) => void | Promise<void>;
+};
+
+/**
  * Starts the real cell engine for item `name`'s claim `run`, at `stage`, with an agent that never answers. Resolves once
  * the engine has reported `stage`'s attempt `attempt` started to the cell API and called its agent, or ended without.
  */
-async function launchEngine(world: object, name: string, exec: string, run: { runId: string; generation: number }, stage: string,
-  attempts: Record<string, number>, attempt: number): Promise<Cell> {
+export async function launchEngine(world: object, name: string, exec: string, run: { runId: string; generation: number }, stage: string,
+  attempts: Record<string, number>, attempt: number, extra: LaunchExtra = {}): Promise<Cell> {
   const c = ctx(world);
   const sub: Cell["sub"] = {};
   const signedOff = !["understand", "specify"].includes(stage);
   const e = setUp(sub, stage, signedOff);
-  const cell: Cell = { item: name, exec, run, stage, attempt, launchedAt: c.clock, sub, calls: [], inflight: new Set(), renewsEveryMinute: false, outputs: [], exited: false };
+  const cell: Cell = { item: name, exec, run, stage, attempt, launchedAt: c.clock, sub, calls: [], inflight: new Set(), renewsEveryMinute: false, outputs: [], exited: false, prompts: [] };
   c.cells.set(name, cell);
   const record = (route: string) => cell.calls.push({ route, at: ctx(world).clock });
   const forward = async (route: string, body: unknown) => {
@@ -281,9 +301,11 @@ async function launchEngine(world: object, name: string, exec: string, run: { ru
     async pr() { record("/pr"); },
     async checks() { record("/checks"); return { status: "success", failedChecks: [] }; },
     async release() { record("/release"); },
+    ...(extra.ciChecks ? { ciChecks: extra.ciChecks } : {}),
   };
-  e.context = { stageAttempts: attempts, effort: "medium", ...(stage === "pr-review" || stage === "address" ? { prNumber: 7 } : {}) };
+  e.context = { stageAttempts: attempts, effort: "medium", ...(stage === "pr-review" || stage === "address" ? { prNumber: 7 } : {}), ...extra.context };
   if (stage === "pr-review" || stage === "address") e.prNumber = 7;
+  if (typeof extra.context?.prNumber === "number") e.prNumber = extra.context.prNumber;
   // Address has a trusted reviewer's comment to address, so its addresser runs.
   if (stage === "address") e.trusted = [{ author: "owner", body: "Please rename this." }];
   const retries = c.greenRetries;
@@ -304,10 +326,12 @@ async function launchEngine(world: object, name: string, exec: string, run: { ru
     async commentOnPr() {},
   };
   // The agent: silent, and never done. The scenario speaks through its onMessage.
-  e.agent = (a: { onMessage?: (line: string) => void }) => {
+  e.agent = (a: { prompt?: string; onMessage?: (line: string) => void }) => {
+    cell.prompts.push(String(a.prompt ?? ""));
     cell.say = (line) => a.onMessage?.(line);
     return new Promise(() => {});
   };
+  await extra.prepare?.(e);
   cell.engine = runTheCell(sub);
   let ended = false;
   void cell.engine.then(() => { ended = true; });
@@ -451,7 +475,7 @@ async function renewal(world: object, cell: Cell): Promise<Answer> {
   return call(world, cell.run, "POST", "lease", { generation: cell.run.generation });
 }
 
-async function clockReaches(world: object, at: string) {
+export async function clockReaches(world: object, at: string) {
   const c = ctx(world);
   const to = new Date(at);
   for (const h of happenings(world, c.clock, to)) {
@@ -463,7 +487,7 @@ async function clockReaches(world: object, at: string) {
   setClock(world, to);
 }
 
-async function stallCheck(world: object) {
+export async function stallCheck(world: object) {
   const c = ctx(world);
   for (const name of c.cells.keys()) {
     const r = await need().pool.query<{ lease_expires: Date | null }>("select lease_expires from item where id = $1", [itemId(world, name)]);
@@ -522,17 +546,17 @@ async function attemptOf(world: object, name: string, stage: string, n: number):
   return r.rows[0] ?? null;
 }
 
-async function attempt(world: object, name: string, stage: string, n: number): Promise<Attempt> {
+export async function attempt(world: object, name: string, stage: string, n: number): Promise<Attempt> {
   const a = await attemptOf(world, name, stage, n);
   assert.ok(a, `item ${name} has no ${stage} attempt ${n}`);
   return a;
 }
 
-function failed(a: Attempt, what: string) {
+export function failed(a: Attempt, what: string) {
   assert.equal(a.status, "failed", `${what} is recorded as ${a.status}, with the message ${JSON.stringify(a.message)}`);
 }
 
-function stallReason(a: Attempt, what: string) {
+export function stallReason(a: Attempt, what: string) {
   assert.ok(a.message, `${what} has no message`);
   assert.match(a.message, STALL, `${what}'s message gives no stall as the reason: "${a.message}"`);
 }

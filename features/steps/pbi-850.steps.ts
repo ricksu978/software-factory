@@ -68,7 +68,7 @@ import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { nextClaim } from "./pbi-423.steps.ts";
-import { begin, m389, mine as m550, prepare } from "./pbi-550.steps.ts";
+import { enter550, m389, mine as m550, prepare } from "./pbi-550.steps.ts";
 import { need, testDb } from "./pbi-8.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
@@ -113,7 +113,7 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-850" }, function () {
-  begin(this);
+  enter550(this);
   (this as { pbi850?: Mine }).pbi850 = {
     attempts: new Map(), stop: null, queuedAgain: false, noCiCheck: false, branchAt: null, notHolding: null, noHeadPass: false,
     failing: [], earlier: [], agentAt: [], ran: false, servers: [], closers: [], page: null,

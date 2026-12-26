@@ -96,7 +96,7 @@ export function Configuration({ data, message, notice, onChange }: Configuration
           {data.runtime.map((s) => (
             <TableRow key={s.key}>
               <TableHead scope="row">{s.label}</TableHead>
-              <TableCell><Value v={s.value} /></TableCell>
+              <TableCell><Value v={s.value} />{s.fromSop && <span className="text-muted-foreground"> · from the SOP</span>}</TableCell>
               <Change s={s} canOperate={data.canOperate} at={at} onChange={onChange} />
             </TableRow>
           ))}

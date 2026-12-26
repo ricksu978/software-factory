@@ -149,8 +149,8 @@ type Event = { kind: string; payload: Record<string, unknown>; at: Date };
 export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"approved" | undefined> {
   if (!row.itemId) return;
   const event = (await deps.pool.query<Event>("select kind, payload, at from event where id = $1", [row.eventId])).rows[0];
-  const item = (await deps.pool.query<{ source_id: string; external_id: string }>(
-    "select source_id, external_id from item where id = $1", [row.itemId],
+  const item = (await deps.pool.query<{ source_id: string; external_id: string; repo: string | null }>(
+    "select source_id, external_id, repo from item where id = $1", [row.itemId],
   )).rows[0];
   if (!event || !item) return;
   const p = event.payload;
@@ -160,8 +160,9 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
     const featureChange = Array.isArray(p.featureChange) ? (p.featureChange as FeatureChangeFile[]) : null;
     await mirror(deps, row.itemId, p.to as ItemState, how, { eventId: row.eventId, seq: row.seq, question, featureChange });
   } else if (row.consumer === CONSUMER.decisionAnnouncement) {
-    const body = announcement(p.kind as DecisionKind, typeof p.text === "string" ? p.text : "", typeof p.about === "string" ? p.about : undefined);
-    await deps.backlogFor(item.source_id).comment(item.external_id, body, `decision:${row.eventId}`);
+    const body = announcement(p.kind as DecisionKind, typeof p.text === "string" ? p.text : "", typeof p.about === "string" ? p.about : undefined, p.offBoard === true);
+    // The item's stored repo takes the comment straight to its issue, which an item off the board needs (PBI 583).
+    await deps.backlogFor(item.source_id).comment(item.external_id, body, `decision:${row.eventId}`, item.repo);
     // Both a comment's /approve and the dashboard's Approve write this row from decide, so either starts a pass. A
     // comment's row is written while its command runs, so the same workRows call picks it up (PBI 525).
     if (p.kind === "approve") return "approved";

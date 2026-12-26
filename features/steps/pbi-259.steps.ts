@@ -220,7 +220,10 @@ const gitOf = (phrase: string): GitFault => {
 
 // ---- Given: the run ----
 
-Given("a run for item {int} at green", function (_item: number) {
+Given("a run for item {int} at green", { timeout: 60_000 }, function (_item: number) {
+  // #962's @db scenarios run green against the real cell API, as PBI 634's do.
+  const own = (this as { pbi962?: { runAtGreen?: () => Promise<void> } }).pbi962?.runAtGreen;
+  if (own) return own();
   const r = setUp(this, "green", true);
   const c = ctx(this);
   c.pbi18 = r;

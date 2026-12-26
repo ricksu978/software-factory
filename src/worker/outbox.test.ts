@@ -3,7 +3,7 @@ import { after, before, beforeEach, describe, mock, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RateLimited } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter } from "../adapters/types.ts";
-import { announcement, decide } from "../control/decisions.ts";
+import { announcement, decide, OFF_BOARD_ANSWER } from "../control/decisions.ts";
 import { withTx } from "../store/db.ts";
 import { overrideItem, transitionItem } from "../store/items.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
@@ -249,6 +249,28 @@ describe("workOutbox", dbTest, () => {
     await runRowEffects(deps(), row);
     await runRowEffects(deps(), row);
     assert.deepEqual(await board.comments("1"), [announcement("answer", "Use euros")]);
+  });
+
+  test("an answer on an item off the board is announced on its issue in its stored repo, saying it waits to be back on the board (PBI 583)", async () => {
+    const id = await item("131", "NeedsInput");
+    await db.pool.query("update item set repo = 'acme/app', off_board_from = 'InProgress' where id = $1", [id]);
+    const user = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'olu', 'olu', 'operator', false) returning id`,
+    )).rows[0].id;
+    await db.pool.query("insert into run (item_id, run_number, next_stage) values ($1, 1, 'green')", [id]);
+    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'needs_input', 'Withdraw it?')", [id]);
+    assert.equal(await withTx(db.pool, (c) => decide(c, { itemId: id, userId: user, kind: "answer", text: "Carry on", via: "dashboard" })), "applied");
+    const repos: (string | null | undefined)[] = [];
+    const offBoard: BacklogAdapter = { ...board.adapter, comment: async (ext, body, key, repo) => {
+      repos.push(repo);
+      if (!repo) throw new Error(`no issue #${ext} on project 7`);
+      return board.adapter.comment(ext, body, key);
+    } };
+    const [r] = await outbox();
+    await runRowEffects({ ...deps(), backlogFor: () => offBoard }, { seq: r.seq, consumer: r.consumer as OutboxRow["consumer"], eventId: r.event_id, itemId: r.item_id });
+    assert.deepEqual(repos, ["acme/app"]);
+    assert.deepEqual(await board.comments("131"), [announcement("answer", "Carry on", undefined, true)]);
+    assert.match(OFF_BOARD_ANSWER, /back on the board/);
   });
 
   test("a comment command's decision is announced in the same pass", async () => {

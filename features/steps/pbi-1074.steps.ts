@@ -43,6 +43,7 @@ import { ctx as pr128, newPass, ordinal } from "./pbi-128.steps.ts";
 import { addRule, ctx as ci292, keyOf } from "./pbi-292.steps.ts";
 import { pbi515 } from "./pbi-515.steps.ts";
 import { pbi980 } from "./pbi-980.steps.ts";
+import { pbi1202 } from "./pbi-1202.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const ADDRESSER = "factory-pr-addresser";
@@ -68,6 +69,8 @@ type Mine = {
   ran: boolean;
   addresser: AddresserRun[];
   files: { log: string; plan: string; labels: string; pushes: string; stage: string } | null;
+  /** #962: run in the checkout just before the PR's head is committed, as its feature files are locked there. */
+  beforeHead?: (dir: string) => void;
 };
 
 function mine(world: object): Mine {
@@ -76,11 +79,18 @@ function mine(world: object): Mine {
   return w.pbi1074;
 }
 
-Before({ tags: "@pbi-1074" }, function () {
-  (this as { pbi1074?: Mine }).pbi1074 = {
+function begin(world: object) {
+  (world as { pbi1074?: Mine }).pbi1074 = {
     lines: new Map(), labels: [], parents: [], shas: new Map(), plans: new Map(), ran: false, addresser: [], files: null,
   };
+}
+
+Before({ tags: "@pbi-1074" }, function () {
+  begin(this);
 });
+
+/** #962's address scenarios run on this harness, its feature files locked below the PR's head. */
+const isPbi962 = (world: object) => (world as { pbi962?: unknown }).pbi962 !== undefined;
 
 function cell(world: object): CellCtx {
   const w = world as { pbi18?: CellCtx };
@@ -262,6 +272,14 @@ done
 // ---- what the shared steps hand over to ----
 
 export const pbi1074 = {
+  /** #962: this harness, for a scenario not tagged @pbi-1074. */
+  begin,
+  mine: (world: object) => mine(world),
+  placeholder,
+  shaOf: (world: object, name: string) => shaOf(world, name),
+  /** Each update of the item's branch on origin in the claim, in order. */
+  pushes: (world: object) => pushes(world),
+  describePushes: (world: object) => describePushes(world),
   active: (world: object) => (world as { pbi1074?: Mine }).pbi1074 !== undefined,
   setLine(world: object, n: number, line: string) {
     mine(world).lines.set(n, line);
@@ -277,6 +295,7 @@ export const pbi1074 = {
     const run = cell(world);
     assert.equal(run.prNumber, n, `the run's PR is ${run.prNumber}, not ${n}`);
     const files = filesOf(world);
+    mine(world).beforeHead?.(run.dir);
     mkdirSync(join(run.dir, "scripts"), { recursive: true });
     writeFileSync(join(run.dir, "scripts", "prose-lint.mjs"), proseLint(files));
     writeFileSync(join(run.dir, "README.md"), "# Item 482\n");
@@ -420,10 +439,24 @@ function describeRuns(world: object): string {
   return all.length ? all.map((r) => `${r.cmd} at ${labels.get(r.head) ?? short(r.head)} after ${r.pushes} pushes`).join("; ") : "no command";
 }
 
-/** The index in the push log of the push by `stage` that made `name` the branch's head. */
+/** Whether the commit `sha` is in the history of `head` on origin. */
+function holds(world: object, head: string, sha: string): boolean {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", sha, head], { cwd: cell(world).origin, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The index in the push log of the push by `stage` that made `name` the branch's head. #962: a stage that asked to
+ * change a locked feature file pushes its commit with the restore of the file on top, so there it's the first push by
+ * `stage` after which the branch holds `name`.
+ */
 function pushOf(world: object, stage: string, name: string): number {
   const sha = shaOf(world, name);
-  const i = pushes(world).findIndex((p) => p.sha === sha && p.stage === stage);
+  const i = pushes(world).findIndex((p) => p.stage === stage && (p.sha === sha || (isPbi962(world) && holds(world, p.sha, sha))));
   assert.ok(i >= 0, `${stage} never pushed ${name} (${short(sha)}) to the item's branch: the branch took ${describePushes(world)}`);
   return i;
 }
@@ -449,11 +482,26 @@ Then(/^(address|pr-review) didn't push "([^"]+)" on its own$/, function (stage: 
   assert.ok(!pushes(this).some((p) => p.sha === sha), `${stage} pushed ${name} (${short(sha)}) as the item's branch's head: the branch took ${describePushes(this)}`);
 });
 
+/**
+ * #962: the factory's commit that restores the locked feature files, put right on top of `sha`, leaves `sha` the head of
+ * the stage's work, so a push of that restore has `sha` as the branch's head too.
+ */
+function restoredOn(world: object, head: string, sha: string): boolean {
+  const origin = cell(world).origin;
+  try {
+    const [parent, subject] = execFileSync("git", ["log", "-1", "--format=%P%n%s", head], { cwd: origin, encoding: "utf8" }).split("\n");
+    return parent?.trim() === sha && /restore the locked feature files/.test(subject ?? "");
+  } catch {
+    return false;
+  }
+}
+
 Then(/^the item's branch on GitHub never had ((?:"[^"]+"(?:, | or )?)+) as its head$/, function (list: string) {
   settled(this);
   for (const name of [...list.matchAll(/"([^"]+)"/g)].map((x) => x[1]!)) {
     const sha = shaOf(this, name);
-    assert.ok(!pushes(this).some((p) => p.sha === sha), `the item's branch had ${name} (${short(sha)}) as its head: it took ${describePushes(this)}`);
+    const had = pushes(this).some((p) => p.sha === sha || (isPbi962(this) && restoredOn(this, p.sha, sha)));
+    assert.ok(!had, `the item's branch had ${name} (${short(sha)}) as its head: it took ${describePushes(this)}`);
   }
 });
 
@@ -472,6 +520,8 @@ function describeAddresser(m: Mine): string {
 }
 
 Then(/^the PR addresser ran (\d+) times? in (address|pr-review)'s first attempt$/, function (n: string, stage: string) {
+  // #1202 says it of its own run.
+  if (pbi1202.active(this)) return pbi1202.addresserRan(this, Number(n), stage);
   settled(this);
   const m = mine(this);
   const got = m.addresser.filter((a) => a.stage === stage && a.attempt === 1).length;
@@ -546,12 +596,14 @@ function record(run: CellCtx, stage: string, attempt: number): Record<string, an
 Then("address ran {int} attempt(s)", function (n: number) {
   // #980 says it of its own run.
   if (pbi980.active(this)) return pbi980.ranAttempts(this, n);
+  if (pbi1202.active(this)) return pbi1202.ranAttempts(this, n);
   const run = settled(this);
   const started = new Set(run.calls.filter((x) => x.route === "/stage" && x.body.stageId === "address" && x.body.status === "started").map((x) => Number(x.body.attempt)));
   assert.equal(started.size, n, `address ran attempts ${[...started].join(", ") || "none"}`);
 });
 
 Then(/^no (address|pr-review) attempt ended as failed$/, function (stage: string) {
+  if (pbi1202.active(this)) return pbi1202.noneFailed(this, stage);
   const run = settled(this);
   const failed = ended(run, stage).filter((b) => b.status === "failed");
   assert.deepEqual(failed.map((b) => `attempt ${b.attempt}: ${String(b.failureReason ?? b.message ?? "")}`), [], `a ${stage} attempt ended as failed`);

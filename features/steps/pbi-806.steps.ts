@@ -66,6 +66,7 @@ import { pathToFileURL } from "node:url";
 import { httpCellApi, Rejected } from "../../src/cell/api-client.ts";
 import { runToken } from "../../src/control/cell-api.ts";
 import { loadSop } from "../../src/config/sop.ts";
+import { GROUPS, signalGroup } from "../../src/core/process-group.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { runTheCell } from "./pbi-18.steps.ts";
 import { itemOf } from "./pbi-265.steps.ts";
@@ -264,6 +265,9 @@ Then(re(`(red|green) attempt (\\d+)'s failure reason quotes the reason "(.*)"`),
 });
 
 function theQuestion(world: object): string {
+  // #962's scenarios run on #1320's harness, which logs the question the cell API took.
+  const own = (world as { pbi962?: { question?: () => string } }).pbi962?.question;
+  if (own) return own();
   const m = mine(world);
   const t = accepted(m).filter((x) => x.route === "POST /transition" && x.body.question).at(-1);
   assert.ok(t, `the cell asked no question the cell API accepted: the cell sent ${show(m)}`);
@@ -575,9 +579,7 @@ async function standInApi(m: Mine, context: Body): Promise<void> {
 After(async function () {
   const p = (this as { pbi806?: Mine }).pbi806?.proc;
   if (!p) return;
-  if (p.child && p.exitCode === undefined) {
-    try { process.kill(-p.child.pid!, "SIGKILL"); } catch { /* gone */ }
-  }
+  if (p.child && p.exitCode === undefined) signalGroup(p.child, "SIGKILL");
   await new Promise<void>((r) => (p.api ? p.api.close(() => r()) : r()));
   rmSync(p.root, { recursive: true, force: true });
 });
@@ -604,7 +606,7 @@ When("the cell's process runs", slow, async function () {
     GIT_CONFIG_KEY_1: "safe.directory", GIT_CONFIG_VALUE_1: "*",
     PBI503_HOLD: "", PBI503_AGENT: "", PBI503_PIDS: "", PBI503_REVIEWS: "0",
   };
-  const child = spawn(process.execPath, ["--import", pathToFileURL(PRELOAD).href, "src/cell/main.ts"], { cwd: repo, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--import", pathToFileURL(PRELOAD).href, "src/cell/main.ts"], { cwd: repo, env, detached: GROUPS, stdio: ["ignore", "pipe", "pipe"] });
   p.child = child;
   createInterface({ input: child.stdout! }).on("line", (l) => p.lines.push(l));
   createInterface({ input: child.stderr! }).on("line", (l) => p.lines.push(l));

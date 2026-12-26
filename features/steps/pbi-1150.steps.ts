@@ -49,8 +49,9 @@ import { ctx as ci292, checksAt, namesWord } from "./pbi-292.steps.ts";
 import { ctx as ctx259, isPbi259 } from "./pbi-259.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
 import { beginNextClaim, minutesAfter, mine as mine515, pbi515, prepare as prepare515, setRunning } from "./pbi-515.steps.ts";
-import { begin as begin550, m389, mine as mine550, prepare as prepare550, setCi } from "./pbi-550.steps.ts";
+import { enter550 as begin550, m389, mine as mine550, prepare as prepare550, setCi } from "./pbi-550.steps.ts";
 import { pbi389 } from "./pbi-389.steps.ts";
+import { assertRecordedAs, isPbi1320 } from "./pbi-1320.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -485,6 +486,7 @@ export const isPbi1150 = (world: object): boolean => (world as { pbi1150?: Mine 
 
 // PBI 1167 defines "the pr-review attempt is recorded as stopped", and calls assertStopped in a #1150 scenario.
 Then(/^the (address|green|open-pr) attempt is recorded as stopped$/, function (stage: string) {
+  if (isPbi1320(this)) return assertRecordedAs(this, stage, "stopped");
   assertStopped(this, stage);
 });
 

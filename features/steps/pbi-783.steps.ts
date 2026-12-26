@@ -169,9 +169,15 @@ Given(re(`the check "([^"]+)" is still running on that commit`), function (check
   for (const x of thoseCommits(this)) setChecks(this, x.repo, x.sha, [{ name: check, conclusion: "pending" }]);
 });
 
+// #759's scenarios share this step, listing the check as passed beside the checks already on the commit, such as `ci`
+// still running after `lint` passed.
 Given(re(`the check "([^"]+)" passed on "([^"]+)"`), function (check: string, sha: string) {
-  host(this);
-  setChecks(this, SHOP, sha, [{ name: check, conclusion: "success" }]);
+  const h = host(this);
+  const others = (h.ciChecks.get(`${SHOP}@${sha}`) ?? []).filter((x) => x.name !== check).map((x) => ({ name: x.name, conclusion: x.conclusion }));
+  setChecks(this, SHOP, sha, [...others, { name: check, conclusion: "success" }]);
+  // Read from the fake's own list: #783's gate holds each ciChecksOnSha read until a later step releases it.
+  const listed = (h.ciChecks.get(`${SHOP}@${sha}`) ?? []).find((x) => x.name === check);
+  assert.equal(listed?.conclusion, "success", `the repo host doesn't list "${check}" as passed on "${sha}"`);
 });
 
 When(re(`"([^"]+)" starts opening the Floor`), long, async function (login: string) {
@@ -567,7 +573,7 @@ Then(re(`none of them compares a difference of two clock readings to a limit`), 
 
 // ---- the guard, over a scratch repo ----
 
-function scratch(world: object): string {
+export function scratch(world: object): string {
   const c = ctx(world);
   if (!c.scratch) {
     c.scratch = mkdtempSync(join(tmpdir(), "pbi783-guard-"));
@@ -577,7 +583,7 @@ function scratch(world: object): string {
 }
 
 /** Writes `lines`, by line number, into the scratch repo's file at `path`, keeping what other lines it holds. */
-function writeLines(world: object, path: string, lines: Map<number, string>, filler: (n: number) => string): void {
+export function writeLines(world: object, path: string, lines: Map<number, string>, filler: (n: number) => string): void {
   const file = join(scratch(world), path);
   mkdirSync(dirname(file), { recursive: true });
   const had = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
@@ -590,12 +596,12 @@ function writeLines(world: object, path: string, lines: Map<number, string>, fil
 const featureFiller = (n: number) => (n === 1 ? "Feature: A practice feature" : n === 3 ? "  Scenario: A practice scenario" : n > 3 ? `    And practice step ${n} holds` : "");
 const stepsFiller = (n: number) => (n === 1 ? `import { Given } from "@cucumber/cucumber";` : `// practice line ${n}`);
 
-function featureStep(world: object, path: string, line: number, step: string): void {
+export function featureStep(world: object, path: string, line: number, step: string): void {
   assert.ok(line > 3, "a practice step comes after the scenario's line, line 3");
   writeLines(world, path, new Map([[line, `    ${step}`]]), featureFiller);
 }
 
-function stepsCode(world: object, path: string, lines: Map<number, string>): void {
+export function stepsCode(world: object, path: string, lines: Map<number, string>): void {
   writeLines(world, path, lines, stepsFiller);
 }
 
@@ -658,13 +664,13 @@ When(re(`the guard test runs over this repo`), function () {
   ctx(this).guard = elapsedGuard(repo);
 });
 
-function guard(world: object): GuardResult {
+export function guard(world: object): GuardResult {
   const g = ctx(world).guard;
   assert.ok(g, "the guard test didn't run");
   return g;
 }
 
-const show = (g: GuardResult) => g.findings.map((f) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`).join("\n") || g.report;
+export const show = (g: GuardResult) => g.findings.map((f) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`).join("\n") || g.report;
 
 Then(re(`the guard test fails`), function () {
   const g = guard(this);

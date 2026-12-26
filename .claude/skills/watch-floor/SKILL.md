@@ -58,7 +58,9 @@ It checks the change from the commit the services run to `origin/main` first, th
 4. Waits for the worker to run that commit.
 
 Done when it prints `done: the factory runs <sha>`. Any `STOP:` line ends it and goes to the owner as written. A STOP before the drain posts nothing:
-- `package.json`, `package-lock.json`, `web/package.json`, `web/package-lock.json` or `aspire-apphost/` changed, which needs an npm install or an AppHost restart by hand.
+- `package-lock.json`, `web/package-lock.json` or `aspire-apphost/` changed, which needs an npm install or an AppHost restart by hand.
+- `package.json` or `web/package.json` changed in more than its `scripts`, such as a dependency, which needs an npm install by hand. The line names the file and each top-level key that differs. A change to only the `scripts` needs no install, so the restart goes on.
+- `package.json` or `web/package.json` can't be read as JSON at the commit the services run or on `main`, or `main` adds or deletes it.
 - The main checkout has local commits, or uncommitted or untracked changes to a file `main` changes.
 
 A STOP after the drain says what it already did and leaves Prepare restart on, so the factory claims nothing until the owner acts. Resume or a worker restart that clears Prepare restart mid-drain also stops it, before any service restarts.

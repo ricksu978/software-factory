@@ -60,6 +60,8 @@ export type Board = {
    * back the ones the read holds, which GitHub then pages through as though they were the whole board.
    */
   reads: ((all: Issue[]) => Issue[])[];
+  /** PBI 583: how GitHub answers every board read once `reads` runs out. Unset, such a read holds the whole board. */
+  always?: (all: Issue[]) => Issue[];
   /** PBI 520: the issues the board read that's under way holds, once a step shaped it. Unset, it's the whole board. */
   serving?: Issue[];
   /** PBI 520: issues a person took off the board, which GitHub still answers a read of. */
@@ -114,7 +116,7 @@ Before({ tags: "@pbi-470 and @db", ...long }, async function () {
   if (d) await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-BeforeStep({ tags: "@pbi-470 or @pbi-520 or @pbi-579" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-470 or @pbi-520 or @pbi-579 or @pbi-583" }, function ({ pickleStep }) {
   const b = standIn(this);
   if (b) b.stepType = pickleStep.type;
   (this as { pbi470StepType?: string }).pbi470StepType = pickleStep.type;
@@ -143,7 +145,7 @@ function client(b: Board) {
     b.asks.set(n, (b.asks.get(n) ?? 0) + 1);
     // A read starts at its first page. A read a step shaped holds only the issues it chose (PBI 520).
     if (n === 1) {
-      const shape = b.reads.shift();
+      const shape = b.reads.shift() ?? b.always;
       b.serving = shape ? shape(b.issues) : undefined;
     }
     const all = b.serving ?? b.issues;
@@ -381,9 +383,11 @@ export async function hold(b: Board, ext: string, state: string, h: Hold = {}): 
       number, repo: i.repo, branch, base: "main", title: i.title, body: "b", headSha: null, open: true, merged: false, mergeSha: null,
       mergeable: true, reviewers: [], comments: [], reviews: [],
     });
+    // A run that opened a PR was pinned by its first claim, so a later claim of the item reads no board to pin it
+    // (PBI 583), which would take a board read a step shaped for the poll.
     await pool().query(
-      `insert into run (item_id, run_number, next_stage, branch, pr_number, pr_url, reviews_seen_at, repo_id)
-       values ($1, 1, 'open-pr', $2, $3, $4, now() - interval '1 hour', $5)`,
+      `insert into run (item_id, run_number, next_stage, branch, pr_number, pr_url, reviews_seen_at, repo_id, config_sha, sop_version)
+       values ($1, 1, 'open-pr', $2, $3, $4, now() - interval '1 hour', $5, 'c0nf1g', '0.1.0')`,
       [id, branch, number, `https://github.com/${i.repo}/pull/${number}`, b.repos.get(i.repo)],
     );
   }

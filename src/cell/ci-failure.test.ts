@@ -75,3 +75,12 @@ describe("ciQuestion", () => {
     assert.ok(!ciQuestion([first, second]).includes("couldn't re-run"));
   });
 });
+
+describe("CI_FAILURE_KEPT_LINE", () => {
+  test("is one worker line naming #1292, printed from its startup line file", async () => {
+    const { CI_FAILURE_KEPT_LINE } = await import("./ci-failure.ts");
+    const { line } = await import("../worker/start-lines/1292.ts");
+    assert.match(CI_FAILURE_KEPT_LINE, /^worker: .*\(#1292\)$/);
+    assert.equal(line(), CI_FAILURE_KEPT_LINE);
+  });
+});

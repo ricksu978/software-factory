@@ -29,4 +29,11 @@ describe("the activity log's rows", () => {
     const [row] = activityLog([{ ...base, external_id: null, repo: null, title: null, kind: "setting", from: "3", to: "5", event: null, actor: "octo", setting: "review capacity", reason: "the queue is long" }]);
     assert.deepEqual(row, { at: "2026-11-19T09:00:00.000Z", external_id: null, repo: null, title: null, kind: "setting", from: "3", to: "5", event: null, actor: "octo", setting: "review capacity", reason: "the queue is long" });
   });
+
+  test("a cleared coding model says it was cleared (#1404)", () => {
+    const [row] = activityLog([{ ...base, external_id: null, repo: null, title: null, kind: "setting", from: "claude-opus-5-6", to: "claude-opus-5-5", event: null, actor: "octo", setting: "coding model", reason: "back", cleared: true }]);
+    assert.equal(row.cleared, true);
+    const [plain] = activityLog([{ ...base, external_id: null, repo: null, title: null, kind: "setting", from: "1", to: "2", event: null, actor: "octo", setting: "current WIP", reason: "more", cleared: false }]);
+    assert.equal("cleared" in plain, false);
+  });
 });

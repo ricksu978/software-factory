@@ -90,12 +90,19 @@ function cell(world: object): CellCtx {
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 Before({ tags: "@pbi-1091" }, function () {
-  const world = this;
+  enterCell(this, ["specify", "self-review"]);
+});
+
+/**
+ * Hands the shared steps of a scenario to this file's cell, which runs the stages `stages` names through PBI 173's
+ * "the cell runs the <stage> stage". #1209's brief scenarios run on it too, with Red and Green as well.
+ */
+export function enterCell(world: object, stages: string[]): void {
   const m: Mine = {
     writes: [], reports: new Map(), labels: new Map(),
     async runStage(stage) {
       const s = stage.replace(/^"|"$/g, "");
-      if (s === "specify" || s === "self-review") return run(world);
+      if (stages.includes(s)) return run(world);
       throw new Error(`no @pbi-1091 cell runs the "${s}" stage this way`);
     },
     signOffWaits(_n, sha) {
@@ -114,8 +121,8 @@ Before({ tags: "@pbi-1091" }, function () {
       await run(world);
     },
   };
-  (this as { pbi1091?: Mine }).pbi1091 = m;
-});
+  (world as { pbi1091?: Mine }).pbi1091 = m;
+}
 
 // ---- the run ----
 
@@ -275,7 +282,7 @@ function unfenced(prompt: string): string {
   return prompt.replace(/^(`{3,})[^\n]*\n[\s\S]*?\n\1$/gm, "");
 }
 
-function saysIn(prompt: string, who: string, what: string, ...patterns: RegExp[]): void {
+export function saysIn(prompt: string, who: string, what: string, ...patterns: RegExp[]): void {
   const hit = blocks(unfenced(prompt)).find((b) => patterns.every((p) => p.test(b)));
   assert.ok(hit, `${who} doesn't say ${what}. It reads:\n${prompt}`);
 }
@@ -294,7 +301,7 @@ const THINGS: Record<string, RegExp> = {
   "whether a branch holds the default branch's newest commit": /\b(newest|latest) commit\b/i,
 };
 
-function specifyBriefs(world: object): string[] {
+export function specifyBriefs(world: object): string[] {
   const c = cell(world);
   const briefs = c.agentCalls.filter((a) => a.stage === "specify" && !a.agent && !/^\{"index":\d+,"criterion":/m.test(a.prompt)).map((a) => a.prompt);
   assert.ok(briefs.length > 0, `Specify never ran${c.error ? `: ${String(c.error)}` : ""}`);
@@ -462,14 +469,14 @@ Then("no feature file is locked for item {int}", function (_item: number) {
 
 // ---- the review briefs ----
 
-function selfReviewerBriefs(world: object): string[] {
+export function selfReviewerBriefs(world: object): string[] {
   const c = cell(world);
   const briefs = c.agentCalls.filter((a) => a.agent === SELF_REVIEWER).map((a) => a.prompt);
   assert.ok(briefs.length > 0, `the self-reviewer never ran${c.error ? `: ${String(c.error)}` : ""}`);
   return briefs;
 }
 
-function prReviewerBriefs(world: object): string[] {
+export function prReviewerBriefs(world: object): string[] {
   const c = cell(world);
   const briefs = pr128(world).agentCalls.filter((a) => a.agent === REVIEWER && !a.resume).map((a) => a.prompt);
   assert.ok(briefs.length > 0, `the PR reviewer never ran${c.error ? `: ${String(c.error)}` : ""}`);

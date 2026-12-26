@@ -448,6 +448,27 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     assert.equal(out.item?.body, edited);
   });
 
+  test("PBI 687: a filed child that passed the rules line on §7 gets no rules section", async () => {
+    const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
+    const filed = childBody(parent, { title: "A", body: "a", criteria: [1], needs: [] }, 1, "Acceptance criteria");
+    const s = await setup("- [ ] Has a title\n- [ ] An item that changes the factory's own rules says so in its section\n", { title: "A", body: filed, acceptanceCriteria: ["one"], repo: "o/r" });
+    const bodies = new Map<string, string>();
+    const rewritten = "a, now titled\n\n## Changes the factory's rules\n\n### Spec §7\n**Before**\n> Items are claimed by rank.\n\n**After**\n> Items are claimed by age.\n";
+    const prompts: string[] = [];
+    const agent = async (a: AgentArgs) => { prompts.push(a.prompt); return answer(JSON.stringify({ body: rewritten })); };
+    const spec = '<section><h2><span class="n">07</span>WIP</h2><p>Items are claimed by rank.</p></section>';
+    const judge = async (i: FactoryItem) => [
+      JSON.stringify({ index: 1, status: i.body.startsWith("a, now titled") ? "passed" : "failed", reason: "title" }),
+      JSON.stringify({ index: 2, status: "passed", reason: "ok" }), JSON.stringify({ flags: [], rules: ["§7"] }),
+    ].join("\n");
+    const out = await gate(s.item, s.ctx("", {
+      split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: board(bodies).file }, judge,
+      factoryRules: async (p) => (p === SPEC_PATH ? spec : null),
+    }));
+    assert.deepEqual([bodies.get(s.id)?.includes("## Changes the factory's rules"), out.results.filter((r) => r.status !== "passed").map((r) => r.reason)], [false, []]);
+    assert.ok(prompts.length > 0 && prompts.every((p) => !p.includes("changes the factory's own rules says so")), prompts.join("\n---\n"));
+  });
+
   test("a filed child the board says someone else edited, or that has a flag, is only commented on", async () => {
     const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
     const body = childBody(parent, { title: "A", body: "a", criteria: [1], needs: [] }, 1, "Acceptance criteria");
@@ -510,6 +531,16 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     assert.equal(out.ready, false);
     assert.deepEqual(s.judged, []);
     assert.match((await s.fake.comments(s.id))[0], /The owner has to grant the factory's App the "issues: write" permission/);
+  });
+  test("a rewrite that is only a rules section leaves the filed child's body alone (PBI 687)", async () => {
+    const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
+    const filed = childBody(parent, { title: "A", body: "What the child does.", criteria: [1], needs: [] }, 1, "Acceptance criteria");
+    const s = await setup("- [ ] Has a title\n- [ ] An item that changes the factory's own rules says so in its section\n", { title: "A", body: filed, acceptanceCriteria: ["one"], repo: "o/r" });
+    const bodies = new Map<string, string>();
+    const agent = async () => answer(JSON.stringify({ body: "## Changes the factory's rules\n\n### Spec §7\n**Before**\n> a\n\n**After**\n> b\n" }));
+    const judge = async () => [JSON.stringify({ index: 1, status: "failed", reason: "title" }), JSON.stringify({ index: 2, status: "passed", reason: "ok" }), JSON.stringify({ flags: [], rules: ["§7"] })].join("\n");
+    await gate(s.item, s.ctx("", { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: board(bodies).file }, judge }));
+    assert.equal(bodies.get(s.id), undefined);
   });
 });
 
@@ -692,6 +723,123 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     assert.deepEqual([out.results.find((r) => r.index === 2)?.status, out.results.find((r) => r.index === 2)?.reason], ["failed", "Reads like a rule change."]);
   });
 
+  test("PBI 687: an item with no section that changes only spec §7 or §8 passes the rules line the judge failed", async () => {
+    for (const rules of [["§7"], ["§8"], ["Spec §7", "§8"]]) {
+      const s = await setup(DOR, { body: "Lead.\n" });
+      const out = await gate(s.item, s.ctx(reply(rules, { index: 2, reason: "The item has no rules section." }), { factoryRules }));
+      const line = out.results.find((r) => r.index === 2)!;
+      assert.equal(line.status, "passed", rules.join());
+      assert.ok(!line.reason.includes("no rules section"), line.reason);
+      assert.equal(out.ready, true);
+    }
+  });
+
+  test("PBI 687: a §6 stage the judge finds fails the rules line, naming the stage and not a §7 it also found", async () => {
+    const s = await setup(DOR, { body: "Lead.\n" });
+    const out = await gate(s.item, s.ctx(reply(["§7", "§6 address stage"]), { factoryRules }));
+    const line = out.results.find((r) => r.index === 2)!;
+    assert.equal(line.status, "failed");
+    assert.match(line.reason, /the address stage in spec section §6/);
+    assert.doesNotMatch(line.reason, /§7/);
+  });
+
+  test("PBI 687: an entry that names §7 beside another rule still needs a section", async () => {
+    for (const rule of ["§7 and §6 address stage", "§7/§6", "§§7, 6", "§7, §5", "policy/dor.md, on WIP in §7", ".factory/config.yml WIP limits (§7)"]) {
+      const s = await setup(DOR, { body: "Lead.\n" });
+      const out = await gate(s.item, s.ctx(reply([rule]), { factoryRules }));
+      assert.equal(out.ready, false, rule);
+    }
+    // A path the judge names in its own entry beside a §7 one fails too, whether or not a reader keeps the path's key.
+    const s = await setup(DOR, { body: "Lead.\n" });
+    const out = await gate(s.item, s.ctx(reply([".factory/config.yml", "§7"], { index: 2, reason: "The item has no rules section." }), { factoryRules }));
+    assert.equal(out.ready, false);
+  });
+
+  test("PBI 687: the judge's own reason names a §6 stage its rules list leaves out", async () => {
+    const s = await setup(DOR, { body: "Lead.\n" });
+    const reason = "The item changes what the address stage does in spec §6 and has no rules section.";
+    const out = await gate(s.item, s.ctx(reply(["§7"], { index: 2, reason }), { factoryRules }));
+    assert.equal(out.results.find((r) => r.index === 2)?.status, "failed");
+  });
+
+  test("PBI 687: a section whose entry the engine can't read doesn't pass the rules line", async () => {
+    const b = body("A lease lasts ten minutes.").replace("### Spec §6", "#### Spec §6");
+    const s = await setup(DOR, { body: b });
+    const out = await gate(s.item, s.ctx(reply(["§7"], { index: 2, reason: "The §6 entry isn't under a ### heading." }), { factoryRules }));
+    assert.equal(out.ready, false);
+  });
+
+  test("PBI 687: an entry naming §7 beside another rule in words still asks for the section", async () => {
+    for (const rule of ["§7 and the address stage", "§7 and section 6", "§7 and the policy file format", "§7 and the state machine", "§7 leases"]) {
+      for (const verdict of [undefined, { index: 2, reason: "The item has no rules section." }]) {
+        const s = await setup(DOR, { body: "Lead.\n" });
+        const out = await gate(s.item, s.ctx(reply([rule], verdict), { factoryRules }));
+        assert.equal(out.ready, false, `${rule} ${verdict ? "failed" : "passed"}`);
+        assert.equal(out.results.find((r) => r.index === 2)?.status, "failed", rule);
+      }
+    }
+  });
+
+  test("PBI 687: a judge's reason naming a rule of dor.md's rules line in words keeps its failure", async () => {
+    for (const reason of ["The item changes the state machine and has no rules section.", "The item changes when a lease ends and has no rules section.", "The item changes approval counting and has no rules section.", "It changes the scenario lock."]) {
+      const s = await setup(DOR, { body: "Lead.\n" });
+      const out = await gate(s.item, s.ctx(reply(["§7"], { index: 2, reason }), { factoryRules }));
+      assert.equal(out.ready, false, reason);
+    }
+  });
+
+  test("PBI 687: a section the engine can't read fails the rules line on §7, whatever the judge said of it", async () => {
+    const b = body("A lease lasts ten minutes.").replace("### Spec §6", "#### Spec §6");
+    for (const verdict of [undefined, { index: 2, reason: "The item has no rules section." }]) {
+      const s = await setup(DOR, { body: b });
+      const out = await gate(s.item, s.ctx(reply(["§7"], verdict), { factoryRules }));
+      assert.equal(out.ready, false, verdict ? "failed" : "passed");
+      assert.equal(out.results.find((r) => r.index === 2)?.status, "failed");
+    }
+  });
+
+  test("PBI 687: ordinary words beside a §6 entry aren't read as rules a section has to cover", async () => {
+    for (const rule of ["§6 leases/claims", "§6 InProgress/NeedsInput transition", "§6 PR review/address stage", "§6 leases, e.g. renewal", "docs/superpowers/specs/2026-11-05-software-factory-design.html §6", "§6 and 10-minute leases"]) {
+      const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+      const out = await gate(s.item, s.ctx(reply([rule]), { factoryRules }));
+      assert.equal(out.results.find((r) => r.index === 2)?.status, "passed", rule);
+      assert.ok(out.results.every((r) => !r.reason.startsWith("The item changes")), rule);
+    }
+  });
+
+  test("PBI 687: an entry naming §7 beside another rule in words needs cover even when the section covers something else", async () => {
+    for (const rules of [["§6 leases", "§7 and the state machine"], ["§7 and the state machine"], ["§6 leases", "§7 and section 5"], ["§7", "§7, §8 and leases"]]) {
+      const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+      const hash = ruleChangesHash(parseRuleChanges(s.item.body));
+      for (const ruleApproval of [undefined, hash]) {
+        const out = await gate(s.item, s.ctx(reply(rules), { factoryRules, ruleApproval }));
+        const line = out.results.find((r) => r.index === 2)!;
+        assert.equal(line.status, "failed", `${rules.join()} ${ruleApproval ? "approved" : ""}`);
+        assert.match(line.reason, /spec section §7/, rules.join());
+        assert.equal(out.ready, false);
+      }
+    }
+    // A plain §7 beside a covered §6 still needs nothing.
+    const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+    const hash = ruleChangesHash(parseRuleChanges(s.item.body));
+    assert.equal((await gate(s.item, s.ctx(reply(["§6 leases", "§7"]), { factoryRules, ruleApproval: hash }))).ready, true);
+  });
+
+  test("PBI 687: a judge's reason that uses \"states\" as a verb names no rule", async () => {
+    const s = await setup(DOR, { body: "Lead.\n" });
+    const out = await gate(s.item, s.ctx(reply(["§7"], { index: 2, reason: "The item states it implements spec §7 and has no rules section." }), { factoryRules }));
+    assert.equal(out.results.find((r) => r.index === 2)?.status, "passed");
+    assert.equal(out.ready, true);
+  });
+
+  test("PBI 687: the finding names the §5 or §6 rule, not only a section number", async () => {
+    for (const [rule, name] of [["§5 NotReady state", /NotReady/], ["§6 leases", /leases/]] as const) {
+      const s = await setup(DOR, { body: "Lead.\n" });
+      const out = await gate(s.item, s.ctx(reply([rule]), { factoryRules }));
+      assert.match(out.results.find((r) => r.index === 2)!.reason, name);
+    }
+  });
+
   test("an item that changes no rule and has no section is gated as before", async () => {
     const s = await setup(DOR, { body: "Lead.\n" });
     const out = await gate(s.item, s.ctx(reply([]), { factoryRules }));
@@ -765,6 +913,20 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     assert.equal(out.proposed, undefined);
     assert.deepEqual(st.kept, [null]);
     assert.doesNotMatch((await s.fake.comments(s.id))[0], /proposed a rewrite/);
+  });
+
+  test("PBI 687: a proposal for an item that passed the rules line with no section adds no rules section", async () => {
+    const dor = "- [ ] Every acceptance criterion can be tested\n- [ ] An item that changes the factory's own rules says so in its section\n";
+    const s = await setup(dor, item);
+    const c = coder(JSON.stringify({ body: "Make the checkout page faster.\n\n## Changes the factory's rules\n\n### Spec §7\n**Before**\n> a\n\n**After**\n> b\n" }));
+    const st = store();
+    const judged = `${fails(1, "Paying takes one click has no measure")}\n${JSON.stringify({ flags: [], rules: ["§7"] })}`;
+    const out = await gate(s.item, s.ctx(judged, { split: c.deps, rewrites: st.rewrites }));
+    assert.equal(out.proposed, true);
+    assert.ok(!c.asked[0].prompt.includes("factory's own rules"), "the coding model was given the rules line to meet");
+    assert.doesNotMatch(st.kept[0] ?? "", /Changes the factory's rules/);
+    assert.doesNotMatch(st.kept[0] ?? "", /Spec §7|\*\*Before\*\*|\*\*After\*\*/);
+    assert.match(st.kept[0] ?? "", /^Make the checkout page faster\./);
   });
 
   describe("a proposed body's rules section is held to main (PBI 880)", () => {

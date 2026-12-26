@@ -32,12 +32,15 @@ export type EtagCache = {
   get(key: string): Answer | undefined;
   /** Remember `answer` under `key`, dropping the answers used longest ago past `max` answers or `maxBytes` bytes. */
   set(key: string, answer: Answer): void;
+  /** #1318: how many remembered answers were dropped to make room, since the store was made. */
+  dropped(): number;
 };
 
 export function etagCache(max: number = ETAG_ANSWERS, maxBytes: number = ETAG_TOTAL_BYTES): EtagCache {
   // A Map keeps insertion order, so deleting and setting a key on use keeps the one used longest ago first.
   const answers = new Map<string, Answer>();
   let bytes = 0;
+  let dropped = 0;
   const drop = (key: string) => {
     const a = answers.get(key);
     if (!a) return;
@@ -62,8 +65,12 @@ export function etagCache(max: number = ETAG_ANSWERS, maxBytes: number = ETAG_TO
       if (answer.body.byteLength > maxBytes) return;
       answers.set(key, answer);
       bytes += answer.body.byteLength;
-      while (answers.size > max || bytes > maxBytes) drop(answers.keys().next().value!);
+      while (answers.size > max || bytes > maxBytes) {
+        drop(answers.keys().next().value!);
+        dropped++;
+      }
     },
+    dropped: () => dropped,
   };
 }
 

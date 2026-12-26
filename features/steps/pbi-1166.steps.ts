@@ -198,9 +198,9 @@ const sleepOn = (c: Ctx) => (ms: number) => new Promise<void>((resolve) => {
 
 const tickOver = () => new Promise((r) => setImmediate(r));
 
-/** Waits until `done` is true, or the cell has nothing under way and waits on the clock, for at most 10 seconds. */
+/** Waits until `done` is true, or the cell has nothing under way and waits on the clock, for at most 60 seconds, so a busy machine can't cut it short. */
 async function settle(c: Ctx, done: () => boolean): Promise<void> {
-  const end = Date.now() + 10_000;
+  const end = Date.now() + 60_000;
   let quiet = 0;
   while (!done() && Date.now() < end) {
     await new Promise((r) => setTimeout(r, 10));

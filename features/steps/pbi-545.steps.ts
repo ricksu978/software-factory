@@ -26,6 +26,7 @@ import { agentOptions, foldMessages, runAgent, type AgentArgs } from "../../src/
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, newPass } from "./pbi-128.steps.ts";
+import { assertRecordedAs, isPbi1320 } from "./pbi-1320.steps.ts";
 
 const ADDRESSER = "factory-pr-addresser";
 const REPLAY = join(process.cwd(), "features/fixtures/pbi-545/address-attempt-2.jsonl");
@@ -469,6 +470,7 @@ Then("the attempt record's list of denied tool calls is empty", function () {
 });
 
 Then("the address attempt is recorded as passed", function () {
+  if (isPbi1320(this)) return assertRecordedAs(this, "address", "passed");
   const r = attempt(this);
   assert.equal(r.status, "passed", `the address attempt is recorded ${r.status}: ${r.message ?? ""}`);
 });

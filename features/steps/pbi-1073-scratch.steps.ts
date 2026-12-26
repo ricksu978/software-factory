@@ -3,11 +3,14 @@
 //
 // The contract these steps set up, which the code reads:
 // - The scratch tree holds only the merge check's files: the repo's package.json, the files its `merge-check` script
-//   names that exist in the repo, and every file those import through a relative path, as the repo holds them. Its
-//   node_modules is a link to the repo's. A file the script needs must be reachable that way.
+//   names that exist in the repo, and every file those import through a relative path, each a link to the repo's
+//   file, so Node loads it from the repo's path. Its node_modules is a link to the repo's. A file the script needs
+//   must be reachable that way.
 // - The feature files go under features/, one scenario each, with a `Given` for each step the scenario names. The step
 //   files go where the scenario names them, each defining its steps with cucumber-js's `Given`, so the merge check
-//   finds them under features/steps/.
+//   finds them under features/steps/. Each step, and a `Before` hook in each step file, appends a line to
+//   STEPS_RAN in the tree when it runs, so a scenario sees whether the merge check ran any of the tree's step code
+//   rather than only a dry run of its scenarios, which runs no step or hook (#1210).
 // - The merge check exits non-zero when a step matches more than one definition, and its output names each such step
 //   with the two files that define it, in one paragraph of the output, lines with no blank line between them, that says
 //   the step is ambiguous. With every step defined once, it exits 0 and
@@ -21,8 +24,10 @@ import { dirname, join, normalize, relative, resolve } from "node:path";
 
 const repo = resolve(import.meta.dirname, "../..");
 const LIMIT_MS = 120_000;
+/** The file in the scratch tree each of its steps and hooks appends a line to when it runs. */
+const STEPS_RAN = ".scratch-steps-ran";
 
-type Ctx = { dir?: string; steps: Map<string, string[]>; ran?: { status: number | null; output: string; ms: number } };
+type Ctx = { dir?: string; steps: Map<string, string[]>; ran?: { status: number | null; output: string } };
 
 function ctx(world: object): Ctx {
   const w = world as { pbi1073Scratch?: Ctx };
@@ -64,9 +69,10 @@ function scratchTree(world: object, steps: string[]): void {
   assert.ok(!c.dir, "the scratch tree was set up twice");
   const dir = mkdtempSync(join(tmpdir(), "pbi1073-"));
   c.dir = dir;
-  for (const f of ["package.json", ...mergeCheckFiles()]) {
+  copyFileSync(join(repo, "package.json"), join(dir, "package.json"));
+  for (const f of mergeCheckFiles()) {
     mkdirSync(dirname(join(dir, f)), { recursive: true });
-    copyFileSync(join(repo, f), join(dir, f));
+    symlinkSync(join(repo, f), join(dir, f));
   }
   symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"), "dir");
   steps.forEach((step, i) => {
@@ -79,8 +85,9 @@ function define(world: object, file: string, step: string): void {
   assert.ok(c.dir, "no scratch tree was set up");
   const list = [...(c.steps.get(file) ?? []), step];
   c.steps.set(file, list);
-  const body = list.map((s) => `Given(${JSON.stringify(s)}, function () {});`).join("\n");
-  write(c.dir, file, `import { Given } from "@cucumber/cucumber";\n\n${body}\n`);
+  const ran = (what: string) => `appendFileSync(${JSON.stringify(STEPS_RAN)}, ${JSON.stringify(`${file}: ${what}\n`)})`;
+  const body = [`Before(function () { ${ran("Before hook")}; });`, ...list.map((s) => `Given(${JSON.stringify(s)}, function () { ${ran(s)}; });`)].join("\n");
+  write(c.dir, file, `import { Before, Given } from "@cucumber/cucumber";\nimport { appendFileSync } from "node:fs";\n\n${body}\n`);
 }
 
 Given("a scratch tree with only the merge check's files, where a feature file uses the step {string}", function (step: string) {
@@ -104,9 +111,8 @@ When("{string} runs in the scratch tree", { timeout: LIMIT_MS + 30_000 }, functi
   assert.equal(command, "npm run merge-check");
   const c = ctx(this);
   assert.ok(c.dir, "no scratch tree was set up");
-  const started = Date.now();
   const r = spawnSync("npm", ["run", "merge-check"], { cwd: c.dir, encoding: "utf8", timeout: LIMIT_MS, env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" } });
-  c.ran = { status: r.status, output: `${r.stdout ?? ""}${r.stderr ?? ""}`, ms: Date.now() - started };
+  c.ran = { status: r.status, output: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 });
 
 function ran(world: object) {
@@ -146,6 +152,11 @@ Then("its output names no ambiguous step", function () {
   assert.deepEqual(named, [], `the output names an ambiguous step:\n${r.output}`);
 });
 
-Then("the merge check finished within {int} seconds", function (seconds: number) {
-  assert.ok(ran(this).ms <= seconds * 1000, `the merge check took ${Math.round(ran(this).ms / 1000)} seconds`);
+Then("the merge check ran none of the scratch tree's steps, only a dry run of its scenarios", function () {
+  const r = ran(this);
+  const dir = ctx(this).dir!;
+  const steps = existsSync(join(dir, STEPS_RAN)) ? readFileSync(join(dir, STEPS_RAN), "utf8").trim() : "";
+  assert.equal(steps, "", `the merge check ran the scratch tree's step code:\n${steps}`);
+  // The dry run's report: a line that says every step matches one definition, or one naming a step that doesn't.
+  assert.match(r.output, /^merge-check: (?:every step the feature files use|\d+ (?:ambiguous|undefined) steps?)/m, `the merge check printed no dry run's report:\n${r.output}`);
 });

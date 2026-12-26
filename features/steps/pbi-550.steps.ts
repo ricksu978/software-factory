@@ -65,6 +65,8 @@ import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi1102 } from "./pbi-1102.steps.ts";
 import { pbi850 } from "../support/pbi-850-handover.ts";
+import { pbi1292 } from "./pbi-1292.steps.ts";
+import { assertNotCharged, assertNotFailed, isPbi1320 } from "./pbi-1320.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -125,11 +127,11 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053 or @pbi-1175" }, function () {
-  begin(this);
+  enter550(this);
 });
 
-/** Gives the world this harness's contexts, as this file's Before does. #1150's Green scenarios run on it too. */
-export function begin(world: object) {
+/** Puts a scenario on this harness, as the Before does for the tags it names. #1209's Green after CI and #1150's Green scenarios run on it. */
+export function enter550(world: object): void {
   (world as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
@@ -442,6 +444,8 @@ When("the next claim's cell runs from green", LONG, async function () {
   // #941: an item answered on a question that blamed the base is PBI 754's claim, and one answered on the pending-CI
   // question is #941's. #1102's run claims of its own.
   if (pbi1102.active(this)) return pbi1102.nextClaim(this, "green");
+  // #1292's next claim follows a stall or earlier claims' CI failures, with the context the cell API hands it.
+  if (pbi1292.active(this)) return pbi1292.nextClaim(this);
   if (pbi754.active(this)) return pbi754.claimAgain(this, "green");
   if (pbi941.active(this)) return pbi941.nextClaim(this, "green");
   const m = mine(this);
@@ -517,12 +521,15 @@ export function greenAttemptOnCi(world: object): Record<string, any> {
 }
 
 Then("the green attempt doesn't count against the stage's retries", function () {
+  // #1320: the green attempt whose push waited for GitHub's rate-limit reset.
+  if (isPbi1320(this)) return assertNotCharged(this, "green");
   const b = greenAttemptOnCi(this);
   assert.notEqual(b.status, "failed", `the green attempt ${b.attempt} ended failed, which counts against the stage's retries: ${b.message ?? ""}`);
   assert.equal(b.retryCarry, undefined, `the green attempt ${b.attempt} handed the next claim a retry: ${JSON.stringify(b.retryCarry)}`);
 });
 
 Then("the green attempt doesn't end as failed", function () {
+  if (isPbi1320(this)) return assertNotFailed(this, "green");
   const b = greenAttemptOnCi(this);
   assert.notEqual(b.status, "failed", `the green attempt ${b.attempt} ended failed: ${b.message ?? ""}`);
 });

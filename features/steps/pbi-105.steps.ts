@@ -19,6 +19,7 @@ import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page 
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { recordResponse } from "./pbi-19.steps.ts";
 import { isPbi173, openActivityLog } from "./pbi-173.steps.ts";
+import { isPbi1320, itemState } from "./pbi-1320.steps.ts";
 
 const STATES: ItemState[] = ["Eligible", "NotReady", "Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "Accepted", "Done", "Failed", "Abandoned"];
 const DAY = "2026-11-07";
@@ -439,6 +440,8 @@ When("the item is claimed, but the work around the transition fails and is rolle
 });
 
 Then("the item is still {word}", async function (state: string) {
+  // #1320: a scenario that runs a cell reads the state its claim left the item in so far.
+  if (isPbi1320(this)) return assert.equal(itemState(this), state);
   const c = ctx(this);
   assert.equal((await pool().query("select state from item where id = $1", [c.items.get(c.ext!)])).rows[0].state, state);
 });

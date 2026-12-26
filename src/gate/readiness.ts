@@ -2,14 +2,14 @@
 import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
 import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind } from "../store/readiness-checks.ts";
-import { jsonLines, parseJudgement, type Policy, type Verdict } from "../policy/policy.ts";
+import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
 import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
-import { checkRuleChanges, judgedRules, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, type RuleChangeRead } from "./rule-changes.ts";
+import { checkRuleChanges, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
-import { itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
+import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
 export type GateContext = {
   readinessSha: string;
@@ -171,8 +171,11 @@ function recordedSplit(item: FactoryItem, ctx: GateContext, deps: SplitDeps): Pr
   return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined));
 }
 
-/** `rules` is each factory rule the judge finds the item changes, as "§N" or a policy file's path (PBI 395). */
-type Judgement = { results: Verdict[]; oversized: boolean; rules: string[]; verdict: CheckVerdict };
+/**
+ * `rules` is each factory rule the judge finds the item changes, keyed "§N" or by a policy file's path (PBI 395).
+ * `outside` is true when the judge's raw list names only §7 or §8, read as onlyOutsideRules reads it (PBI 687).
+ */
+type Judgement = { results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; verdict: CheckVerdict };
 
 /** Reads the judge's reply on `dor`: its verdicts, its reading of the subject's size, and the call's verdict as recorded. */
 function readJudgement(reply: string, dor: Policy): Judgement {
@@ -187,6 +190,7 @@ function readJudgement(reply: string, dor: Policy): Judgement {
       ],
       oversized: false,
       rules: [],
+      outside: false,
       verdict: { outcome: "unreadable" },
     };
   }
@@ -197,7 +201,8 @@ function readJudgement(reply: string, dor: Policy): Judgement {
   return {
     results: [...lines, ...flags.map((f) => ({ ...engine(`The item text ${f}`), criterion: "readiness flag" }))],
     oversized: flagLines.at(-1)!.oversized === true,
-    rules: judgedRules(flagLines.at(-1)!.rules),
+    rules: judgedRuleNames(flagLines.at(-1)!.rules),
+    outside: onlyOutsideRules(flagLines.at(-1)!.rules),
     verdict: failed.length === 0 && flags.length === 0 ? { outcome: "passed" } : { outcome: "failed", lines: failed, flags },
   };
 }
@@ -207,17 +212,16 @@ function readJudgement(reply: string, dor: Policy): Judgement {
  * `judge` check against `owner`, the item whose row pays for it: the subject itself, or the parent of a proposed child,
  * whose check then names the child (PBI 348).
  */
-async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: string[]; readable: boolean }> {
-  const { results, oversized, rules, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(await ctx.judge(subject, dor, spent), dor),
+async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; readable: boolean }> {
+  const { results, oversized, rules, outside, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(await ctx.judge(subject, dor, spent), dor),
     { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title });
-  return { results, oversized, rules, readable: verdict.outcome !== "unreadable" };
+  return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable" };
 }
 
 /** The dor.md line about the factory's own rules, as the repo words it: the one that names "the factory's rules". */
 export const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
 
 const names = (places: string[]) => (places.length <= 1 ? places.join("") : `${places.slice(0, -1).join(", ")} and ${places.at(-1)}`);
-const named = (key: string) => (key.startsWith("§") ? `spec section ${key}` : key);
 
 /**
  * PBI 395: the item's "Changes the factory's rules" section, held to `main` and to what the judge found. An entry that
@@ -229,29 +233,47 @@ const named = (key: string) => (key.startsWith("§") ? `spec section ${key}` : k
  * failed, a section the owner hasn't approved as it reads now leaves the item waiting for that approval, unless
  * `awaitApproval` is false: a proposed split child can't be approved before it's filed, so its section is held to `main`
  * and to what the judge found, and the approval is asked for once it's filed (PBI 444).
+ * PBI 687: an item with no section at all whose judge named only §7 or §8 (`outside`) passes the rules line, unless the
+ * judge failed it for a reason that names another rule.
  */
-async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict[], found: string[], readable: boolean, awaitApproval = true): Promise<{ results: Verdict[]; changes: RuleChangeRead[]; approved: boolean }> {
+async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict[], found: JudgedRule[], outside: boolean, readable: boolean, awaitApproval = true): Promise<{ results: Verdict[]; changes: RuleChangeRead[]; approved: boolean }> {
   const changes = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
   const results = judged.map((r) => ({ ...r }));
   for (const c of changes) if (c.problem) results.push({ ...engine(c.problem), criterion: "rule change" });
   const covered = new Set(changes.map((c) => placeKey(c.place)));
-  const missing = found.filter((f) => !covered.has(f));
+  const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
+  const sectionHolds = readable && changes.length > 0 && changes.every((c) => !c.problem);
+  // PBI 687: an item with no section at all whose judge named only §7 or §8 (`outside`, read from the judge's raw list,
+  // each entry naming §7 or §8 and nothing else) changes none of the factory's rules, unless the judge failed the line
+  // for a reason that names another rule.
+  const onlyOutside = found.length > 0 && found.every((f) => !f.rule);
+  const outsidePass = readable && onlyOutside && outside && rulesSection(item.body) === null && !!line && (line.status === "passed" || !namesOtherRule(line.reason));
+  // WIP and scheduling in spec §7 and the dashboard in §8 aren't the factory's rules, so no section has to cover a
+  // plain "§7" beside a rule that is. An entry that says more of §7 or §8, such as "§7 and the state machine", may name
+  // another rule in words, so its key needs cover (`rule`), whether or not the section holds and whatever else the judge
+  // named. When only plain §7 or §8 entries were named and the engine can't pass the line on them, as when the judge's
+  // reason names another rule or the item has a section the engine can't read, the line asks for the section too.
+  const missing = found.filter((f) => !covered.has(f.key) && (f.rule || (onlyOutside && !outsidePass && !sectionHolds)));
   if (missing.length > 0) {
-    const cover = `The item changes ${names(missing.map(named))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
-    const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
+    const cover = `The item changes ${names(missing.map((m) => m.name))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
     if (line) {
       line.reason = line.status === "passed" ? cover : `${line.reason} ${cover}`;
       line.status = "failed";
     } else results.push({ ...engine(cover), criterion: "rule change" });
-  } else if (readable && changes.length > 0 && changes.every((c) => !c.problem)) {
+  } else if (sectionHolds) {
     // PBI 414: for an item with the section, the engine alone decides the rules line once every entry holds against
     // main and the section covers every rule the judge found, whatever verdict the judge gave it. A judge that reads
     // the line as "the owner hasn't approved this yet" would otherwise fail the item instead of leaving it to wait.
-    const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
     if (line) {
       line.status = "passed";
       line.reason = `The engine held each entry's Before to main and found it there word for word, and the item's "${RULES_HEADING.slice(3)}" section covers every rule the judge named.`;
     }
+  } else if (outsidePass && line) {
+    // PBI 687: an item with no section whose every judged change is to §7 or §8 changes none of the factory's rules,
+    // so the engine passes the rules line, whatever the judge said of a missing section. Each entry of the judge's list
+    // has to name §7 or §8 alone, and a failure whose reason names another rule, such as a §6 stage, stands.
+    line.status = "passed";
+    line.reason = `The item changes only ${names(found.map((f) => f.name))}, which ${found.length === 1 ? "isn't" : "aren't"} among the factory's own rules, so it needs no "${RULES_HEADING.slice(3)}" section.`;
   }
   const approved = changes.length > 0 && ctx.ruleApproval === ruleChangesHash(changes);
   if (awaitApproval && changes.length > 0 && !approved && results.every((r) => r.status === "passed")) {
@@ -269,15 +291,23 @@ const REWRITE_TIMEOUT_MS = 120_000;
  * Asks the SOP's coding model, with no tool, for one rewrite of `subject`'s body given the lines it failed (PBI 264),
  * recorded as a `split` check against `owner`. Returns the new body, or null when the reply carries none. A failed or
  * thrown run throws, so the poller leaves the item Eligible and the next poll asks again.
+ * PBI 687: `whole` is the item's whole body as it stands or would be filed, which `subject` may hold only part of. When
+ * it has no rules section and passed dor.md's rules line, it needs none: the coding model isn't given that line to
+ * meet, and a section it adds anyway is dropped from the body returned, or null when nothing else is left.
  */
-async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict[], dor: Policy, ctx: GateContext, deps: SplitDeps, of: RewriteOf = "child"): Promise<string | null> {
+async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict[], dor: Policy, ctx: GateContext, deps: SplitDeps, of: RewriteOf = "child", whole = subject.body): Promise<string | null> {
+  const rulesLine = dor.criteria.find((c) => RULES_LINE.test(c.text));
+  const needsNoRules = !!rulesLine && rulesSection(whole) === null && !failed.some((r) => r.index === rulesLine.index);
+  const asked = needsNoRules ? withoutCriterion(dor, rulesLine) : dor;
   const effort = await deps.effort();
+  const model = await codingModelOf(deps);
   const r = await recorded(owner, ctx, "split", (spent) => spending(deps.agent, spent)({
-    prompt: rewritePrompt(subject, dor, failed, of), model: deps.sop.models.coding, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
+    prompt: rewritePrompt(subject, asked, failed, of), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
     signal: AbortSignal.timeout(REWRITE_TIMEOUT_MS),
   }));
   if (!r.ok) throw new Error(`the coding model gave no answer for the rewrite of "${subject.title}"`);
-  return readRewrite(r.text);
+  const text = readRewrite(r.text);
+  return text !== null && needsNoRules ? withoutRulesSection(text) || null : text;
 }
 
 /** Each failed verdict as the readiness and proposal comments list it, with what the owner has to do when only they can. */
@@ -308,14 +338,14 @@ async function checkChildren(parent: FactoryItem, children: SplitChild[], dor: P
   });
   const failedOf = async (ch: SplitChild, n: number) => {
     const subject = asFiled(ch, n);
-    const { results, rules, readable } = await judgement(subject, parent, dor, ctx);
-    return (await ruleVerdicts(subject, ctx, results, rules, readable, false)).results.filter((r) => r.status !== "passed");
+    const { results, rules, outside, readable } = await judgement(subject, parent, dor, ctx);
+    return (await ruleVerdicts(subject, ctx, results, rules, outside, readable, false)).results.filter((r) => r.status !== "passed");
   };
   for (const [i, child] of children.entries()) {
     let ch = child;
     let failed = await failedOf(ch, i + 1);
     if (rewritable(failed)) {
-      const body = await rewrite({ ...asFiled(ch, i + 1), body: ch.body }, parent, failed, dor, ctx, deps);
+      const body = await rewrite({ ...asFiled(ch, i + 1), body: ch.body }, parent, failed, dor, ctx, deps, "child", asFiled(ch, i + 1).body);
       if (body !== null) {
         ch = { ...ch, body };
         failed = await failedOf(ch, i + 1);
@@ -341,7 +371,7 @@ async function repairChild(item: FactoryItem, failed: Verdict[], ctx: GateContex
   if (!factoryFiled(item)) return null;
   if (!mayRewrite(item, await board.authorship(item.externalId))) return null;
   const heading = deps.file!.criteriaHeading;
-  const text = await rewrite({ ...item, body: leadOf(item.body, heading) }, item, failed, ctx.dor, ctx, deps);
+  const text = await rewrite({ ...item, body: leadOf(item.body, heading) }, item, failed, ctx.dor, ctx, deps, "child", item.body);
   const body = text === null ? null : keepingCriteria(item.body, text, heading);
   if (body === null) return null;
   await board.editBody(item.externalId, body);
@@ -362,7 +392,7 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   const asked = await ctx.rewrites.asked(item);
   if (asked !== null || !ctx.rewrites.fresh) return asked === "standing";
   const heading = deps.file?.criteriaHeading ?? "Acceptance criteria";
-  const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item");
+  const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item", item.body);
   const proposed = text === null ? null : proposedBody(item.body, item.acceptanceCriteria, text, failed);
   // PBI 880: the proposed body's rules section is held to main as the item's own is. One entry that fails keeps no
   // proposal, so the owner is never offered a rules section to approve with one click that doesn't hold. The attempt
@@ -372,6 +402,15 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   await ctx.rewrites.keep(item, body);
   return body !== null;
 }
+
+/** `dor` without the criterion `c`, in its text and its criteria, as a rewrite is asked to meet it. */
+function withoutCriterion(dor: Policy, c: Criterion): Policy {
+  const text = dor.text.split(/\r?\n/).filter((l) => !(/^\s*[-*]\s*\[[ xX]?\]/.test(l) && l.includes(c.text))).join("\n");
+  return { ...dor, text, criteria: dor.criteria.filter((k) => k !== c) };
+}
+
+/** #687: the live evidence that readiness passes the rules line for an item that changes only spec §7 or §8; the worker prints it as it starts. */
+export const OUTSIDE_RULES_LINE = "readiness: an item with no rules section that changes only spec §7 or §8 passes the rules line, and its rewrite adds no rules section (#687)";
 
 /** #880: the live evidence for proposed rewrites whose rules section doesn't hold, which are rare; the worker prints it as it starts. */
 export const RULES_HOLD_LINE = "readiness: a proposed rewrite is kept only when its rules section holds against main (#880)";
@@ -404,10 +443,11 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
   if (results.length === 0 && ctx.dor && ctx.filedForRedMain) {
     results = ctx.dor.criteria.map((cr) => ({ index: cr.index, criterion: cr.text, status: "passed" as const, reason: FILED_FOR_RED_MAIN }));
   } else if (results.length === 0 && ctx.dor) {
-    let found: string[];
+    let found: JudgedRule[];
+    let outside: boolean;
     let readable: boolean;
-    ({ results, oversized, rules: found, readable } = await judgement(item, item, ctx.dor, ctx));
-    ({ results, changes: ruleChanges, approved: rulesApproved } = await ruleVerdicts(item, ctx, results, found, readable));
+    ({ results, oversized, rules: found, outside, readable } = await judgement(item, item, ctx.dor, ctx));
+    ({ results, changes: ruleChanges, approved: rulesApproved } = await ruleVerdicts(item, ctx, results, found, outside, readable));
   } else ruleChanges = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
   // PBI 143: an oversized item gets a proposed split, posted as its own comment, once per item text and split prompt.
   // PBI 144: when splits are filed, a split already kept for this text is the one filed, so the coding model isn't

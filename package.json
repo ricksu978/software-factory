@@ -20,7 +20,7 @@
     "aspire:dev": "npm --prefix aspire-apphost run aspire:dev"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.318",
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
     "@azure/arm-appcontainers": "4.0.0",
     "@azure/identity": "4.14.1",
     "@azure/storage-blob": "12.34.0",
@@ -31,7 +31,8 @@
     "jose": "6.2.15",
     "openid-client": "6.8.9",
     "pg": "8.23.1",
-    "yaml": "2.9.1"
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@cucumber/cucumber": "13.3.0",

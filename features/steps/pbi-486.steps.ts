@@ -43,6 +43,7 @@ import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { dockerLauncher, type Run as DockerRun } from "../../src/scheduler/launcher.ts";
 import { startTestDb } from "../../src/store/test-db.ts";
 import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
+import { GROUPS } from "../../src/core/process-group.ts";
 
 const repo = process.cwd();
 const execFileAsync = promisify(execFile);
@@ -364,7 +365,7 @@ function cleanEnv(r: PracticeRun): NodeJS.ProcessEnv {
 function startRun(r: PracticeRun): void {
   assert.ok(r.scenarios.length > 0, `practice run "${r.name}" has no scenarios`);
   writePractice(r);
-  const run = startNestedRun({ command: "npm", args: ["run", "bdd"], cwd: r.dir, env: cleanEnv(r), detached: true });
+  const run = startNestedRun({ command: "npm", args: ["run", "bdd"], cwd: r.dir, env: cleanEnv(r), detached: GROUPS });
   r.child = run.child;
   r.run = run;
   const timer = setTimeout(() => signalRun(r, "SIGKILL"), RUN_TIMEOUT_MS);

@@ -7,6 +7,8 @@ export type ActivityEvent = {
   from: string | null; to: string | null; event: string | null;
   /** Only a setting change carries who made it, the setting and why, as the page shows them. */
   actor?: string | null; setting?: string | null; reason?: string | null;
+  /** #1404: a setting change that cleared the coding model. */
+  cleared?: boolean;
 };
 
 /**
@@ -17,7 +19,7 @@ export function activityLog(rows: ActivityRow[]): ActivityEvent[] {
   return rows.map((r) => {
     const row = { at: r.at.toISOString(), external_id: r.external_id, repo: r.repo, title: r.title, kind: r.kind };
     if (r.kind === "setting") {
-      return { ...row, from: r.from, to: r.to, event: null, actor: r.actor ?? null, setting: r.setting ?? null, reason: r.reason ?? null };
+      return { ...row, from: r.from, to: r.to, event: null, actor: r.actor ?? null, setting: r.setting ?? null, reason: r.reason ?? null, ...(r.cleared ? { cleared: true } : {}) };
     }
     const move = MOVES.has(r.kind);
     return { ...row, from: move ? r.from : null, to: move ? r.to : null, event: r.kind === "transition" ? r.event : null };

@@ -27,7 +27,7 @@ import { join } from "node:path";
 import { answers } from "./pbi-288.steps.ts";
 import { ctx as p376 } from "./pbi-376.steps.ts";
 import { ctx as p468, FAKE_BFF, portCheck, readRecords, recordsIn, running, type BffRecord } from "./pbi-468.steps.ts";
-import { freePort } from "../../src/bdd/ports.ts";
+import { startChildOnFreePort } from "../support/port-clash.ts";
 import { livenessCheckFailed, livenessCheckPassed, madeLivenessCheck } from "./pbi-993.steps.ts";
 import { tryWaitFor, waitFor } from "../../src/testing/wait.ts";
 import { madeRepeatCheck, repeatCheckPassed } from "./pbi-681.steps.ts";
@@ -71,12 +71,17 @@ const kill = (pid: number | undefined) => {
 };
 
 After({ tags: "@pbi-829", timeout: 60_000 }, async function () {
-  const w = this as { pbi829?: Ctx; pbi468?: object };
+  cleanUp(this);
+});
+
+/** Kills every process PBI 829's and PBI 468's steps started, and removes their directories. */
+export function cleanUp(world: object): void {
+  const w = world as { pbi829?: Ctx; pbi468?: object };
   const c = w.pbi829;
   if (c) for (const ch of c.children) if (ch.exitCode === null && ch.signalCode === null) kill(ch.pid);
   // #468's After runs for @pbi-468 only, so its context's processes and directories are cleaned up here.
   if (w.pbi468) {
-    const h = p468(this);
+    const h = p468(world);
     for (const ch of h.children) if (ch.exitCode === null && ch.signalCode === null) kill(ch.pid);
     for (const r of recordsIn(h)) if (r.event === "bff") kill(r.pid);
     for (const pid of h.pids) kill(pid);
@@ -84,7 +89,7 @@ After({ tags: "@pbi-829", timeout: 60_000 }, async function () {
     for (const d of h.dirs) rmSync(d, { recursive: true, force: true });
   }
   if (c) for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
-});
+}
 
 /**
  * Resolves once `child` has printed `line`, through the shared wait helper (#1211), and fails if it exits first or
@@ -264,10 +269,7 @@ Then("the server the other process opened is still answering on that port", asyn
 
 Given(/^a finished BDD run of practice scenarios, each of which started a BFF(, whose exit code says it passed)?$/, function (passed: string | undefined) {
   if (passed) ctx(this).status = 0;
-  const h = p468(this);
-  assert.equal(h.practices.length, 0, "the BDD run already has practice scenarios");
-  for (let i = 1; i <= PRACTICES; i++) h.practices.push({ name: `Practice ${i}`, kind: "passes" });
-  ctx(this).finished = true;
+  finishedRun(this);
 });
 
 /** What the finished run this file makes printed: lines of its own, each with a token no other run prints (#1180). */
@@ -289,15 +291,16 @@ async function makeRun(world: object, keep: number, listening: boolean): Promise
   writeFileSync(records, "");
   const started: { child: ChildProcess; port: number; scenario: string }[] = [];
   for (const p of h.practices) {
-    const port = await freePort();
-    const child = spawn(process.execPath, [FAKE_BFF], {
-      cwd: repo,
-      env: { PATH: process.env.PATH ?? "", PORT: String(port), PBI468_MODE: "plain", PBI468_RECORDS: records, PBI468_SCENARIO: p.name },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    h.children.push(child);
-    const out = capture(child);
-    await printed(child, out, `listening on port ${port}`, `the BFF of "${p.name}"`);
+    // Each BFF starts on a free port, or another when that one is taken (features/support/port-clash.ts, startChildOnFreePort).
+    const { value: child, port } = await startChildOnFreePort(world, "a practice scenario's BFF", (port) => {
+      const child = spawn(process.execPath, [FAKE_BFF], {
+        cwd: repo,
+        env: { PATH: process.env.PATH ?? "", PORT: String(port), PBI468_MODE: "plain", PBI468_RECORDS: records, PBI468_SCENARIO: p.name },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      h.children.push(child);
+      return child;
+    }, answers, { instance: p.name });
     started.push({ child, port, scenario: p.name });
   }
   for (const s of started) assert.ok(await answers(s.port), `the BFF of "${s.scenario}" doesn't answer on port ${s.port}`);
@@ -307,7 +310,8 @@ async function makeRun(world: object, keep: number, listening: boolean): Promise
     s.child.kill("SIGTERM");
     await exited;
   }
-  const bffs = readRecords(records).filter((r): r is BffRecord => r.event === "bff");
+  // A BFF that found its port taken recorded itself before it exited, so only the started ones count.
+  const bffs = readRecords(records).filter((r): r is BffRecord => r.event === "bff" && started.some((s) => s.port === r.port));
   assert.equal(bffs.length, started.length, `${bffs.length} of the run's ${started.length} BFFs recorded themselves`);
   for (const s of started.slice(0, keep)) {
     const b = bffs.find((r) => r.port === s.port);
@@ -321,12 +325,34 @@ async function makeRun(world: object, keep: number, listening: boolean): Promise
     }
     c.kept.push(b);
   }
-  h.run = { status: c.status ?? 1, signal: null, out: madeOutput(), report: "", results: [], records: readRecords(records), forced: false };
+  // A BFF that exited because its port was taken never listened, so it isn't one of the run's BFFs.
+  const pids = new Set(started.map((s) => s.child.pid));
+  const runRecords = readRecords(records).filter((r) => r.event !== "bff" || pids.has((r as BffRecord).pid));
+  h.run = { status: c.status ?? 1, signal: null, out: madeOutput(), report: "", results: [], records: runRecords, forced: false };
 }
 
 Given("one of the run's BFFs is still running and listening on its port after the run ended", { timeout: 10 * 60_000 }, async function () {
   await makeRun(this, 1, true);
 });
+
+/** Makes the finished run "a finished BDD run of practice scenarios, each of which started a BFF" names. */
+export function finishedRun(world: object): void {
+  const h = p468(world);
+  assert.equal(h.practices.length, 0, "the BDD run already has practice scenarios");
+  for (let i = 1; i <= PRACTICES; i++) h.practices.push({ name: `Practice ${i}`, kind: "passes" });
+  ctx(world).finished = true;
+}
+
+/** The step "one of the run's BFFs is still running and listening on its port after the run ended". */
+export async function oneBffStillListening(world: object): Promise<void> {
+  await makeRun(world, 1, true);
+}
+
+/** The ports the run's BFFs listened on, from the records they wrote. */
+export function runBffPorts(world: object): number[] {
+  const run = p468(world).run;
+  return (run?.records ?? []).filter((r): r is BffRecord => r.event === "bff").map((r) => r.port);
+}
 
 Given("one of the run's BFFs is still running after the run ended, but no longer listening on its port", { timeout: 10 * 60_000 }, async function () {
   await makeRun(this, 1, false);

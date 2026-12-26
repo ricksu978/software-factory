@@ -78,6 +78,7 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
   { method: "policyResults", route: "POST /policy-results", send: (api) => api.policyResults({ file: "dod", source: "repo", stageId: "green", attempt: 1, checkedSha: "c0ffee1", verdicts: [] }) },
   { method: "pr", route: "POST /pr", send: (api) => api.pr({ prNumber: 7, prUrl: "https://github.com/acme/app/pull/7" }) },
   { method: "release", route: "POST /release", send: (api) => api.release() },
+  { method: "handBack", route: "POST /hand-back", send: (api) => api.handBack({ call: "GET /context", status: 502, error: "Bad Gateway", resetAt: null, message: "GET /context failed" }) },
   { method: "moveSop", route: "POST /sop-move", send: (api) => api.moveSop({ from: "0.1.0", to: "0.2.0" }) },
   { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
   { method: "reportRateLimit", route: "POST /rate-limit", send: (api) => api.reportRateLimit({ status: 429, headers: { "retry-after": "300" } }) },

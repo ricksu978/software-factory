@@ -161,6 +161,29 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
   "The scenario passes on each of 3 runs in a row beside the rest of the suite, as CI runs it",
 ];
 
+/**
+ * The sample list (#1285): the names of at most four of NESTED_RUN_SCENARIOS that CI's practice run of nested-run
+ * scenarios runs together, in #1285's @ac-3. #661's @ac-1 runs every one of NESTED_RUN_SCENARIOS together, which took one
+ * of CI's test jobs over 10 minutes, so it's tagged @local and the owner runs it. The sample is the four with the highest
+ * memory peaks: each scenario on NESTED_RUN_SCENARIOS ran alone, at commit ad07756, as `BDD_WORKERS=1 node scripts/bdd.ts
+ * --name "^<name>$" --tags "not @local"` on Linux (WSL2, 18 CPUs, 23 GiB), and the peak is `peakBytes` from its
+ * reports/bdd-memory.json:
+ * - #829's "beside the rest of the suite", 1636.3 MiB;
+ * - #829's "another process takes each port a BFF frees", 1614.5 MiB;
+ * - #798's "lock was still held shows that reason", 1278.9 MiB;
+ * - #376's "standby never takes over", 1272.2 MiB.
+ * The next ones are within a few MiB of the fourth: #376's "takeover scenario passes", 1272.1 MiB, and #798's "standby
+ * takeover", 1271.4 MiB. Four more peaked between 1256 and 1270 MiB, and the other 39 stayed under 1240 MiB. Measure
+ * them again when NESTED_RUN_SCENARIOS changes. src/bdd/memory.test.ts checks that each name is a scenario of the suite and on
+ * NESTED_RUN_SCENARIOS, and that there are four at most.
+ */
+export const NESTED_RUN_SAMPLE: readonly string[] = [
+  "The scenario passes on each of 3 runs in a row beside the rest of the suite, as CI runs it",
+  "The scenario passes on each of 3 runs in a row while another process takes each port a BFF frees",
+  "A repeated run that fails because the lock was still held shows that reason in the script's report",
+  "The takeover scenario fails on every run when the standby never takes over",
+];
+
 /** Where `npm run bdd` writes the run's memory record, from the directory it runs in. */
 export const MEMORY_RECORD = "reports/bdd-memory.json";
 
@@ -451,12 +474,21 @@ export function isolateBytes(m: NodeJS.MemoryUsage = process.memoryUsage()): num
 }
 
 /**
- * How far the other worker threads' isolates grew between two readings of them, each a map from thread id to
- * isolateBytes: a thread's growth counts and its shrinking doesn't, since the process keeps pages a heap gives back,
- * and a thread first read after the scenario started counts in full.
+ * How far the other worker threads' isolates grew while a scenario ran. `from` holds, by thread id, the isolateBytes of
+ * each thread's first report measured at or after the scenario started, and `to` each thread's last report. A
+ * thread's growth counts and its shrinking doesn't, since the process keeps pages a heap gives back. A thread with no
+ * report measured after the start counts for nothing: a report that arrives late, or one sent before the thread took
+ * more memory, doesn't say when that memory came, and counting it would take away from the scenario's increase what the
+ * thread held before the scenario started (#1317). The harness asks every thread for its size as the scenario starts,
+ * so the first report comes one turn of the thread's event loop later. What a thread takes before that report, as when
+ * its event loop is blocked from the start until after it takes the memory, is left out of its growth and so charged to
+ * the scenario.
  */
-export function othersGrowth(before: ReadonlyMap<number, number>, after: ReadonlyMap<number, number>): number {
+export function othersGrowth(from: ReadonlyMap<number, number>, to: ReadonlyMap<number, number>): number {
   let sum = 0;
-  for (const [thread, bytes] of after) sum += Math.max(0, bytes - (before.get(thread) ?? 0));
+  for (const [thread, bytes] of to) {
+    const start = from.get(thread);
+    if (start !== undefined) sum += Math.max(0, bytes - start);
+  }
   return sum;
 }

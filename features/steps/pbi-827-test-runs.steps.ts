@@ -37,6 +37,7 @@ import { delimiter, join } from "node:path";
 import { agentOptions } from "../../src/agent/run.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { planScriptedRun } from "./pbi-636.steps.ts";
 import { exitedRe, pbi437, plan, setUp437, type Ctx as RunCtx, type Stage as RunStage } from "./pbi-437.steps.ts";
 
 const LONG = { timeout: 300_000 };
@@ -295,7 +296,9 @@ Given(/^"([^"]+)" prints "([^"]*)" and "([^"]*)" and exits (\d+)$/, function (cm
   plan(run437(this), cmd, { minutes: 1, out: `${a}\n${b}\n`, exit: Number(exit) });
 });
 
+// PBI 636's rule 6 has the same step, so this one definition serves both: a PBI 636 scenario's world takes it there.
 Given(/^"([^"]+)" prints "([^"]*)" and exits (\d+)$/, function (cmd: string, line: string, exit: string) {
+  if (planScriptedRun(this, cmd, line, Number(exit))) return;
   plan(run437(this), cmd, { minutes: 1, out: `${line}\n`, exit: Number(exit) });
 });
 

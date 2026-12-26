@@ -13,6 +13,7 @@
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { isPbi1280, pbi1280Changes } from "./pbi-1280.steps.ts";
 import { appHostCtx, commit, git, head, lctx, pushToRemote, runStart, sha, type Ctx, type Event } from "./pbi-205.steps.ts";
 
 type World957 = {
@@ -74,7 +75,9 @@ Given("the remote's {string} is at commit {string}, which fast-forwards from {st
   assert.equal(git(c.seed, "rev-parse", "HEAD~2"), sha(c, from), `${name} doesn't fast-forward from ${from} through ${through}`);
 });
 
+// PBI 1280's restart scenarios share this step, in a scratch repo of their own.
 Given("commit {string} changes {string}", function (name: string, path: string) {
+  if (isPbi1280(this)) return pbi1280Changes(this, name, path);
   changes(this, name, [path]);
 });
 

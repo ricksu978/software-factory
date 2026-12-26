@@ -50,12 +50,20 @@ export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: num
 
 /**
  * PBI 423: called each time CI answers cancelled on `sha` while the run's branch still points at it, so no later push
- * cancelled the run: a person may have. A cancelled run neither failed nor passed, so the cell waits for a re-run or a
- * push for PENDING_CI_CAP_MS, and then asks a person. Null while it should go on waiting. This wait doesn't follow the
+ * cancelled the run: a person may have. A cancelled run neither failed nor passed, so the factory waits for a re-run or
+ * a push for PENDING_CI_CAP_MS, and then asks a person. Null while it should go on waiting. This wait doesn't follow the
  * repo's `ci_pending_minutes` (PBI 853): that sets how long CI may stay pending, not how long a cancelled run waits.
+ * #1040: `waitedMs` counts from the earlier of when the stage began waiting on `sha` and when the run was cancelled,
+ * and the cell ends its claim while it waits, so the question doesn't say the cell waited.
  */
 export function cancelledCiQuestion(sha: string, waitedMs: number): string | null {
   if (waitedMs < PENDING_CI_CAP_MS) return null;
-  return `CI on ${sha} was cancelled, and nothing was pushed to the branch after it, so the cell stopped waiting after ${Math.round(PENDING_CI_CAP_MS / 60_000)} minutes. `
+  return `CI on ${sha} was cancelled, and nothing was pushed to the branch after it, so the factory stopped waiting for a re-run or a push ${Math.round(PENDING_CI_CAP_MS / 60_000)} minutes after the stage began waiting on the commit or the run was cancelled, whichever came first. `
     + "A cancelled run neither failed nor passed. Rerun CI on the commit, or answer how the run should go on.";
 }
+
+/**
+ * #1040: the worker prints this as it starts, the live evidence that a CI run a person cancelled ends the claim as
+ * pending CI does, and the scheduler holds the item back until a re-run, a push or the hour frees it.
+ */
+export const CANCELLED_CI_LINE = "worker: a CI run a person cancelled ends the claim through ci_pending without charging the attempt, and the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed, or 60 minutes have passed (#1040)";

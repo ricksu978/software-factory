@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { cucumberArgs, DEFAULT_WORKERS, main, workerCount } from "./run.ts";
 import { waitUntilGone } from "./scenario-processes.ts";
 import { WATCH_FILE } from "./watch-file.ts";
-import { IDLE_SETTING, STOPPED_EXIT } from "./watchdog.ts";
+import { descendants, IDLE_SETTING, STOPPED_EXIT } from "./watchdog.ts";
 
 test("with no worker count set, or an empty one, the suite runs in the default, which is more than one", () => {
   assert.ok(DEFAULT_WORKERS > 1);
@@ -61,7 +61,7 @@ test("an explicit --parallel among the extra arguments wins", () => {
 const STANDIN = `import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-const child = spawn(process.execPath, ["-e", "for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => {}); setInterval(() => {}, 60000)"], { detached: true, stdio: "ignore" });
+const child = spawn(process.execPath, ["-e", "for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => {}); setInterval(() => {}, 60000)"], { detached: true, stdio: "ignore" }); // its test runs on Linux only
 const stat = readFileSync("/proc/" + child.pid + "/stat", "utf8");
 writeFileSync(join(process.env.BDD_RUN_PROCESSES, String(child.pid)), stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
 writeFileSync("started.pid", String(child.pid));
@@ -113,15 +113,33 @@ appendFileSync(process.env.${WATCH_FILE}, JSON.stringify({ testCaseStarted: { id
 setInterval(() => {}, 60000);
 `;
 
+/** How long the test waits for a run that should stop itself before it gives up on it: a limit on the wait, not on the run. */
+const GIVE_UP_MS = 90_000;
+
 test("a run that goes quiet for the idle window is stopped, with every process under it, and exits non-zero", { skip: process.platform !== "linux" }, async () => {
   const cwd = standIn(SILENT);
+  let giveUp: NodeJS.Timeout | undefined;
   try {
-    const began = Date.now();
-    assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), STOPPED_EXIT);
-    assert.ok(Date.now() - began < 15_000, `the run took ${Date.now() - began} ms to stop`);
+    // The stand-in never ends by itself, so the run ends only when the watchdog stops it. The test shows that by the
+    // run's exit, not by how long it took: a busy machine can make the stop late, but not make it not happen (#1210).
+    const stillRunning = new Promise<"still running">((resolve) => {
+      giveUp = setTimeout(() => resolve("still running"), GIVE_UP_MS);
+    });
+    const outcome = await Promise.race([main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), stillRunning]);
+    if (outcome === "still running") {
+      for (const pid of descendants(process.pid)) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // gone already
+        }
+      }
+    }
+    assert.equal(outcome, STOPPED_EXIT, `the run was ${outcome === "still running" ? `still running ${GIVE_UP_MS / 1000} seconds on, so the watchdog never stopped it` : `ended with ${outcome}`}`);
     const pid = Number(readFileSync(join(cwd, "started.pid"), "utf8"));
     await waitUntilGone(pid);
   } finally {
+    clearTimeout(giveUp);
     rmSync(cwd, { recursive: true, force: true });
   }
 });

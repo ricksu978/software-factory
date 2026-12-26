@@ -8,7 +8,11 @@
 //   - The event stream: the stub answers GET /bff/v1/events with a text/event-stream body the scenario writes to. An
 //     event is a `data:` line as the API's /v1/events sends it. "The factory ends the stream" closes the body, "the
 //     stream drops" errors it, and the SPA closes it by cancelling the body or aborting its call. Each attempt to open
-//     a stream is recorded with the clock's time and the status it got.
+//     a stream is recorded with the clock's time and the status it got, once the stub answers it, and each request
+//     for one with the clock's time when it was made.
+//   - "Asks for the event stream again within N seconds on its clock" moves the clock on in half seconds until the SPA
+//     has asked, up to N seconds. "The new stream opens once the BFF answers" then waits, moving no clock, until a
+//     stream asked for since is open, however long the BFF takes in real time, and gives up only after WAIT_MS (#1210).
 //   - Live Floor: once Floor opens, the steps start web/src/live.ts's startLiveFloor with the shell's call, the fake
 //     clock and an onFloor that draws Floor again from the read it hands back. Opening another page stops it. Each
 //     render's banners are kept, so a Then can say what Floor showed at any point.
@@ -48,6 +52,11 @@ const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const UNIT: Record<string, number> = { second: SECOND, minute: MINUTE, hour: 60 * MINUTE, day: 24 * 60 * MINUTE };
 const ms = (n: number, unit: string) => n * UNIT[unit.replace(/s$/, "")];
+/** How long, in real time, a step waits for a stream the SPA asked for to open before it gives up. */
+const WAIT_MS = 90_000;
+/** The step limit of a step that waits WAIT_MS, with room for the clock moves before it. */
+const waits = { timeout: WAIT_MS + 60_000 };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---- the scenario's context ----
 
@@ -81,8 +90,10 @@ type Ctx = {
   openedBanners?: string[];
   /** When the SPA read the floor, on the clock. */
   reads: number[];
-  /** Every attempt to open the event stream. */
+  /** Every attempt to open the event stream, once the stub answered it. */
   streams: Stream[];
+  /** When the SPA asked for the event stream, on the clock, each time it did. */
+  asked: number[];
   /** The floor reads by the time Floor opened, or by the time I left it. */
   baseline: number;
   /** When Floor opened, on the clock. */
@@ -97,6 +108,8 @@ type Ctx = {
   sent: number[];
   /** When the factory ended or dropped the stream the SPA had open. */
   endedAt?: number;
+  /** How many requests for the stream the SPA had made, and how many the stub had answered, when it ended. */
+  atEnd?: { asked: number; streams: number };
   ticking?: { every: number; from: number };
   field?: ReasonField;
   /** The renders by the time the reason was typed. */
@@ -171,6 +184,7 @@ function stream(c: Ctx, init?: RequestInit): Response {
 /** Answers what PBI 279's stub leaves to this feature: the event stream, the refusals, and a session that ended. */
 function hook(c: Ctx) {
   return (method: string, path: string, init?: RequestInit): Response | undefined => {
+    if (method === "GET" && path === EVENTS_PATH) c.asked.push(now(c));
     if (c.signedOut) {
       if (method === "GET" && path === EVENTS_PATH) c.streams.push({ at: now(c), status: 401 });
       return json(401, { error: "not signed in" });
@@ -198,6 +212,7 @@ Before({ tags: "@pbi-280" }, function () {
     renders: [],
     reads: [],
     streams: [],
+    asked: [],
     baseline: 0,
     navigationsAtOpen: 0,
     refuse: null,
@@ -297,6 +312,7 @@ function send(c: Ctx): void {
 
 function end(c: Ctx, how: "ended" | "dropped"): void {
   c.endedAt = now(c);
+  c.atEnd = { asked: c.asked.length, streams: c.streams.length };
   const s = openStream(c);
   if (!s) return;
   s.closed = how;
@@ -512,15 +528,25 @@ Then("the SPA opens the event stream at {string}", function (path: string) {
   assert.ok(tried.some(isOpen), `the SPA has no stream open at ${path}: ${describe(tried)}`);
 });
 
-Then("the SPA opens the event stream at {string} again within {int} seconds", long, async function (path: string, n: number) {
+Then("the SPA asks for the event stream at {string} again within {int} seconds on its clock, and the new stream opens once the BFF answers", waits, async function (path: string, n: number) {
   const c = ctx(this);
   assert.equal(path, EVENTS_PATH);
   assert.ok(c.endedAt !== undefined, "no stream ended");
   const ended = c.endedAt;
-  for (let waited = 0; waited < n * SECOND && !c.streams.some((s) => s.at >= ended && isOpen(s)); waited += 500) await pass(this, 500);
-  const again = c.streams.find((s) => s.at >= ended && isOpen(s));
-  assert.ok(again, `the SPA didn't open a new stream within ${n} seconds of the last one ending: ${describe(attempts(c))}${liveNote(c)}`);
-  assert.ok(again.at - ended <= n * SECOND, `the SPA opened a new stream ${again.at - ended} ms after the last one ended`);
+  const before = c.atEnd!;
+  for (let waited = 0; waited < n * SECOND && c.asked.length === before.asked; waited += 500) await pass(this, 500);
+  const asked = c.asked.at(before.asked);
+  assert.ok(asked !== undefined, `the SPA didn't ask for a new stream within ${n} seconds on its clock of the last one ending: ${describe(attempts(c))}${liveNote(c)}`);
+  assert.ok(asked - ended <= n * SECOND, `the SPA asked for a new stream ${asked - ended} ms on its clock after the last one ended`);
+  // The clock stands still from here: the stream opens when the BFF answers, however long that takes in real time.
+  const giveUp = Date.now() + WAIT_MS;
+  const since = () => c.streams.slice(before.streams);
+  while (!since().some(isOpen) && Date.now() <= giveUp) {
+    await settle(c);
+    await sleep(50);
+  }
+  const again = since().find(isOpen);
+  assert.ok(again, `the SPA asked for a new stream, but none was open when the wait gave up: ${describe(attempts(c))}${liveNote(c)}`);
 });
 
 Then("once the new stream is open, the SPA reads the floor from the factory again", long, async function () {

@@ -8,16 +8,60 @@ import { GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
 const hung = ((_: unknown, init?: RequestInit) =>
   new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as unknown as typeof fetch;
 
+/**
+ * #1210: a clock the test moves, whose `timeout` stands in for AbortSignal.timeout in timedFetch: each limit's signal
+ * aborts, with a TimeoutError as AbortSignal.timeout's does, once the clock is moved to it.
+ */
+function fakeClock() {
+  let now = 0;
+  let due: { at: number; abort: AbortController }[] = [];
+  return {
+    timeout: (ms: number): AbortSignal => {
+      const abort = new AbortController();
+      due.push({ at: now + ms, abort });
+      return abort.signal;
+    },
+    moveTo(t: number): void {
+      now = t;
+      const fell = due.filter((d) => d.at <= now);
+      due = due.filter((d) => d.at > now);
+      for (const d of fell) d.abort.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    },
+  };
+}
+
+/** Lets every callback and promise already queued run, so a request that can end now has ended. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+}
+
+/**
+ * Asks with the limit `limitMs` on a fake clock, and moves the clock to 1 ms short of the limit and then to it, settling
+ * after each move: what the request had come to at each point.
+ */
+async function atTheLimit<T>(limitMs: number, ask: (f: typeof fetch) => Promise<T>, base: typeof fetch) {
+  const clock = fakeClock();
+  let ended: { got: T } | null = null;
+  void ask(timedFetch(limitMs, base, clock.timeout)).then((got) => { ended = { got }; });
+  await settle();
+  clock.moveTo(limitMs - 1);
+  await settle();
+  const before = ended as { got: T } | null;
+  clock.moveTo(limitMs);
+  await settle();
+  return { before, at: ended as { got: T } | null };
+}
+
 test("a GitHub request is limited well under the cell's 90 seconds per call", () => {
   assert.ok(GITHUB_REQUEST_TIMEOUT_MS <= 45_000);
 });
 
-test("a GitHub that hangs fails within the limit, as an error githubFailed reads as GitHub failing", async () => {
-  const octokit = new Octokit({ request: { fetch: timedFetch(50, hung) } });
-  const started = Date.now();
-  const error = await octokit.request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" }).then(() => null, (e: unknown) => e);
-  assert.ok(Date.now() - started < 2_000);
-  assert.ok(githubFailed(error), String(error));
+test("a GitHub that hangs fails at the request's limit, not before, as an error githubFailed reads as GitHub failing", async () => {
+  const { before, at } = await atTheLimit(GITHUB_REQUEST_TIMEOUT_MS, (f) => ask(f), hung);
+  assert.equal(before, null, `it ended before the limit: ${JSON.stringify(before)}`);
+  assert.ok(at, "it hadn't failed once the clock reached the limit");
+  assert.ok("error" in at.got, `it answered ${JSON.stringify(at.got)}`);
+  assert.ok(githubFailed(at.got.error), String(at.got.error));
 });
 
 test("the limit keeps a signal the caller passed", async () => {
@@ -44,12 +88,12 @@ function stalledBody(status: number, sent = "", end?: "cut"): typeof fetch {
 const ask = (f: typeof fetch) => new Octokit({ request: { fetch: f } })
   .request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" }).then((r) => ({ data: r.data as unknown }), (e: unknown) => ({ error: e }));
 
-test("a body that stalls after the headers fails within the limit as GitHub failing, not as an empty answer", async () => {
-  const started = Date.now();
-  const got = await ask(timedFetch(50, stalledBody(200)));
-  assert.ok(Date.now() - started < 2_000);
-  assert.ok("error" in got, `it answered ${JSON.stringify((got as { data: unknown }).data)}`);
-  assert.ok(githubFailed(got.error), String(got.error));
+test("a body that stalls after the headers fails at the request's limit, not before, as GitHub failing, not as an empty answer", async () => {
+  const { before, at } = await atTheLimit(GITHUB_REQUEST_TIMEOUT_MS, (f) => ask(f), stalledBody(200));
+  assert.equal(before, null, `it ended before the limit: ${JSON.stringify(before)}`);
+  assert.ok(at, "it hadn't failed once the clock reached the limit");
+  assert.ok("error" in at.got, `it answered ${JSON.stringify((at.got as { data: unknown }).data)}`);
+  assert.ok(githubFailed(at.got.error), String(at.got.error));
 });
 
 test("a body that stalls halfway gives none of the half that arrived", async () => {

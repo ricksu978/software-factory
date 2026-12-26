@@ -23,7 +23,7 @@ Feature: This repo's merge check fails on a step that two step files define, and
       And its output names the ambiguous step "the owner reads the Backlog watcher row"
       And its output names the file "features/steps/pbi-578.steps.ts"
       And its output names the file "features/steps/pbi-579.steps.ts"
-      And the merge check finished within 60 seconds
+      And the merge check ran none of the scratch tree's steps, only a dry run of its scenarios
 
     @ac-6
     Scenario: Each ambiguous step is named with its own pair of files
@@ -34,7 +34,7 @@ Feature: This repo's merge check fails on a step that two step files define, and
       Then the merge check exits with a non-zero code
       And its output names the ambiguous step "the owner reads the Backlog watcher row" with the files "features/steps/pbi-578.steps.ts" and "features/steps/pbi-579.steps.ts"
       And its output names the ambiguous step "the poller runs twice" with the files "features/steps/pbi-12.steps.ts" and "features/steps/pbi-985.steps.ts"
-      And the merge check finished within 60 seconds
+      And the merge check ran none of the scratch tree's steps, only a dry run of its scenarios
 
     @ac-6
     Scenario: A tree where every step has one definition passes the merge check
@@ -43,4 +43,4 @@ Feature: This repo's merge check fails on a step that two step files define, and
       When "npm run merge-check" runs in the scratch tree
       Then the merge check exits with code 0
       And its output names no ambiguous step
-      And the merge check finished within 60 seconds
+      And the merge check ran none of the scratch tree's steps, only a dry run of its scenarios

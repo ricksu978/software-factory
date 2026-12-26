@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   budgetFrom, enforcesBudget, memoryLimitBytes, nestedSlotsFor, grewTooMuch, growthVerdict, othersGrowth, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
-  NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, pssOf, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
+  NESTED_RUN_SAMPLE, NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, pssOf, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
   type ScenarioLine,
 } from "./memory.ts";
 
@@ -21,13 +21,26 @@ test("the growth threshold is below what a nested run left in the test process w
   assert.ok(NESTED_GROWTH_THRESHOLD_MIB > 0 && NESTED_GROWTH_THRESHOLD_MIB < 512);
 });
 
-test("each scenario the harness lists as starting a nested run is a scenario of the suite", () => {
+/** Whether a scenario of the suite is named `n`. An outline's rows are named from its template, each <name> filled in from its examples. */
+function isScenarioOfSuite(n: string): boolean {
   const names = readdirSync(features).filter((f) => f.endsWith(".feature"))
-    .flatMap((f) => [...readFileSync(join(features, f), "utf8").matchAll(/^\s*Scenario(?: Outline)?:\s*(.+?)\s*$/gm)].map((m) => m[1]));
-  // An outline's rows are named from its template, each <name> filled in from its examples.
+    .flatMap((f) => [...readFileSync(join(features, f), "utf8").matchAll(/^\s*Scenario(?: Outline)?:\s*(.+?)\s*$/gm)].map((m) => m[1]!));
   const template = (t: string) => new RegExp(`^${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/<[^>]+>/g, ".+")}$`);
-  for (const n of NESTED_RUN_SCENARIOS) assert.ok(names.some((t) => t === n || (t.includes("<") && template(t).test(n))), `no scenario is named "${n}"`);
+  return names.some((t) => t === n || (t.includes("<") && template(t).test(n)));
+}
+
+test("each scenario the harness lists as starting a nested run is a scenario of the suite", () => {
+  for (const n of NESTED_RUN_SCENARIOS) assert.ok(isScenarioOfSuite(n), `no scenario is named "${n}"`);
   assert.equal(new Set(NESTED_RUN_SCENARIOS).size, NESTED_RUN_SCENARIOS.length);
+});
+
+test("each name on the sample list is a scenario of the suite that starts a nested run, four at most (#1285)", () => {
+  const unknown = NESTED_RUN_SAMPLE.filter((n) => !isScenarioOfSuite(n));
+  assert.deepEqual(unknown, [], `no scenario is named ${unknown.map((n) => `"${n}"`).join(", ")}`);
+  const notNested = NESTED_RUN_SAMPLE.filter((n) => !NESTED_RUN_SCENARIOS.includes(n));
+  assert.deepEqual(notNested, [], `not on NESTED_RUN_SCENARIOS: ${notNested.map((n) => `"${n}"`).join(", ")}`);
+  assert.ok(NESTED_RUN_SAMPLE.length >= 1 && NESTED_RUN_SAMPLE.length <= 4, `the sample list names ${NESTED_RUN_SAMPLE.length} scenarios`);
+  assert.equal(new Set(NESTED_RUN_SAMPLE).size, NESTED_RUN_SAMPLE.length);
 });
 
 test("sizes are written in MiB, whole ones without a decimal", () => {
@@ -172,10 +185,10 @@ test("the other worker threads' growth over the scenario is left out of its incr
   assert.match(why, /other worker threads/);
 });
 
-test("the other worker threads' growth counts each thread's growth, not its shrinking, and a thread that started in full", () => {
-  const before = new Map([[1, 100 * MIB], [2, 500 * MIB]]);
-  const after = new Map([[1, 300 * MIB], [2, 200 * MIB], [3, 50 * MIB]]);
-  assert.equal(othersGrowth(before, after), 250 * MIB);
+test("the other worker threads' growth counts each thread's growth, not its shrinking, and nothing of a thread with no report from after the start", () => {
+  const from = new Map([[1, 100 * MIB], [2, 500 * MIB]]);
+  const to = new Map([[1, 300 * MIB], [2, 200 * MIB], [3, 50 * MIB]]);
+  assert.equal(othersGrowth(from, to), 200 * MIB);
   assert.equal(othersGrowth(new Map(), new Map()), 0);
 });
 

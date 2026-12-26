@@ -1,7 +1,7 @@
 // Step definitions for the @db scenarios of features/pbi-515-claim-after-ci-finishes.feature. The rest of the feature
 // runs the cell engine, in pbi-515.steps.ts.
 //
-// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, PBI 784's, PBI 853's and #1175's, run on these
+// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, PBI 784's, PBI 853's, #1175's and #1040's, run on these
 // hooks and helpers too. So does PBI 853's @ac-2 cell scenario, whose Rule's Background starts the control plane.
 //
 // The scheduler scenarios run PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host,
@@ -81,7 +81,7 @@ export function ctx(world: object): Ctx {
 
 const floor = (world: object) => ((world as { pbi515floor?: boolean }).pbi515floor === true);
 
-Before({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853 or @pbi-1175) and @db) or (@pbi-853 and @ac-2)", ...long }, async function ({ pickle }) {
+Before({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853 or @pbi-1175 or @pbi-1040) and @db) or (@pbi-853 and @ac-2)", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -100,7 +100,7 @@ Before({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853 or @p
   p17(this).ticked = true;
 });
 
-After({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853 or @pbi-1175) and @db) or (@pbi-853 and @ac-2)", ...long }, async function () {
+After({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853 or @pbi-1175 or @pbi-1040) and @db) or (@pbi-853 and @ac-2)", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -120,7 +120,7 @@ AfterStep({ tags: "@pbi-515 and @ac-6" }, function ({ pickleStep }) {
   c.html = f.page;
 });
 
-async function schedulerTick(world: object): Promise<void> {
+export async function schedulerTick(world: object): Promise<void> {
   const c = p89(world);
   const m = ctx(world);
   await tick({

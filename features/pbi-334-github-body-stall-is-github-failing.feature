@@ -16,6 +16,8 @@ Feature: A GitHub response whose body stalls past 30 seconds counts as GitHub fa
   These scenarios run the factory's own GitHub adapter against a stand-in for GitHub that the test
   controls. The stand-in can send an answer's status and headers and then hold back the rest of the
   body, or cut it off partway. Scenarios tagged @db need Postgres, which each test starts for itself.
+  The factory's limits run on a fake clock the test moves, so a scenario shows when the factory gave up by that
+  clock, not by how long the machine took (#1210).
 
   Rule: A GitHub answer whose body stalls past 30 seconds fails as GitHub failing, and the cell API answers the cell 503
 
@@ -27,7 +29,7 @@ Feature: A GitHub response whose body stalls past 30 seconds counts as GitHub fa
       When the cell makes the call "<call>" with its token
       Then the cell API answers 503
       And the answer says GitHub failed
-      And the cell API answered within the cell's 90-second wait on the call
+      And the cell API answered before the fake clock reached the end of the cell's 90-second wait on the call
 
       Examples:
         | call           |
@@ -39,7 +41,7 @@ Feature: A GitHub response whose body stalls past 30 seconds counts as GitHub fa
     Scenario Outline: The repo host asking GitHub about <question> fails as GitHub failing when the body stalls
       Given GitHub sends the status 200 and headers of its answer about <question>, then holds back the body
       When the factory asks GitHub about <question>
-      Then the question fails within 30 seconds of GitHub's headers arriving, plus a few seconds' margin
+      Then the question fails when the fake clock reaches 30 seconds after GitHub's headers arrived, and not before
       And the factory reads the failure as GitHub failing, not as a fault of its own
       And the question gives no answer
 
@@ -54,7 +56,7 @@ Feature: A GitHub response whose body stalls past 30 seconds counts as GitHub fa
       Given GitHub sends the status 200, the headers and the first half of its answer about the checks on a commit
       And then holds back the rest of the body
       When the factory asks GitHub about the checks on that commit
-      Then the question fails within 30 seconds of GitHub's headers arriving, plus a few seconds' margin
+      Then the question fails when the fake clock reaches 30 seconds after GitHub's headers arrived, and not before
       And the factory reads the failure as GitHub failing, not as a fault of its own
       And the question gives no answer, not even the half that arrived
 

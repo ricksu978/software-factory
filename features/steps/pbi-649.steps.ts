@@ -64,8 +64,12 @@ import { ranRepeat, repeatRunsPassed } from "./pbi-944.steps.ts";
 
 const repo = process.cwd();
 const MARKER = "PBI649_RUN";
-/** A run that blocks is killed after this, so a run the watchdog doesn't stop still ends, and its Then fails. */
-const BLOCKED_RUN_LIMIT_MS = 45_000;
+/**
+ * A run that blocks is killed after this, so a run the watchdog doesn't stop still ends, and its Then fails. The Then
+ * checks the run ended by itself, not how long it took, so this is only the wait's own limit, well past the 3-second
+ * idle window the scenarios set and inside the practice step's own timeout (#1210).
+ */
+const BLOCKED_RUN_LIMIT_MS = 2 * 60_000;
 const PRACTICE_RUN_LIMIT_MS = 2 * 60_000;
 const NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const ORDINALS = ["first", "second", "third"];
@@ -484,10 +488,10 @@ Then("each of the {int} runs passed", function (n: number) {
   assert.deepEqual(bad.map(({ o, i }) => `run ${i}: ${describeOutcome(o)}\n${tail(o.out, 15)}`), []);
 });
 
-Then("each of the {int} runs finished within {int} minutes", function (n: number, minutes: number) {
+Then("each of the {int} runs ended by itself, without being stopped", function (n: number) {
   const r = ctx(this).regression ?? [];
   assert.equal(r.length, n, `the regression test ran ${r.length} times`);
-  const bad = r.map((o, i) => ({ o, i: i + 1 })).filter(({ o }) => o.stopped || (o.ms ?? Infinity) > minutes * 60_000);
+  const bad = r.map((o, i) => ({ o, i: i + 1 })).filter(({ o }) => o.stopped);
   assert.deepEqual(bad.map(({ o, i }) => `run ${i}: ${describeOutcome(o)}`), []);
 });
 
@@ -537,10 +541,10 @@ Then("the owner is told both results", function () {
 
 // ---- Thens: the watchdog ----
 
-Then("the command ends within {int} seconds", function (n: number) {
+Then("the command ends by itself, stopped by its own watchdog", function () {
   const r = lastRun(this);
-  assert.ok(!r.stopped, `the command was still running when the test killed it after ${Math.round((r.ms ?? 0) / 1000)} seconds:\n${tail(r.out)}`);
-  assert.ok((r.ms ?? Infinity) <= n * 1000, `the command took ${Math.round((r.ms ?? 0) / 1000)} seconds`);
+  assert.ok(!r.stopped, `the command was still running when the test killed it at the wait's limit:\n${tail(r.out)}`);
+  assert.ok(STOP_RE.test(r.out), `the command ended, but not stopped by its own watchdog:\n${tail(r.out)}`);
 });
 
 Then("the output says the run was stopped because no worker produced output and no scenario finished for {int} seconds", function (n: number) {
@@ -550,10 +554,11 @@ Then("the output says the run was stopped because no worker produced output and 
   assert.equal(Number(m[1]), n, `the output says the run went quiet for ${m[1]} seconds`);
 });
 
-Then("no worker process of the run is still running", async function () {
+// A wait for the processes to go ends as soon as they have, and gives up only after 60 seconds (#1210).
+Then("no worker process of the run is still running", { timeout: 90_000 }, async function () {
   const marker = ctx(this).marker;
   let left = marked(marker);
-  for (let i = 0; i < 20 && left.length > 0; i++) {
+  for (let i = 0; i < 240 && left.length > 0; i++) {
     await sleep(250);
     left = marked(marker);
   }

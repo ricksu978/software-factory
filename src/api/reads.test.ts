@@ -71,4 +71,20 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
     const shown = (await floor(db.pool)).productionLine.find((r) => r.id === item);
     assert.equal(shown?.message, "Opened PR 57");
   });
+
+  test("skips the factory's note on an attempt a move off the board stopped (PBI 583), once the item is claimed again", async () => {
+    const system = { actor: "system", actorId: "test" } as const;
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit4') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '4', 't', 'InProgress') returning id", [source])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'green') returning id", [item])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at, message) values
+         ($1, 'red', 1, 'passed', now() - interval '20 minutes', now() - interval '15 minutes', 'Wrote the step definitions'),
+         ($1, 'green', 1, 'started', now() - interval '10 minutes', null, null)`,
+      [run],
+    );
+    for (const event of ["taken_off_board", "claimed"] as const) await withTx(db.pool, (c) => transitionItem(c, item, event, system));
+    const shown = (await floor(db.pool)).productionLine.find((r) => r.id === item);
+    assert.equal(shown?.message, "Wrote the step definitions");
+  });
 });

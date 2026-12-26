@@ -281,14 +281,20 @@ for (const left of [30, -10]) {
     provider.nextRefresh.accessToken = "at-2";
     provider.nextRefresh.refreshToken = "rt-2";
     provider.nextRefresh.expiresIn = 300;
+    const before = Date.now();
     assert.equal((await get(jar, "/bff/v1/floor")).status, 200);
+    const after = Date.now();
     assert.equal(refreshes().length, 1);
     assert.equal(refreshes()[0].form.refresh_token, old);
     assert.equal(api.calls[0].headers.authorization, "Bearer at-2");
     const now = store.rows.get(hash)!;
     assert.equal(now.accessToken, "at-2");
     assert.equal(openRefreshToken(KEY, now.refreshTokenEncrypted!), "rt-2");
-    assert.ok(Math.abs(now.accessTokenExpiresAt.getTime() - (Date.now() + 300_000)) < 5_000);
+    // #1210: the new token expires the 300 seconds it was given after a time the BFF read during the refresh, which lies
+    // between the clock's readings around the call, however long the call took.
+    const expires = now.accessTokenExpiresAt.getTime();
+    assert.ok(expires >= before + 300_000 && expires <= after + 300_000,
+      `the refreshed token expires at ${new Date(expires).toISOString()}, not 300 seconds after a time between ${new Date(before).toISOString()} and ${new Date(after).toISOString()}`);
     assert.equal((await get(jar, "/bff/v1/floor")).status, 200);
     assert.equal(refreshes().length, 1);
     assert.equal(api.calls[1].headers.authorization, "Bearer at-2");
@@ -523,6 +529,15 @@ function withLimit(closeAfterMs?: number) {
   return { bff, expire: () => limits.forEach((a) => a.abort(new DOMException("timed out", "TimeoutError"))) };
 }
 
+/** How long, in real time, a test waits for an outcome before it gives up: well past any machine's slowness (#1210). */
+const WAIT_MS = 90_000;
+
+/** Resolves once `done` holds, checking every 50 ms, or once WAIT_MS of real time has passed. */
+async function until(done: () => boolean): Promise<void> {
+  const giveUp = Date.now() + WAIT_MS;
+  while (!done() && Date.now() <= giveUp) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
 /** Who closed a stream, as a failure message says it. */
 const closer = (by: "api" | "caller" | undefined) => (by === "caller" ? "its caller, the BFF" : by === "api" ? "the API" : "no one recorded");
 
@@ -553,7 +568,8 @@ test("an event stream to the API closes when the browser leaves", async () => {
     leftAt = Date.now();
     leave.abort();
     await reader.cancel().catch(() => {});
-    for (let i = 0; i < 40 && s.closedAt === undefined; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    // #1210: the close may take as long as the machine needs; the wait gives up only after WAIT_MS.
+    await until(() => s.closedAt !== undefined);
     assert.equal(s.closedBy, "caller", `once the browser left, the stream was closed by ${closer(s.closedBy)}`);
   } finally {
     writeStreamRecord(leaving, { streams: api.streams, leftAt });
@@ -619,7 +635,8 @@ test("an ordinary answer that hasn't arrived whole by 30 seconds is cut off", as
   assert.equal(r.status, 200);
   const read = r.text();
   expire();
-  const stillOpen = new Promise<string>((resolve) => setTimeout(() => resolve("still open after 2 s"), 2_000).unref());
+  // #1210: the answer is cut off when the limit ends, however long that takes to reach it; the wait gives up only after WAIT_MS.
+  const stillOpen = new Promise<string>((resolve) => setTimeout(() => resolve(`still open ${WAIT_MS / 1000} s after the limit ended`), WAIT_MS).unref());
   await assert.rejects(Promise.race([read, stillOpen]).then((v) => { throw new Error(v); }), { name: "TimeoutError" });
 });
 

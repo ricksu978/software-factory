@@ -47,7 +47,9 @@ import { cellApi, runToken } from "../../src/control/cell-api.ts";
 import { gate } from "../../src/gate/readiness.ts";
 import { startServer } from "../../src/http/server.ts";
 import { loadPolicy } from "../../src/policy/policy.ts";
+import { currentCodingModel } from "../../src/store/coding-model.ts";
 import { currentEffort } from "../../src/store/effort.ts";
+import { REWRITE_HEADING, REWRITE_ITEM_HEADING } from "../../src/gate/repair.ts";
 import { recordReadinessCheck, type ReadinessCheck } from "../../src/store/readiness-checks.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as schedulerCtx } from "./pbi-17.steps.ts";
@@ -64,7 +66,8 @@ const SCHEDULER_REPO = "ricksu978/software-factory";
 const DOD_ASK = 'Use "person" for a line only a person can check';
 const DOR = "# Definition of Ready\n\n- [ ] The item says who it's for.\n- [ ] Each criterion can be checked.\n";
 
-type Call = { cell: string; stage: string; attempt: number; model: unknown; effort: unknown; agent?: string; mode: string };
+/** `during` is the stage last reported started when the call was made, which a Definition of Done check's runs in. */
+type Call = { cell: string; stage: string; during: string; attempt: number; model: unknown; effort: unknown; agent?: string; mode: string };
 type Cell = {
   name: string; itemId: string | null; runId: string | null; generation: number;
   /** The context the cell API served as the cell started, or the one a scenario hands the cell. */
@@ -73,7 +76,7 @@ type Cell = {
   from: string;
   error?: unknown;
 };
-type JudgeCall = { item: string; kind: "judge" | "split"; args: AgentArgs };
+type JudgeCall = { item: string; kind: "judge" | "split" | "rewrite"; args: AgentArgs };
 type Ctx = {
   server?: Server;
   origin?: string;
@@ -103,9 +106,15 @@ type Ctx = {
   /** Each Run detail row Given added, oldest first, so they start in order. */
   rows: number;
   roots: string[];
+  /**
+   * #1404: the SOP's coding and triage models, which a #1404 scenario's Background names. With it, a cell runs on that
+   * SOP and is handed the coding model its context carries, every stage report goes to the real cell API, and the
+   * readiness judge, split and rewrite run on that SOP, the split and rewrite given the coding model setting's reader.
+   */
+  sop?: { coding: string; triage: string };
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi319?: Ctx };
   w.pbi319 ??= {
     reads: new Map(), items: new Map(), cells: new Map(), calls: [], reports: [], forwardErrors: [], judgeCalls: [], judgeErrors: [],
@@ -120,7 +129,8 @@ export const isPbi319 = (world: object): boolean => (world as { pbi319?: Ctx }).
 const pool = () => need().pool;
 
 // PBI 175's Before empties the database first. The effort goes back to medium, and PBI 17's scheduler gets its fakes.
-Before({ tags: "@pbi-319", ...long }, async function () {
+// #1404's scenarios run cells and the readiness gate the same way, so they share these hooks and steps.
+Before({ tags: "@pbi-319 or @pbi-1404", ...long }, async function () {
   ctx(this);
   await pool().query("update wip_policy set effort = 'medium'");
   const s = schedulerCtx(this);
@@ -130,7 +140,7 @@ Before({ tags: "@pbi-319", ...long }, async function () {
   await pool().query("insert into repo (host_adapter, url) values ('github', $1) on conflict (url) do nothing", [`https://github.com/${SCHEDULER_REPO}`]);
 });
 
-After({ tags: "@pbi-319", ...long }, async function () {
+After({ tags: "@pbi-319 or @pbi-1404", ...long }, async function () {
   const c = ctx(this);
   for (const root of c.roots) rmSync(root, { recursive: true, force: true });
   if (c.server) {
@@ -141,7 +151,7 @@ After({ tags: "@pbi-319", ...long }, async function () {
 
 /** PBI 222's "a fresh factory database", in a PBI 319 scenario: the Before emptied it, and the effort is its default. */
 export async function freshForPbi319(): Promise<void> {
-  await pool().query("update wip_policy set effort = default");
+  await pool().query("update wip_policy set effort = default, coding_model = default");
 }
 
 // ---- the setting ----
@@ -172,7 +182,7 @@ async function repo(c: Ctx): Promise<string> {
 }
 
 /** An item in the database, by the name a scenario gives it. "#46 Add search" is item 46, titled "Add search". */
-async function dbItem(c: Ctx, name: string, state = "Queued"): Promise<string> {
+export async function dbItem(c: Ctx, name: string, state = "Queued"): Promise<string> {
   const known = c.items.get(name);
   if (known) return known;
   const m = /^#(\d+) (.+)$/.exec(name);
@@ -192,7 +202,7 @@ function itemId(world: object, name: string): string {
 }
 
 /** The real cell API, on a free port, counting each run's context reads. */
-async function api(c: Ctx): Promise<string> {
+export async function api(c: Ctx): Promise<string> {
   if (c.origin) return c.origin;
   const handler = cellApi({
     pool: pool(), secret: SECRET, repoHost: fakeRepoHost() as never, backlogFor: () => fakeBacklog().adapter as never,
@@ -214,7 +224,7 @@ const bearer = (cell: Cell) => ({ authorization: `Bearer ${runToken(SECRET, cell
  * Starts a cell for the item, as the scheduler's claim and the cell's start do: the item goes InProgress under the
  * cell's lease, with a run at `from`, and the cell asks the cell API for its context, once.
  */
-async function startCell(world: object, name: string, item: string, from: string): Promise<Cell> {
+export async function startCell(world: object, name: string, item: string, from: string): Promise<Cell> {
   const c = ctx(world);
   const id = itemId(world, item);
   const generation = (await pool().query<{ g: number }>(
@@ -235,7 +245,7 @@ async function startCell(world: object, name: string, item: string, from: string
   return cell;
 }
 
-function cellNamed(world: object, name: string): Cell {
+export function cellNamed(world: object, name: string): Cell {
   const cell = ctx(world).cells.get(name);
   assert.ok(cell, `no cell "${name}" started`);
   return cell;
@@ -255,7 +265,7 @@ type RunOptions = {
 };
 
 /** Runs PBI 18's engine as `cell`, from the stage it starts at, with the effort its context holds, recording each call. */
-async function runCell(world: object, cell: Cell, o: RunOptions = {}): Promise<void> {
+export async function runCell(world: object, cell: Cell, o: RunOptions = {}): Promise<void> {
   const c = ctx(world);
   const before = (world as { pbi18?: CellCtx }).pbi18;
   if (before) c.roots.push(before.root);
@@ -264,9 +274,13 @@ async function runCell(world: object, cell: Cell, o: RunOptions = {}): Promise<v
   if (o.trusted) run.trusted.push({ author: "owner", body: "Please name the helper after what it does." });
   if (o.prReview) prReview(world);
   if (o.model) run.editSop = (sop) => { sop.models.coding = o.model; };
+  const sop = c.sop;
+  if (sop) run.editSop = (s) => { s.models.coding = sop.coding; s.models.triage = sop.triage; };
   run.context = "effort" in cell.context ? { effort: cell.context.effort } : {};
+  // #1404: the coding model the cell API handed the cell as it started, when it handed one.
+  if (sop && "codingModel" in cell.context) run.context.codingModel = cell.context.codingModel;
   let attempt = 0;
-  const origin = o.store ? await api(c) : undefined;
+  const origin = o.store || sop ? await api(c) : undefined;
   run.apiExtra = {
     async stage(b: Record<string, unknown>) {
       run.calls.push({ route: "/stage", body: b, at: Date.now() });
@@ -275,7 +289,7 @@ async function runCell(world: object, cell: Cell, o: RunOptions = {}): Promise<v
         attempt = Number(b.attempt);
       }
       c.reports.push({ ...b, cell: cell.name });
-      if (origin && b.stageId === "red") {
+      if (origin && (b.stageId === "red" || sop)) {
         const r = await fetch(`${origin}/internal/cells/${cell.runId}/stage`, {
           method: "POST", headers: { ...bearer(cell), "content-type": "application/json" }, body: JSON.stringify(b),
         });
@@ -285,7 +299,7 @@ async function runCell(world: object, cell: Cell, o: RunOptions = {}): Promise<v
   };
   run.agent = async (a: AgentArgs, base: (a: AgentArgs) => Promise<AgentResult>) => {
     const dod = a.prompt.includes(DOD_ASK);
-    c.calls.push({ cell: cell.name, stage: dod ? "dod" : run.stage, attempt, model: a.model, effort: a.effort, agent: a.agent, mode: a.mode });
+    c.calls.push({ cell: cell.name, stage: dod ? "dod" : run.stage, during: run.stage, attempt, model: a.model, effort: a.effort, agent: a.agent, mode: a.mode });
     const r = await base(a);
     // Green's own call left every scenario passing; on its first attempt they're put back to failing.
     if (o.failFirstGreen && run.stage === "green" && attempt === 1 && !dod && a.mode === "cell") {
@@ -297,7 +311,7 @@ async function runCell(world: object, cell: Cell, o: RunOptions = {}): Promise<v
   cell.error = run.error;
 }
 
-function callsOf(world: object, stage: string | null, cell?: string, attempt?: number): Call[] {
+export function callsOf(world: object, stage: string | null, cell?: string, attempt?: number): Call[] {
   const c = ctx(world);
   const got = c.calls.filter((x) => (stage === null || x.stage === stage) && (cell === undefined || x.cell === cell) && (attempt === undefined || x.attempt === attempt));
   const errors = [...c.cells.values()].filter((x) => x.error).map((x) => `${x.name}: ${String(x.error)}`);
@@ -306,7 +320,7 @@ function callsOf(world: object, stage: string | null, cell?: string, attempt?: n
   return got;
 }
 
-function allName(calls: Call[], key: "model" | "effort", want: string): void {
+export function allName(calls: Call[], key: "model" | "effort", want: string): void {
   const wrong = calls.filter((x) => x[key] !== want);
   assert.deepEqual(wrong.map((x) => `${x.cell} ${x.stage}-${x.attempt}: ${String(x[key])}`), [], `these calls don't name the ${key} "${want}"`);
 }
@@ -487,13 +501,16 @@ Then("no request goes to the model", function () {
 // ---- the readiness judge and the split (AC-2, AC-3, AC-5) ----
 
 /** The scripted model: the judge's lines all pass, with `oversized` on the last line, and a split is two children. */
-function model(c: Ctx, item: string, oversized: boolean) {
+function model(c: Ctx, item: string, oversized: boolean, failLine?: number) {
   return async (a: AgentArgs): Promise<AgentResult> => {
     const judge = a.prompt.startsWith("You check one backlog item against a team's Definition of Ready");
-    c.judgeCalls.push({ item, kind: judge ? "judge" : "split", args: a });
+    const rewrite = a.prompt.startsWith(REWRITE_HEADING) || a.prompt.startsWith(REWRITE_ITEM_HEADING);
+    c.judgeCalls.push({ item, kind: judge ? "judge" : rewrite ? "rewrite" : "split", args: a });
+    const status = (i: number) => (i === failLine ? { status: "failed", reason: "It doesn't say who it's for." } : { status: "passed", reason: "ok" });
     const text = judge
-      ? [...[...a.prompt.matchAll(/^\{"index":(\d+),"criterion":".*"\}$/gm)].map((m) => JSON.stringify({ index: Number(m[1]), status: "passed", reason: "ok" })),
+      ? [...[...a.prompt.matchAll(/^\{"index":(\d+),"criterion":".*"\}$/gm)].map((m) => JSON.stringify({ index: Number(m[1]), ...status(Number(m[1])) })),
         JSON.stringify({ flags: [], oversized, rules: [] })].join("\n")
+      : rewrite ? JSON.stringify({ body: `What "${item}" is for, and that it's for the shop's customers.` })
       : JSON.stringify({ children: [
         { title: `${item}: card payments`, body: `Part of "${item}".`, criteria: [1], needs: [] },
         { title: `${item}: refunds`, body: `Part of "${item}".`, criteria: [2], needs: [1] },
@@ -502,43 +519,51 @@ function model(c: Ctx, item: string, oversized: boolean) {
   };
 }
 
-/** Runs the readiness gate on the item, as the poller does, recording each judge or split call in the database. */
-async function judgeItem(world: object, name: string, oversized = false): Promise<void> {
+/**
+ * Runs the readiness gate on the item, as the poller does, recording each judge or split call in the database. With
+ * `failLine`, the judge fails that dor.md line, and the gate proposes a rewrite of the item's body (PBI 439).
+ */
+export async function judgeItem(world: object, name: string, oversized = false, failLine?: number): Promise<void> {
   const c = ctx(world);
   const id = await dbItem(c, name, "Eligible");
   c.board ??= fakeBacklog();
   const ext = await c.board.seed({ externalId: `judged-${c.items.size}`, title: name, body: `What "${name}" is for.`, acceptanceCriteria: ["Card payments work.", "Refunds work."], repo: "acme/app" });
   const item = (await c.board.adapter.getItem(ext)) as FactoryItem;
   const dor = await loadPolicy(async (p) => (p === ".factory/dor.md" ? DOR : null), "dor");
-  const run = model(c, name, oversized);
+  const run = model(c, name, oversized, failLine);
   const effort = () => currentEffort(pool());
+  // #1404: the SOP a #1404 scenario names, and the coding model setting's reader for the split and the rewrite.
+  const triage = c.sop?.triage ?? TRIAGE;
+  const coding = c.sop?.coding ?? CODING;
+  const codingModel = c.sop ? { codingModel: () => currentCodingModel(pool()) } : {};
   // PBI 132's "that readiness check records the model" reads the checks it keeps.
   const p132 = (world as { pbi132?: { checks: unknown[]; items: Map<string, unknown> } });
   p132.pbi132 ??= { checks: [], items: new Map() };
   try {
     await gate(item, {
       readinessSha: "pbi-319", dor, dodExists: true, configValid: true, repoKnown: true,
-      judge: haikuJudge({ models: { triage: TRIAGE } }, run, effort),
+      judge: haikuJudge({ models: { triage } }, run, effort),
       adapter: c.board.adapter,
       recordCheck: async (fi: FactoryItem, check: ReadinessCheck) => {
         p132.pbi132!.checks.push({ title: fi.title, ...check });
         await recordReadinessCheck(pool(), id, check);
       },
-      split: { sop: { models: { coding: CODING } }, agent: run, effort },
+      split: { sop: { models: { coding } }, agent: run, effort, ...codingModel },
+      ...(failLine === undefined ? {} : { rewrites: { fresh: true, asked: async () => null, keep: async () => {} } }),
     });
   } catch (e) {
     c.judgeErrors.push(e);
   }
 }
 
-function judgeCalls(world: object, kind: "judge" | "split", item?: string): JudgeCall[] {
+export function judgeCalls(world: object, kind: JudgeCall["kind"], item?: string): JudgeCall[] {
   const c = ctx(world);
   const got = c.judgeCalls.filter((x) => x.kind === kind && (item === undefined || x.item === item));
   assert.ok(got.length > 0, `no ${kind} call was made${item ? ` on item "${item}"` : ""}${c.judgeErrors.length ? `; the gate failed: ${c.judgeErrors.map(String).join("; ")}` : ""}`);
   return got;
 }
 
-function allNameJudged(calls: JudgeCall[], key: "model" | "effort", want: string): void {
+export function allNameJudged(calls: JudgeCall[], key: "model" | "effort", want: string): void {
   const wrong = calls.filter((x) => x.args[key] !== want);
   assert.deepEqual(wrong.map((x) => `${x.kind} on "${x.item}": ${String(x.args[key])}`), [], `these calls don't name the ${key} "${want}"`);
 }

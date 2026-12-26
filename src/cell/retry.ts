@@ -5,9 +5,19 @@
 /** The waits between tries: 5 tries, the last 150 seconds after the first. */
 export const RETRY_WAITS_MS = [10_000, 20_000, 40_000, 80_000];
 
-/** A try that failed on the network or on GitHub, so it's worth trying again. */
+/**
+ * A try that failed on the network or on GitHub, so it's worth trying again. #950: a try the cell API answered with a
+ * 5xx names that `status` and `why`, the `error` its answer gave or its text, so a cell that hands back its claim can say what failed.
+ */
 export class Transient extends Error {
   override name = "Transient";
+  readonly status?: number;
+  readonly why?: string;
+  constructor(message: string, opts: ErrorOptions & { status?: number; why?: string } = {}) {
+    super(message, opts.cause === undefined ? undefined : { cause: opts.cause });
+    if (opts.status !== undefined) this.status = opts.status;
+    if (opts.why !== undefined) this.why = opts.why;
+  }
 }
 
 /** A call that still failed on the network or on GitHub after all its tries. Its message names the call and the count. */
@@ -27,8 +37,8 @@ export class NetworkError extends Error {
 export class RateLimitRefusal extends Transient {
   override name = "RateLimitRefusal";
   readonly resetAt: Date;
-  constructor(message: string, resetAt: Date) {
-    super(message);
+  constructor(message: string, resetAt: Date, opts: { status?: number; why?: string } = {}) {
+    super(message, opts);
     this.resetAt = resetAt;
   }
 }
@@ -48,8 +58,9 @@ export class RateLimitedCall extends Error {
   readonly what: string;
   readonly tries: number;
   readonly resetAt: Date;
-  constructor(what: string, tries: number, resetAt: Date) {
-    super(`${what} was refused because GitHub's rate limit was reached, on all ${tries} tries; it resets at ${hhmm(resetAt)}`);
+  constructor(what: string, tries: number, resetAt: Date, last?: unknown) {
+    super(`${what} was refused because GitHub's rate limit was reached, on all ${tries} tries; it resets at ${hhmm(resetAt)}`,
+      last === undefined ? undefined : { cause: last });
     this.what = what;
     this.tries = tries;
     this.resetAt = resetAt;
@@ -88,7 +99,7 @@ export async function withRetries<T>(
       // A try killed by the abort isn't a network fault, whatever it looks like.
       if (signal?.aborted) throw reasonOf(signal);
       if (!opts.transient(e)) throw e;
-      if (n >= waits.length) throw e instanceof RateLimitRefusal ? new RateLimitedCall(what, n + 1, e.resetAt) : new NetworkError(what, n + 1, e);
+      if (n >= waits.length) throw e instanceof RateLimitRefusal ? new RateLimitedCall(what, n + 1, e.resetAt, e) : new NetworkError(what, n + 1, e);
       await abortable(opts.sleep(waits[n]), signal);
     }
   }

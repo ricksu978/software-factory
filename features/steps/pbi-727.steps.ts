@@ -36,7 +36,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRepoHost } from "../../src/adapters/fake.ts";
 import { githubRepoHost, type AppLike } from "../../src/adapters/github/repo-host.ts";
-import { TimedOctokit } from "../../src/adapters/github/timed.ts";
+import { TimedOctokit } from "../../src/adapters/github/rate-limit.ts";
 import { ctx as pr128, posted, raise, review, type Ctx as ReviewCtx } from "./pbi-128.steps.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 

@@ -31,6 +31,7 @@ import {
 } from "./pbi-128.steps.ts";
 import { sameWriter } from "./pbi-328.steps.ts";
 import { ownsClaims as ownsClaims315, runFirstClaim as runFirstClaim315 } from "./pbi-315.steps.ts";
+import { pbi1292 } from "./pbi-1292.steps.ts";
 
 const REPO = "acme/app";
 const PR = 57;
@@ -353,6 +354,8 @@ When("the cell runs from the PR review", LONG, async function () {
 });
 
 When("the first claim's cell runs", LONG, async function () {
+  // #1292's first claim is PBI 315's, with a Green attempt that stalls, so its steps run it.
+  if (pbi1292.active(this)) return pbi1292.firstClaim(this);
   // PBI 315's first claim runs from Red to the CI question, with its own CI and Green, so its steps run it.
   if (ownsClaims315(this)) return runFirstClaim315(this);
   const o = own(this);

@@ -13,7 +13,14 @@ export type ApiAnswer = { status: number; body: string };
 /** A stream the API holds open: it starts its answer `startAfterMs` after the call came (straight away when unset), each
  * event goes out `afterMs` after the call came, and it ends at `endAfterMs`, if set. An event or end timed before the
  * answer starts happens as it starts. */
-export type StreamPlan = { events: { afterMs: number; event: string }[]; endAfterMs?: number; startAfterMs?: number };
+export type StreamPlan = {
+  events: { afterMs: number; event: string }[];
+  endAfterMs?: number;
+  startAfterMs?: number;
+  /** When set, an event whose time has come goes out only once this holds for the event before it, such as once the
+   * caller's caller has it (#1210). The API asks again every 20 ms until it does, or the stream closes. */
+  heldUntil?: (previous: string) => boolean;
+};
 /** A stream the API held, with times in epoch milliseconds. `closedAt` is when it ended, by the API or by its caller. */
 export type ApiStream = {
   url: string;
@@ -99,13 +106,21 @@ export async function startApi(): Promise<StandInApi> {
       if (s.closedAt !== undefined) return;
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       res.flushHeaders();
-      for (const e of plan.events) {
-        mine.add(later(Math.max(0, e.afterMs - start), () => {
+      plan.events.forEach((e, i) => {
+        const previous = plan.events[i - 1]?.event;
+        const send = () => {
           if (s.closedAt !== undefined) return;
+          // Each event waits for the one before it to go out, and, when the plan says so, to be held as it asks.
+          const ready = i === 0 || (s.sent.length >= i && (!plan.heldUntil || plan.heldUntil(previous!)));
+          if (!ready) {
+            mine.add(later(20, send));
+            return;
+          }
           res.write(`event: ${e.event}\ndata: ${JSON.stringify({ event: e.event })}\n\n`);
           s.sent.push({ event: e.event, at: Date.now() });
-        }));
-      }
+        };
+        mine.add(later(Math.max(0, e.afterMs - start), send));
+      });
       if (plan.endAfterMs !== undefined) {
         mine.add(later(Math.max(0, plan.endAfterMs - start), () => {
           close("api");

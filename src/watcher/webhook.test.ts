@@ -233,6 +233,37 @@ describe("handleWebhook", dbTest, () => {
       assert.equal((await db.pool.query("select next_stage from run where item_id = $1", [item])).rows[0].next_stage, "address");
     });
 
+    test("checks completing on a head that fails only the tests main's head fails send a standing break's bug item to address, and no other item (PBI 618)", async () => {
+      const host = fakeRepoHost();
+      host.heads.set("o/r", "m618");
+      const { item, pr } = await inReview(null);
+      host.prs.push({
+        number: pr, repo: "o/r", branch: "b", base: "main", title: "t", body: "", headSha: "h618", open: true, merged: false,
+        mergeSha: null, mergeable: true, reviewers: [], comments: [], reviews: [],
+      });
+      for (const [sha, run] of [["h618", 61801], ["m618", 61802]] as const) {
+        host.checks.set(`o/r@${sha}`, "failure");
+        host.ciChecks.set(`o/r@${sha}`, [{ name: "test", conclusion: "failure", url: `https://github.com/o/r/actions/runs/${run}`, failingTests: ["totals include VAT"] }]);
+      }
+      const delivered = () => handleWebhook({ pool: db.pool, secret, parse: () => ({ kind: "checks_completed", sha: "h618", repo: "o/r" }), repoHost: host },
+        { headers: headers(`d-${++n}`, sign("sha256", body)), rawBody: body });
+      await delivered();
+      await delivered();
+      assert.equal(await state(item), "InReview", "an item that fixes no standing break leaves the shared failure to hold the merge");
+      await db.pool.query(
+        `insert into main_break (repo_id, branch, merge_sha, bug_item_id) values ((select id from repo where url = 'https://github.com/o/r'), 'main', 'm618', $1)`,
+        [item],
+      );
+      await delivered();
+      await delivered();
+      assert.equal(await state(item), "Queued");
+      assert.equal((await db.pool.query("select next_stage from run where item_id = $1", [item])).rows[0].next_stage, "address");
+      const ev = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested'", [item])).rows;
+      assert.deepEqual(ev.map((r) => r.payload.cause), [{
+        kind: "ci_failed", sha: "h618", checks: [{ name: "test", url: "https://github.com/o/r/actions/runs/61801", failingTests: ["totals include VAT"] }],
+      }]);
+    });
+
     test("a delivery after the re-run deadline that sends the item to address logs the checks never re-run (PBI 394)", async () => {
       const host = fakeRepoHost();
       const { item, pr } = await inReview(null);

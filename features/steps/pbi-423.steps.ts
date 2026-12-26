@@ -73,6 +73,8 @@ type Mine = {
   startedOn: string | null;
   /** Why the next claim didn't run, when it didn't. */
   noNextClaim: string | null;
+  /** #1040: the first claim's cell died, so its lease ran out and the item went back to Queued at the stage it was in. */
+  died: boolean;
   /** The Definition of Done's lines, as dod.md holds them. */
   dod: string[];
   dodResult: { verdicts: Verdict[] } | null;
@@ -83,7 +85,7 @@ type Mine = {
 
 function mine(world: object): Mine {
   const w = world as { pbi423?: Mine };
-  w.pbi423 ??= { push: null, installedOn: null, claim: 1, startedOn: null, noNextClaim: null, dod: [], dodResult: null, dodError: null, byName: null };
+  w.pbi423 ??= { push: null, installedOn: null, claim: 1, startedOn: null, noNextClaim: null, died: false, dod: [], dodResult: null, dodError: null, byName: null };
   return w.pbi423;
 }
 
@@ -350,7 +352,8 @@ export async function runNextClaim(world: object, stage: string, answered?: Answ
     answer: null, personPush: null, baseMoves: false,
   };
   let queued: string | null = null;
-  try {
+  // #1040: a claim whose cell died sent no transition: its lease ran out, and the item went back to Queued at its stage.
+  if (!m.died) try {
     const state = endState(run);
     if (answered) {
       if (state !== "NeedsInput") queued = `the first claim left the item ${state}, with no question to answer`;
@@ -417,6 +420,11 @@ When("the next claim's cell runs from address", LONG, async function () {
   if (pbi941.active(this)) return pbi941.nextClaim(this, "address");
   await runNextClaim(this, "address");
 });
+
+/** #1040: the first claim's cell died, so the next claim runs from the stage it was in, with no transition to read. */
+export function cellDied(world: object): void {
+  mine(world).died = true;
+}
 
 /** #964: no next claim ran, for the reason given, which the Thens about the next claim fail on. */
 export function noNextClaim(world: object, why: string): void {

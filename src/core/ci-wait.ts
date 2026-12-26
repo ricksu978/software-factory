@@ -25,6 +25,11 @@ export type CarriedPr = {
   reasons: string[];
   selfReviewRounds: number;
   scenarios: [string, string | null, string][];
+  /**
+   * #1202: true when `summary` is a person's: an edit they made on GitHub that the factory kept, or a new summary the PR
+   * addresser wrote on top of one. Every later write keeps a person's summary, even one that matches this record.
+   */
+  byPerson?: boolean;
 };
 
 /**
@@ -57,3 +62,22 @@ export const CI_RERUN_LINE = "worker: a stage that re-runs failed CI checks ends
  * too, as that item's live evidence, to show the factory it runs reads such a check as still running, not as passed.
  */
 export const CI_RERUN_UNLISTED_LINE = "worker: a re-run CI check the repo host doesn't list yet hasn't finished, so its stage ends its claim through ci_pending instead of passing it (#1053)";
+
+/**
+ * #1040: when a person cancelled CI on a commit, as `/ci-checks` reads it: the latest finish of a check named as
+ * cancelled. Null when no cancelled check says when it finished.
+ */
+export function latestCancel(checks: readonly { conclusion: string; completedAt?: string }[]): Date | null {
+  const times = checks.filter((c) => c.conclusion === "cancelled" && c.completedAt).map((c) => Date.parse(c.completedAt!)).filter((t) => !Number.isNaN(t));
+  return times.length ? new Date(Math.max(...times)) : null;
+}
+
+/**
+ * #1040: when the hour a person's cancelled run waits ends: PENDING_CI_CAP_MS from the earlier of when the stage began
+ * waiting on the commit and when the run was cancelled. The cell asks the cancelled-run question from then, and the
+ * scheduler stops holding the item back so its claim can ask it.
+ */
+export function cancelledWaitEnds(since: Date, cancelledAt: Date | null): Date {
+  const from = cancelledAt && cancelledAt.getTime() < since.getTime() ? cancelledAt : since;
+  return new Date(from.getTime() + PENDING_CI_CAP_MS);
+}

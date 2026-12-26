@@ -1,6 +1,8 @@
 // The one definition each of `the step passes` and `the step fails`, which more than one item's locked features use.
-// `the step passes`: #1155's, for a page step it ran itself, and #1190's, for a stand-in step of its separate run.
-// `the step fails`: #1155's, for a page step it ran itself, and #1207's, for the walking-skeleton step it ran.
+// `the step passes`: #1155's, for a page step it ran itself, #1190's, for a stand-in step of its separate run, and
+// #1198's, for a server start step under its port clash test.
+// `the step fails`: #1155's, for a page step it ran itself, #1207's, for the walking-skeleton step it ran, and
+// #1198's, for a server start step under its port clash test.
 // Cucumber fails a step that two definitions match, so each item registers a check here instead of a definition of
 // its own. A check returns false when the scenario isn't one of its item's, and asserts on the step's outcome
 // otherwise.

@@ -152,4 +152,4 @@ Feature: The BFF passes GitHub webhooks and the live event stream through to the
       When alice's browser opens the event stream at "/bff/v1/events"
       And alice's browser keeps listening for 45 seconds and then closes the stream
       Then the API's stream to the BFF was still open after 40 seconds
-      And the API's stream to the BFF closes within 5 seconds of the browser closing its own
+      And the API's stream to the BFF closes once the browser has closed its own, though the API would hold it open

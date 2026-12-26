@@ -47,3 +47,35 @@ export function finish(outcome: string, d: ExitDeps = real): void {
 export function fail(e: unknown, d: ExitDeps = real): void {
   leave("err", e instanceof ClaimUnreported ? `${e.name}: ${e.message}\n` : `${inspect(e)}\n`, 1, d);
 }
+
+/** #1347: the worker's startup line for a cell whose process ends before its claim. */
+export const CLAIM_UNENDED_LINE =
+  "A cell whose process ends before its claim exits with an error that says the claim hadn't ended and names its stage, after stopping what its run left running (#1347)";
+
+export type ClaimWatch = {
+  /** The stage the claim is at now, by its id, such as `green`. */
+  stage: (id: string) => void;
+  /** The claim has ended, so `finish` or `fail` decides how the process exits. */
+  ended: () => void;
+};
+
+/**
+ * #1347: watches for the cell's process ending before its claim does. A claim that waits on something that never
+ * settles, and that holds nothing open, lets the event loop empty, and Node would then exit 0 in silence. Node emits
+ * `beforeExit` at that point, never after `process.exit`, so a claim that ended normally never sees it. The cell then
+ * says on its error output that the claim hadn't ended and at which stage, stops what its run left running, and exits 1.
+ */
+export function watchClaim(d: ExitDeps & { onBeforeExit: (fn: () => void) => void } = { ...real, onBeforeExit: (fn) => void process.once("beforeExit", fn) }): ClaimWatch {
+  let stage: string | null = null;
+  let over = false;
+  d.onBeforeExit(() => {
+    if (over) return;
+    over = true;
+    const at = stage === null ? "before any stage had started" : `at its ${stage} stage`;
+    leave("err", `The cell's claim hadn't ended ${at}: its process was about to end with nothing left to keep it running, so the cell exits with an error.\n`, 1, d);
+  });
+  return {
+    stage: (id) => { stage = id; },
+    ended: () => { over = true; },
+  };
+}

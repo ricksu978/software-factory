@@ -7,6 +7,7 @@
 // and a locked file the snapshot lacks shows as missing at the scenarios sha, as today's page shows it. Since PBI 453 it
 // answers the item's Retro and the PBIs it filed or commented on.
 import type pg from "pg";
+import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { revivable } from "../control/decisions.ts";
 import { retroView } from "../control/retro-filing.ts";
 import { placeKey, placeName, ruleChangesHash, wordDiff } from "../gate/rule-changes.ts";
@@ -50,6 +51,16 @@ async function ruleChangesView(pool: pg.Pool, id: string, isOwner: boolean) {
 async function rewriteDiff(pool: pg.Pool, id: string, canAccept: boolean) {
   const p = (await proposedRewrites(pool, id)).at(-1);
   return p ? { id: p.id, canAccept, ...bodyDiff(p.current, p.body) } : null;
+}
+
+/**
+ * #950: the message the item's cell handed back its claim with, after its request for its context failed on every
+ * try, with when, or null. It shows while that hand-back is the item's last move, so until a cell claims it again.
+ */
+async function handedBack(pool: pg.Pool, id: string): Promise<{ message: string; at: Date } | null> {
+  const e = (await pool.query<{ payload: { reason?: unknown; message?: unknown }; at: Date }>(
+    "select payload, at from event where item_id = $1 and kind = 'transition' order by at desc, id desc limit 1", [id])).rows[0];
+  return e?.payload.reason === CONTEXT_FAILED && typeof e.payload.message === "string" ? { message: e.payload.message, at: e.at } : null;
 }
 
 /**
@@ -102,6 +113,7 @@ export async function itemDetail(
     // The API serves every stored transcript at /v1/blobs/{ref}, so each one is a link.
     linkBlobs: true,
     fixingCi: fixingCi(item.state, run, stages),
+    handedBack: await handedBack(pool, id),
     answered: await answered(pool, id, item.state),
     decision: await answerDecision(pool, id, item.state),
     // PBI 366: the request the item waits on in FeatureChangeRequest, or null.

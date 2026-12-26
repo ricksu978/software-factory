@@ -46,14 +46,14 @@ export function pbi520(world: object): boolean {
   return (world as { pbi520?: Ctx }).pbi520 !== undefined && standIn(world) !== undefined;
 }
 
-function boardOf(world: object): Board {
+export function boardOf(world: object): Board {
   const b = standIn(world);
   assert.ok(b, "no board was stood up");
   return b;
 }
 
 /** "#43 Payment receipts" is issue 43, titled "Payment receipts". "131" is issue 131. */
-function named(text: string): { ext: string; title?: string } {
+export function named(text: string): { ext: string; title?: string } {
   const m = /^#?(\d+)(?: (.+))?$/.exec(text.trim());
   assert.ok(m, `"${text}" names no issue`);
   return { ext: m[1], ...(m[2] ? { title: m[2] } : {}) };
@@ -65,7 +65,7 @@ function namedList(text: string): { ext: string; title?: string }[] {
 }
 
 /** A poll the scenario expects to fail ends with its error for a Then. Any other failure fails the step reading it. */
-function settled(b: Board): void {
+export function settled(b: Board): void {
   if (b.c.failureExpected && b.c.error !== undefined) return;
   polled(b.c);
 }
@@ -80,7 +80,8 @@ async function stateOf(b: Board, ext: string): Promise<string> {
   return (await row(b, ext)).state;
 }
 
-Before({ tags: "@pbi-520", ...long }, async function () {
+// PBI 583's scenarios stand on the same board, with the same hooks.
+Before({ tags: "@pbi-520 or @pbi-583", ...long }, async function () {
   await onStandIn(this);
 });
 
@@ -124,7 +125,7 @@ export function failedRead(line: string, ext: string): boolean {
   return new RegExp(`\\b${ext}\\b`).test(line) && /read/i.test(line);
 }
 
-After({ tags: "@pbi-520" }, function () {
+After({ tags: "@pbi-520 or @pbi-583" }, function () {
   offStandIn(this);
 });
 
@@ -132,6 +133,15 @@ After({ tags: "@pbi-520" }, function () {
 
 Given("the board {string} project {int} holds {int} items, each labelled {string}, so GitHub serves it in {int} page(s)", long, async function (login: string, number: number, count: number, label: string, pages: number) {
   const c = ctx(this);
+  // PBI 583's Background stands up a board that a scenario may stand up again, larger, before it holds any item or
+  // shapes any read. The new board takes the old one's place, and its own last read replaces the old one's.
+  const old = standIn(this);
+  if (old) {
+    assert.equal(old.held.size, 0, "the scenario holds items on the board it stands up again");
+    assert.equal(old.reads.length, 0, "the scenario shaped a read of the board it stands up again");
+    delete (this as { pbi470?: Board }).pbi470;
+    c.lastRead = undefined;
+  }
   const b = await standUp(this, login, number, count);
   assert.equal(Math.ceil(b.issues.length / PAGE), pages, `${count} items don't make ${pages} pages of ${PAGE}`);
   for (const i of b.issues) assert.ok(i.labels.includes(label), `issue ${i.ext} isn't labelled "${label}"`);
@@ -156,17 +166,18 @@ Given("the last poll's board read held all {int} items", long, async function (c
 });
 
 /** The next `reads` board reads hold what `shape` keeps of the board. A read short of the last one is meant to fail. */
-function shapeReads(world: object, reads: number, shape: (all: Issue[]) => Issue[]): void {
+export function shapeReads(world: object, reads: number, shape: (all: Issue[]) => Issue[]): void {
   const b = boardOf(world);
   const { lastRead } = ctx(world);
   assert.ok(lastRead !== undefined, "no step said what the last poll's board read held");
   for (let k = 0; k < reads; k++) b.reads.push(shape);
   const held = shape(b.issues).length;
   // The poll's error is for the Thens to read, so "When the poller runs once" doesn't stop on it.
-  b.c.failureExpected = held < SHORT * lastRead;
+  // A read shaped after a short one leaves that one's poll still meant to fail (PBI 583).
+  b.c.failureExpected = b.c.failureExpected === true || held < SHORT * lastRead;
 }
 
-function except(exts: string[]): (all: Issue[]) => Issue[] {
+export function except(exts: string[]): (all: Issue[]) => Issue[] {
   return (all) => all.filter((i) => !exts.includes(i.ext));
 }
 
@@ -330,7 +341,7 @@ Then("the factory holds item {string} in a state other than {string}", long, asy
 });
 
 /** The item the scenario's "the item" means: the first it held. */
-function theItem(b: Board): { ext: string; id: string } {
+export function theItem(b: Board): { ext: string; id: string } {
   const first = [...b.held.entries()][0];
   assert.ok(first, "the factory holds no item");
   return { ext: first[0], id: first[1] };
@@ -351,7 +362,7 @@ export async function noMove(world: object, event: string): Promise<void> {
 // ---- PRs and issues ----
 
 /** The PR of the first item the scenario held with one. */
-function itemPr(b: Board) {
+export function itemPr(b: Board) {
   for (const ext of b.held.keys()) {
     const found = b.c.host!.prs.find((p) => p.branch === `factory/pbi-${ext}-r1`);
     if (found) return found;

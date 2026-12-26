@@ -33,13 +33,22 @@ export function compareWithParent(merge: CheckRun[], parent: CheckRun[]): Compar
 }
 
 /**
+ * #1019: the failed runs of a red merge commit whose check the first parent passed, never ran or still runs: the ones the
+ * factory re-runs once on the merge commit before it records a break. A check the first parent failed too is left out.
+ */
+export function failedOnlyOnMerge(merge: CheckRun[], parent: CheckRun[]): CheckRun[] {
+  return merge.filter((r) => r.status === "failure" &&
+    !parent.some((p) => checkOf(p.name) === checkOf(r.name) && p.status === "failure"));
+}
+
+/**
  * #1058: the live evidence for a break on main that clears with no change of its bug item merged, a rare event. The
  * worker prints it once as it starts.
  */
 export const CAUSE_STANDS_LINE = "worker: a break on main that clears with no fix merged leaves its bug item queued, ordered as any bug item, and comments that the cause still stands (#1058)";
 
 /** At most this many failing tests are listed for each check, so a log full of failures can't swamp the item. */
-const TESTS_PER_CHECK = 20;
+export const TESTS_PER_CHECK = 20;
 
 /** The failing tests of a check, quoted: the first TESTS_PER_CHECK by name and a count of the rest. */
 function listed(tests: string[]): string {

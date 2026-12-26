@@ -3,10 +3,10 @@
 // PBI 2's probes. Today's control plane, src/main.ts, no longer serves the cell routes or the gateway. A cell reaches
 // this service through the egress proxy, and nothing else of the factory's (step 4b). The worker mirrors the
 // transitions its routes commit from their outbox rows (PBI 219).
-import { GitHubRateLimits, type RateLimitScope } from "../adapters/github/rate-limit.ts";
-import { App } from "@octokit/app";
+import { GitHubRateLimits, jwtApp, type RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
+import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { loadAppKey } from "../adapters/github/app-key.ts";
-import { TimedOctokit } from "../adapters/github/timed.ts";
 import type { Server } from "node:http";
 import type pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
@@ -88,13 +88,17 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   if (!Number.isInteger(port) || port <= 0) throw new Error(`refusing to start the cell API: PORT ${env.PORT} isn't a port`);
 
   const pool = createPool(dbUri);
+  let stopCounting = () => {};
   try {
     // #826: the installation's requests go through an App paced by the rate-limit tracker, so once GitHub says the
     // limit is reached, a cell's call gets 503 naming the reset rather than reaching GitHub. The holds are shared with
     // the worker and the API through the database.
-    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
+    const counts = new GitHubRequestCounts({ process: "cell API", etag: GITHUB_ETAG_CACHE });
+    stopCounting = counts.start();
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
     const appFor = pacedApps(limits, appId, appKey);
-    const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     // #1065: flaky-test issues are filed through the same paced installation.
     const flakyTracker = installationId === null ? undefined
@@ -107,11 +111,13 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     console.log(`The cell API answers on port ${port}.`);
     return {
       async stop() {
+        stopCounting();
         await served.stop();
         await pool.end();
       },
     };
   } catch (e) {
+    stopCounting();
     await pool.end();
     throw e;
   }

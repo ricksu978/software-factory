@@ -35,6 +35,11 @@ export type SplitDeps = {
   agent: (a: AgentArgs) => Promise<AgentResult>;
   /** PBI 319: reads the effort setting as it is now, each time a split or a rewrite is asked for. */
   effort: () => Promise<Effort>;
+  /**
+   * #1404: reads the coding model setting as it is now, each time a split or a rewrite is asked for: the model set, or
+   * null while none is set and the SOP's `models.coding` is the one in use.
+   */
+  codingModel?: () => Promise<string | null>;
   seen?: Map<string, SplitOutcome>;
   /**
    * The coding model's instructions for an item and the dor.md the judge read for it (PBI 159, PBI 202). Unset, the
@@ -44,6 +49,14 @@ export type SplitDeps = {
   prompt?: (item: FactoryItem, dor?: SplitDor) => string;
   file?: FileSplitDeps;
 };
+
+/**
+ * #1404: the coding model a split or a rewrite names: the setting as it is now, or the SOP's `models.coding` while none
+ * is set or the deps carry no reader.
+ */
+export async function codingModelOf(deps: Pick<SplitDeps, "sop" | "codingModel">): Promise<string> {
+  return (await deps.codingModel?.()) || deps.sop.models.coding;
+}
 
 /** The most outcomes `seen` keeps. The oldest goes first, so a long-lived poller's memory stays bounded. */
 export const SPLIT_SEEN_MAX = 1000;
@@ -166,7 +179,8 @@ async function askForSplit(item: FactoryItem, deps: SplitDeps, dor: SplitDor | u
     // Judge mode: the parent's text is untrusted and this runs in the control plane, so the model gets no tool. The
     // effort is the setting as it is now (PBI 319); one that can't be read sends nothing, and the split stays due.
     const effort = await deps.effort();
-    r = await deps.agent({ prompt: promptFor(item, deps, dor), model: deps.sop.models.coding, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
+    const model = await codingModelOf(deps);
+    r = await deps.agent({ prompt: promptFor(item, deps, dor), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
       signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS) });
   } catch {
     return { proposed: false, reason: NO_ANSWER };

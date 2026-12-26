@@ -12,6 +12,9 @@ import { pathToFileURL } from "node:url";
 const [pids, testDb] = process.argv.slice(2);
 const note = (name, pid) => pids && writeFileSync(join(pids, `${name}-${pid}`), String(pid));
 note("pg-holder", process.pid);
+// #1210: should it ever end by itself, it notes so in PBI503_ENDED; stopped by a signal, it notes nothing.
+const ended = process.env.PBI503_ENDED;
+if (ended) process.on("exit", () => writeFileSync(join(ended, `ended-pg-holder-${process.pid}`), ""));
 const bin = process.env.FACTORY_PG_BIN;
 if (bin) {
   const dir = mkdtempSync(join(tmpdir(), "pg-"));

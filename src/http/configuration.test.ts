@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { checkChange, envSettings, type RuntimeValues } from "./configuration.ts";
+import { checkChange, codingModelShown, envSettings, type RuntimeValues } from "./configuration.ts";
 
 const policy: RuntimeValues = {
-  mode: "fixed", wip_min: "1", wip_max: "3", current_wip: "1", review_capacity: "3", usage_reserve: "0.7", daily_budget: "25", usage_pause: null, effort: "medium",
+  mode: "fixed", wip_min: "1", wip_max: "3", current_wip: "1", review_capacity: "3", usage_reserve: "0.7", daily_budget: "25", usage_pause: null, effort: "medium", coding_model: null,
 };
 
 const why = "Two more reviewers are in.";
@@ -18,6 +18,37 @@ describe("checkChange", () => {
       assert.deepEqual(checkChange(policy, "effort", e, why), { ok: false, status: 400, message: "Effort must be one of low, medium, high, xhigh or max." });
     }
     assert.deepEqual(checkChange(policy, "effort", "high", " "), { ok: false, status: 400, message: "Give a reason for the change." });
+  });
+
+  test("takes a model ID with a reason, and turns down anything else with the rule it broke (#1404)", () => {
+    const rule = "A model ID starts with claude- and holds only lowercase letters, digits and hyphens.";
+    assert.deepEqual(checkChange(policy, "coding_model", " claude-opus-5-6 ", why), { ok: true, reason: why, updates: [{ key: "coding_model", column: "coding_model", value: "claude-opus-5-6" }] });
+    for (const v of ["gpt-5", "Claude-opus-5-6", "claude-Opus-5-6", "claude_opus_5_6", "claude-opus 5.6", "claude-opus-5.6", "opus"]) {
+      assert.deepEqual(checkChange(policy, "coding_model", v, why), { ok: false, status: 400, message: rule }, v);
+    }
+    assert.deepEqual(checkChange(policy, "coding_model", "claude-opus-5-6", ""), { ok: false, status: 400, message: "Give a reason for the change." });
+  });
+
+  test("clears a set coding model with a reason, and turns down a clear with none set or with no reason (#1404)", () => {
+    const set = { ...policy, coding_model: "claude-opus-5-6" };
+    assert.deepEqual(checkChange(set, "coding_model", "", why), { ok: true, reason: why, updates: [{ key: "coding_model", column: "coding_model", value: null }] });
+    assert.deepEqual(checkChange(set, "coding_model", "", " "), { ok: false, status: 400, message: "Give a reason for the change." });
+    assert.deepEqual(checkChange(policy, "coding_model", "", why), { ok: false, status: 400, message: "There's no coding model set to clear." });
+  });
+
+  test("saves nothing when the SOP's own coding model is submitted while none is set, so the setting keeps following the SOP (#1404)", () => {
+    const sop = { models: { coding: "claude-opus-5-5" } };
+    assert.deepEqual(checkChange(policy, "coding_model", " claude-opus-5-5 ", why, new Date(), sop), { ok: true, reason: why, updates: [] });
+    assert.deepEqual(checkChange(policy, "coding_model", "claude-opus-5-6", why, new Date(), sop), { ok: true, reason: why, updates: [{ key: "coding_model", column: "coding_model", value: "claude-opus-5-6" }] });
+    const set = { ...policy, coding_model: "claude-opus-5-6" };
+    assert.deepEqual(checkChange(set, "coding_model", "claude-opus-5-5", why, new Date(), sop), { ok: true, reason: why, updates: [{ key: "coding_model", column: "coding_model", value: "claude-opus-5-5" }] });
+  });
+
+  test("shows the SOP's coding model while none is set (#1404)", () => {
+    const sop = { models: { coding: "claude-opus-5-5" } };
+    assert.deepEqual(codingModelShown(null, sop), { value: "claude-opus-5-5", fromSop: true });
+    assert.deepEqual(codingModelShown("claude-opus-5-6", sop), { value: "claude-opus-5-6", fromSop: false });
+    assert.deepEqual(codingModelShown(null), { value: null, fromSop: false });
   });
 
   test("takes a change that keeps every rule, with its reason trimmed", () => {

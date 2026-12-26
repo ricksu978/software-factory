@@ -17,6 +17,7 @@ import { type ChangeCause, type RepoHost, withoutNul } from "../adapters/types.t
 import { realClock, type Clock } from "../clock.ts";
 import { withTx } from "../store/db.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
+import { firstRuns } from "../cell/ci-rerun.ts";
 import { RERUN_DEADLINE_MS, type RerunLedger } from "./ci-head.ts";
 
 /** The worker prints this as it starts, for the live evidence check: a merge check acts only on a PR behind its base. */
@@ -73,6 +74,11 @@ export type MergeCheckInput = {
    * push: the check still starts, and a pass keeps its branch, so the poll that reads the PR clean merges on it.
    */
   ready?: boolean;
+  /**
+   * #1137: called with the merged commit when the check has passed there, before the verdict, so the poller files the
+   * tests a failed first run of the check named as flaky (src/watcher/flaky-reruns.ts).
+   */
+  onPass?: (sha: string) => Promise<void>;
 };
 
 const hasCalls = (host: RepoHost): host is RepoHost & Calls =>
@@ -106,7 +112,11 @@ export async function mergeCheck(host: RepoHost, p: MergeCheckInput, reruns?: Re
   }
   if (read.conclusion === "pending") return { kind: "wait" };
   // The branch stays until GitHub merged the PR, so a merge it refuses keeps the pass for the next poll.
-  if (read.conclusion === "success") return p.ready === false ? { kind: "wait" } : { kind: "merge", branch };
+  if (read.conclusion === "success") {
+    // #1137: a pass on the check's re-run proves its first run flaky, and the tests that run named are filed first.
+    await p.onPass?.(tip.sha);
+    return p.ready === false ? { kind: "wait" } : { kind: "merge", branch };
+  }
   // A cancelled run proves nothing, and GitHub re-runs only failed checks, so the pair is merged again for a new run.
   if (read.conclusion === "cancelled") {
     const sha = await host.mergeIntoBranch({ repo, branch, baseSha: base.sha, headSha });
@@ -127,7 +137,7 @@ export async function mergeCheck(host: RepoHost, p: MergeCheckInput, reruns?: Re
   if (asked) return clock.now().getTime() > asked.requestedAt.getTime() + RERUN_DEADLINE_MS ? failed(true) : { kind: "wait" };
   if (!host.rerunChecksOnSha) return failed();
   const at = new Date(Math.max(clock.now().getTime(), read.completedAt ? Date.parse(read.completedAt) + 1 : 0));
-  if (reruns && !(await reruns.claim(tip.sha, [check], at))) return { kind: "wait" };
+  if (reruns && !(await reruns.claim(tip.sha, [check], at, firstRuns([check], [read])))) return { kind: "wait" };
   try {
     const { rerun } = await host.rerunChecksOnSha(repo, tip.sha, [check]);
     if (!rerun.includes(check)) {

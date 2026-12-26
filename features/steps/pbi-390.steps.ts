@@ -29,6 +29,7 @@
 // reports/bdd.ndjson. The programs that hold ports are TCP servers in this process, which count each connection.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import { startNestedRun } from "../../src/bdd/nested-runs.ts";
+import { GROUPS } from "../../src/core/process-group.ts";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -119,7 +120,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 export async function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Output> {
   const began = Date.now();
-  const nested = startNestedRun({ command, args, cwd, env, detached: true });
+  const nested = startNestedRun({ command, args, cwd, env, detached: GROUPS });
   let stopped = false;
   const timer = setTimeout(() => {
     stopped = true;

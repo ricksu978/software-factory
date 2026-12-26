@@ -509,15 +509,19 @@ Then("the startup lines' unit test passes on the branch", long, async function (
 
 // ---- Then: the startup lines' unit test ----
 
+/**
+ * The unit test run the scenario's When made: this file's startup lines' test, or another feature's unit test run
+ * left as the world's `unitTest` (#1168's GitHub client test), so "it fails" serves both.
+ */
 function unit(world: object): Run {
-  const u = ctx(world).unit;
-  assert.ok(u, "the startup lines' unit test didn't run");
+  const u = ctx(world).unit ?? (world as { unitTest?: Run }).unitTest;
+  assert.ok(u, "no unit test ran");
   return u;
 }
 
 Then("it fails", function () {
   const u = unit(this);
-  assert.notEqual(u.code, 0, `the startup lines' unit test passed:\n${u.stdout}`);
+  assert.notEqual(u.code, 0, `the unit test passed:\n${u.stdout}`);
 });
 
 Then("the failure names {string} and {string}", function (a: string, b: string) {

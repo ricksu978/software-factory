@@ -2,7 +2,7 @@
 //
 // Every scenario reads CI through the factory's own GitHub adapter, githubRepoHost (src/adapters/github/repo-host.ts),
 // against a stand-in for GitHub: an HTTP server on a free port on 127.0.0.1 that the scenario controls. An
-// `@octokit/app` App, on a key made for the scenario, builds the installation's client from #1106's githubOctokit,
+// `@octokit/app` App, on a key made for the scenario, builds the installation's client from #1106's timedOctokit,
 // pointed at the stand-in. "acme-install" is installation 1175.
 //
 // The stand-in:
@@ -62,7 +62,7 @@ import type { AddressInfo } from "node:net";
 import type { CiCheck, RepoHost } from "../../src/adapters/types.ts";
 import { etagCache } from "../../src/adapters/github/etag.ts";
 import { githubRepoHost } from "../../src/adapters/github/repo-host.ts";
-import { githubOctokit } from "../../src/adapters/github/timed.ts";
+import { timedOctokit } from "../../src/adapters/github/rate-limit.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { ctx as ci292 } from "./pbi-292.steps.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
@@ -219,7 +219,7 @@ async function start(world: object, who: string, repo: string): Promise<Ctx> {
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const app = new App({ appId: 1175, privateKey: privateKey(), Octokit: githubOctokit({ baseUrl: base, cache: etagCache() }) as never });
+  const app = new App({ appId: 1175, privateKey: privateKey(), Octokit: timedOctokit({ baseUrl: base, cache: etagCache() }) as never });
   const host = githubRepoHost(app as never, partial.installation);
   Object.assign(partial, { server, base, app, host });
   (world as { pbi1175?: Ctx }).pbi1175 = partial;

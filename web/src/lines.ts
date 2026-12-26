@@ -146,6 +146,8 @@ const MOVES = new Set(["transition", "override", "sop_moved"]);
 /** Activity's Move cell: a move, a setting change with who made it and why (PBI 175, PBI 176), or nothing. */
 export function moveLine(e: ActivityData["events"][number]): string {
   if (e.kind === "setting") {
+    // #1404: a cleared coding model names the model set before it and the SOP's, in use again.
+    if (e.cleared) return `${e.actor ?? ""} cleared ${e.setting ?? ""} from ${e.from ?? "not set"}, back to ${e.to ?? "not set"}${e.reason ? ` because ${e.reason}` : ""}`;
     return `${e.actor ?? ""} changed ${e.setting ?? ""} from ${e.from ?? "not set"} to ${e.to ?? "not set"}${e.reason ? ` because ${e.reason}` : ""}`;
   }
   if (!MOVES.has(e.kind)) return "";

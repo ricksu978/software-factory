@@ -28,6 +28,7 @@ import { ctx as p17, newItem, tick } from "./pbi-17.steps.ts";
 import { commitWork, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { CELL_SECRET, ctx as p89 } from "./pbi-89.steps.ts";
 import { pageText, serveCells, stageRows } from "./pbi-140.steps.ts";
+import { isPbi1320, setGreenRetries } from "./pbi-1320.steps.ts";
 
 const REPO = "ricksu978/software-factory";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop/default.yml"), "utf8");
@@ -357,6 +358,7 @@ Then("item {string}'s {word} attempt {int} is recorded as stopped, ended at the 
 // ---- AC-3: retries after an expired lease ----
 
 Given("green allows {int} retries", function (n: number) {
+  if (isPbi1320(this)) return setGreenRetries(this, n);
   // The same setting PBI 140's "green allows {int} retry" makes.
   (this as unknown as { pbi140: { greenRetries?: number } }).pbi140.greenRetries = n;
 });

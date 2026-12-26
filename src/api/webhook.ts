@@ -6,6 +6,7 @@
 import type pg from "pg";
 import { parseGitHubWebhook } from "../adapters/github/backlog.ts";
 import type { RepoHost } from "../adapters/types.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { handleWebhook } from "../watcher/webhook.ts";
 
 export type WebhookIntakeDeps = {
@@ -17,6 +18,8 @@ export type WebhookIntakeDeps = {
    * address (PBI 235). Unset, the delivery is only recorded, and the poller's next pass reads the same failure.
    */
   repoHost?: RepoHost;
+  /** #1137: where such a delivery files the flaky tests of a re-run the worker asked for that passed. Unset, the poller files them. */
+  flakyTracker?: FlakyTracker;
 };
 
 /** The webhook request as the API received it: its headers and the body's exact bytes. */
@@ -30,5 +33,5 @@ export type WebhookRequest = { headers: Record<string, string | undefined>; rawB
 export function webhookIntake(deps: WebhookIntakeDeps, req: WebhookRequest): Promise<{ status: 200 | 204 | 400 | 401 }> {
   // handleWebhook stays as it is (design §05), with no onComment: comment commands reach the worker through the
   // outbox rows written with the event.
-  return handleWebhook({ pool: deps.pool, secret: deps.secret, parse: parseGitHubWebhook, repoHost: deps.repoHost }, req);
+  return handleWebhook({ pool: deps.pool, secret: deps.secret, parse: parseGitHubWebhook, repoHost: deps.repoHost, ...(deps.flakyTracker ? { flakyTracker: deps.flakyTracker } : {}) }, req);
 }

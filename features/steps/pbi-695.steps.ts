@@ -109,7 +109,7 @@ function dirOf(world: object): string {
   return c.dir;
 }
 
-After({ timeout: 60_000 }, async function () {
+After({ timeout: 180_000 }, async function () {
   const c = (this as { pbi695?: Ctx }).pbi695;
   NESTED_RUN_LIMITS.coordinatorMs = DEFAULT_COORDINATOR_MS;
   if (!c) return;
@@ -117,7 +117,7 @@ After({ timeout: 60_000 }, async function () {
     killAll(r);
     clearInterval(r.timer);
   }
-  if (c.body) await Promise.race([c.body, new Promise((r) => setTimeout(r, 30_000))]);
+  if (c.body) await Promise.race([c.body, new Promise((r) => setTimeout(r, 60_000))]);
   if (c.cell) spawnSync("docker", ["rm", "-f", c.cell], { encoding: "utf8", timeout: 60_000 });
   if (c.dir) rmSync(c.dir, { recursive: true, force: true });
 });

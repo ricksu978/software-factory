@@ -100,10 +100,10 @@ test("a worker's exit is seen even when cucumber-js's own exit listener, added f
 import { Worker } from "node:worker_threads";
 new Worker("", { eval: true }).on("exit", () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); });
 `);
-  const began = Date.now();
   const error = await nestedRun({ bin, cwd: scratch, paths: ["a.feature"], slot: false, timeoutMs: 15_000 }).catch((e: unknown) => e);
   assert.ok(error instanceof NestedRunUnfinished, String(error));
-  assert.ok(Date.now() - began < 10_000, "the run lasted until its own time limit");
+  // The coordinator time limit ended the run, not the run's own: its message says the workers had all exited.
+  assert.match(error.message, /its workers had all exited and its coordinator was still running/, "the run lasted until its own time limit");
 });
 
 test("a coordinator that has exited isn't reported as still running while a process it left holds its output", async () => {
@@ -111,7 +111,7 @@ test("a coordinator that has exited isn't reported as still running while a proc
   const bin = stand(`
 import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
-spawn("sleep", ["2"], { stdio: ["ignore", "inherit", "inherit"], detached: true }).unref();
+spawn("sleep", ["2"], { stdio: ["ignore", "inherit", "inherit"], detached: process.platform !== "win32" }).unref();
 new Worker("", { eval: true }).on("exit", () => setImmediate(() => process.exit(0)));
 `);
   const r = await nestedRun({ bin, cwd: scratch, paths: ["a.feature"], slot: false });

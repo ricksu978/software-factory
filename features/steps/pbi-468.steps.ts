@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
-import { freePort } from "../../src/bdd/ports.ts";
+import { startChildOnFreePort } from "../support/port-clash.ts";
 import { runEndCheck, type RunEnd } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { tryWaitFor } from "../../src/testing/wait.ts";
@@ -111,7 +111,12 @@ const kill = (pid: number) => {
 };
 
 After({ tags: "@pbi-468", timeout: 60_000 }, async function () {
-  const c = (this as { pbi468?: Ctx }).pbi468;
+  cleanUp(this);
+});
+
+/** Kills every process PBI 468's steps started and removes their directories. */
+export function cleanUp(world: object): void {
+  const c = (world as { pbi468?: Ctx }).pbi468;
   if (!c) return;
   for (const ch of c.children) if (ch.pid !== undefined && ch.exitCode === null && ch.signalCode === null) kill(ch.pid);
   for (const n of c.nested) if (n.child.exitCode === null && n.child.signalCode === null) n.kill("SIGKILL");
@@ -120,7 +125,7 @@ After({ tags: "@pbi-468", timeout: 60_000 }, async function () {
   for (const pid of c.pids) kill(pid);
   if (c.outside) kill(c.outside.pid);
   for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
-});
+}
 
 // ---- processes and ports ----
 
@@ -744,15 +749,23 @@ Then("every port a BFF in the run listened on is free", async function () {
 });
 
 Given("a BFF the test started itself, outside any BDD run, answering on its port", { timeout: 2 * 60_000 }, async function () {
-  const c = ctx(this);
-  const port = await freePort();
-  const child = spawn(process.execPath, [FAKE_BFF], { cwd: repo, env: { PATH: process.env.PATH ?? "", PORT: String(port) }, stdio: "ignore" });
-  c.children.push(child);
-  assert.ok(child.pid !== undefined, "the test's own BFF didn't start");
-  c.outside = { child, pid: child.pid, port };
+  await startOwnBff(this);
+});
+
+/** The step "a BFF the test started itself, outside any BDD run, answering on its port". It starts the stand-in BFF on
+ * a free port, or another when that one is taken (features/support/port-clash.ts). */
+export async function startOwnBff(world: object): Promise<void> {
+  const c = ctx(world);
+  const { value: child, port } = await startChildOnFreePort(world, "the test's own BFF", (port) => {
+    const child = spawn(process.execPath, [FAKE_BFF], { cwd: repo, env: { PATH: process.env.PATH ?? "", PORT: String(port) }, stdio: ["ignore", "pipe", "pipe"] });
+    c.children.push(child);
+    assert.ok(child.pid !== undefined, "the test's own BFF didn't start");
+    return child;
+  }, answers);
+  c.outside = { child, pid: child.pid!, port };
   const ok = await tryWaitFor(`the test's own BFF answers on port ${port}`, async () => child.exitCode !== null || (await answers(port)));
   assert.ok(ok && child.exitCode === null, `the test's own BFF didn't answer on port ${port}`);
-});
+}
 
 Then("the BFF the test started itself is still running and answering on its port", async function () {
   const o = ctx(this).outside;
