@@ -3263,11 +3263,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // It's spent here, so a self-review after this claim goes back to Green reviews Green's new commits.
     const reused = handedReview;
     handedReview = null;
+    const installedAt = await git.head();
     if (reused && await takeReviewed(reused)) {
       console.log(`self-review attempt ${attempt} reuses attempt ${reused.attempt}'s passed review at ${reused.sha.slice(0, 7)}, so it asks the self-reviewer nothing and pushes again`);
       scenarioNotes = reused.scenarioNotes;
       if (current) Object.assign(current, { scenarioNotes, passedReview: reused });
       await push();
+      // The claim's setup ran before the reviewed commit was taken in, which can change a lockfile, so setup runs again
+      // when HEAD moved. It runs after the push, so it also covers a commit the push took in, and a setup that fails
+      // leaves the reviewed commit on the branch.
+      if (config.commands.setup && await git.head() !== installedAt) {
+        const r = await exec(config.commands.setup);
+        if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
+      }
       await end("passed");
       return;
     }

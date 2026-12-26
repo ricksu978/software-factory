@@ -4130,6 +4130,42 @@ describe("runCell", () => {
     assert.deepEqual([second.attempt, second.passedReview.attempt, second.passedReview.sha], [3, 3, reviewedAt[0]]);
   });
 
+  test("commands.setup runs again when a reused review's commit is taken in, before Open PR's Definition of Done check (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    keptReview(h);
+    const log = fwd(join(h.root, "setup-runs"));
+    const installed = fwd(join(h.root, "installed"));
+    h.deps.config.commands.setup = `echo ran >> "${log}"; if test -f reviewed.txt; then echo yes > "${installed}"; fi`;
+    h.deps.policies.dod = policy("dod", `- [ ] The reviewed dependency is installed. \`run: test -f "${installed}"\`\n`);
+    assert.equal(await h.run(), "done");
+    assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 2);
+    assert.deepEqual(h.started(), ["self-review", "open-pr", "pr-review"], "the run went back to Green");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0);
+  });
+
+  test("commands.setup runs only at the claim when a reused review's commit is already the branch's head (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    h.deps.ctx.passedReview = { attempt: 1, sha: git(h.dir, "rev-parse", "HEAD"), scenarioNotes: [] };
+    h.deps.ctx.stageAttempts = { red: 1, green: 1, "self-review": 1 };
+    const log = fwd(join(h.root, "setup-runs"));
+    h.deps.config.commands.setup = `echo ran >> "${log}"`;
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0);
+    assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
+  });
+
+  test("a commands.setup that fails on a reused review's commit blocks the run, with the commit already pushed (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    const sha = keptReview(h);
+    h.deps.config.commands.setup = "if test -f reviewed.txt; then echo no registry >&2; exit 3; fi";
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /commands\.setup exited 3: no registry/);
+    assert.deepEqual(h.started(), ["self-review"]);
+    assert.equal(git(h.origin, "rev-parse", BRANCH), sha);
+  });
+
   // The branch on GitHub is then at a commit the cell's checkout never fetched, and git answers for one as for a clash.
   for (const [why, declined] of [["its second push is rejected too", false], ["a repository rule declines its push after the branch moved", true]] as const) {
     test(`a self-review keeps its passed review when ${why}, and the retry reuses it (#713)`, async () => {

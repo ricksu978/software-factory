@@ -1883,6 +1883,8 @@ A task that touches one of them follows this section and does not restate it.
       That is a fast-forward when the branch on GitHub didn't move,
       else a merge with the branch's new commits, as the shared push step's integration makes.
       Otherwise it reviews again.
+      After the retry's push, `commands.setup` runs again when taking `sha` in or the push moved HEAD,
+      since either can change a lockfile, and a failure blocks the run.
       A self-review attempt that so holds the reviewed work asks the self-reviewer nothing:
       it takes the recorded scenario notes,
       pushes through the shared push step,
