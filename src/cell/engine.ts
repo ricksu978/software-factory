@@ -22,6 +22,7 @@ import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
+import type { CarriedEvidenceBack } from "./live-evidence-back.ts";
 import { checkLiveEvidenceFindable } from "./live-evidence-check.ts";
 import { describeCheck, parseLiveEvidence } from "../core/live-evidence-reading.ts";
 import { criterionChangeQuestion } from "./criterion-change.ts";
@@ -142,6 +143,13 @@ export type CellContext = {
    * branch, for Open PR's next brief. Absent or empty when none wait.
    */
   heldBodyFindings?: string[];
+  /**
+   * #1322: why Open PR sent the run back to Green for its live evidence, from the attempt that did, and whether Green
+   * has yet to pass since. Absent when the run was never sent back for it.
+   */
+  evidenceBack?: CarriedEvidenceBack;
+  /** #1322: the line Green said the branch already prints, until an Open PR attempt has ended since. Absent when none waits. */
+  evidenceLine?: string;
   /**
    * #1202: what the factory last wrote the PR's description from: the summary, the shadow risk tier and its reasons, the
    * self-review rounds and each scenario's results. Address writes a new summary the PR addresser gives above the

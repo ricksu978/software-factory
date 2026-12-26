@@ -1,5 +1,6 @@
 // The cell's side of the cell API (plan Task 12), over HTTP with the run token. A 409 means the lease generation
 // moved on, so the cell must stop at once (Run contract 2). Any other 4xx means the call is wrong as sent (#806).
+import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
@@ -94,6 +95,13 @@ export type StageReport = {
    * `heldBodyFindings` for Open PR's next brief.
    */
   bodyFindings?: string[];
+  /**
+   * #1322: set on a failed Open PR attempt that sends the item back to Green because only a change to the branch can
+   * meet the "Live evidence" line. The next claim's context hands it back as `evidenceBack`.
+   */
+  evidenceBack?: EvidenceBack;
+  /** #1322: set on a passed Green attempt whose reply named a line the branch already prints, for Open PR's next brief. */
+  evidenceLine?: string;
   /**
    * #1202: set on an attempt that wrote the PR's description: what it wrote it from, the summary and the factory's own
    * parts. The next claim's context hands the newest back as `prWrittenFrom`.
