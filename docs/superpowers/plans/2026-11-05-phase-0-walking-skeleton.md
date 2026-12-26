@@ -1822,15 +1822,25 @@ A task that touches one of them follows this section and does not restate it.
       A second rejection ends the step too, so it never pushes a third time.
       Each of those ends, and a rejection of another kind such as a repository rule's `! [remote rejected]`,
       throws `PushFailure`,
-      whose message names the branch, the local commit and the remote commit when known.
+      whose message names the branch, the local commit and the remote commit when known,
+      and holds the `remote:` lines GitHub sent, the rule it names first and its help links last.
+      Its `cause` is git's own error.
       The engine wraps it in `PushFailed` as any failed push (#634),
       and the claim ends with the attempt's failed report.
       A failure GitHub didn't answer, such as a `NetworkError` or a fence that fired, is rethrown as it is.
       Before the second push it runs the fence's `beforeRetry`, the engine's lease check.
       `knownTip` is the engine's pushed tip:
-      when the fetched branch no longer holds it, someone removed that commit,
+      before its first push the step reads the branch's head on GitHub with `branchHead`,
+      and fetches the branch when that isn't `knownTip`.
+      When the branch no longer holds it, or is gone, someone removed that commit,
       so the step merges and pushes nothing and its `PushFailure` has `dropped` set.
+      A push alone would put the commit back,
+      since GitHub takes one onto a branch reset to an older commit as a fast-forward.
+      It asks the same of the commit it fetches after a rejection.
       `onTaken` hands the engine a remote commit once it's merged in, which becomes the pushed tip.
+      Such a commit can change a lockfile,
+      so the engine runs `commands.setup` again before the claim's next attempt or check, through `freshSetup`,
+      and a setup that fails blocks the run.
       The step returns the commit the branch on GitHub then points at, HEAD or the merge,
       which the engine keeps as the pushed tip (#614).
       A commit the step took in may edit a locked feature file,

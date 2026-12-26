@@ -3,8 +3,10 @@
 // non-fast-forward, the step fetches the branch, takes the remote's new commits into the local branch once, and pushes
 // once more. When the remote's commits clash with the local ones, it pushes nothing and fails with a PushFailure that
 // names the branch, the local commit and the remote commit. It never pushes a third time.
-// GitHub rejects a push the same way when someone force-pushed the branch to drop a commit. Merging would put the commit
-// back, so the step integrates only while the branch still holds `knownTip`, the last commit the caller saw there.
+// Someone may also force-push the branch to drop a commit, or delete the branch. The local history still holds that
+// commit, so a merge would put it back, and so would a plain push when the branch was only reset to an older commit,
+// which GitHub takes as a fast-forward. So the step pushes only while the branch still holds `knownTip`, the last commit
+// the caller saw there: it asks before its first push, and again of the commit it fetched after a rejection.
 import type { Git } from "./git.ts";
 import type { RetryFence } from "./retry.ts";
 
@@ -30,8 +32,8 @@ export class PushFailure extends Error {
   readonly clash: boolean;
   /** True only when the branch on GitHub no longer holds the caller's `knownTip`, so the local history holds a commit someone removed. */
   readonly dropped: boolean;
-  constructor(branch: string, local: string, remote: string | null, detail: string, why: { clash?: boolean; dropped?: boolean } = {}) {
-    super(`The push of ${branch} failed: the local commit ${local.slice(0, 7)}${remote ? `, the remote commit ${remote.slice(0, 7)}` : ""}. ${detail}`);
+  constructor(branch: string, local: string, remote: string | null, detail: string, why: { clash?: boolean; dropped?: boolean; cause?: unknown } = {}) {
+    super(`The push of ${branch} failed: the local commit ${local.slice(0, 7)}${remote ? `, the remote commit ${remote.slice(0, 7)}` : ""}. ${detail}`, why.cause === undefined ? undefined : { cause: why.cause });
     this.branch = branch;
     this.local = local;
     this.remote = remote;
@@ -45,7 +47,7 @@ export type PushStep = {
   branch: string;
   /**
    * The last commit the caller knows the branch on GitHub held, which HEAD's history holds too. When the branch no
-   * longer holds it, someone removed it, and the step integrates nothing. Null when the branch wasn't there yet.
+   * longer holds it, someone removed it, and the step pushes and integrates nothing. Null when the branch wasn't there yet.
    */
   knownTip: string | null;
   /** Told the remote commit once it's merged in, before the second push: from then on it's the newest known tip. */
@@ -79,11 +81,18 @@ export function rejection(e: unknown): "non-fast-forward" | "rejected" | null {
   return REJECTED.test(err) ? "rejected" : null;
 }
 
-/** The first line git printed about the rejection, for the failure's message. */
-function rejectedLine(e: unknown): string {
-  const line = stderrOf(e).split("\n").find((l) => REJECTED.test(l))?.trim();
-  const hint = stderrOf(e).split("\n").find((l) => /GH\d+|rule|declined/i.test(l) && !REJECTED.test(l))?.trim();
-  return [line, hint].filter(Boolean).join(" ");
+/**
+ * What git printed about the rejection, for the failure's message: its `! [rejected]` line, then the lines GitHub sent,
+ * which git marks `remote:`. Those name the rule, and for push protection the kind of secret, the commit and the file.
+ * The cell API stores the first 500 characters of an attempt's message, so the rulers GitHub draws are left out and its
+ * help lines and links go last. The failure's `cause` holds git's whole answer.
+ */
+function rejectedLines(e: unknown): string {
+  const lines = stderrOf(e).split("\n").map((l) => l.trim());
+  const sent = lines.filter((l) => l.startsWith("remote:"))
+    .map((l) => l.slice("remote:".length).replace(/[—─_=-]{2,}/g, "").trim()).filter(Boolean);
+  const help = (l: string) => /^(\(\?\)|https?:\/\/|Resolve the following)/.test(l);
+  return [lines.find((l) => REJECTED.test(l)), ...sent.filter((l) => !help(l)), ...sent.filter(help)].filter(Boolean).join("\n");
 }
 
 /**
@@ -107,32 +116,41 @@ export async function pushBranch(step: PushStep): Promise<string> {
     return { sha, error: null, outcome: "pushed" };
   };
 
+  const { knownTip } = step;
+  const removed = (local: string, remote: string | null, tip: string, cause?: unknown) => new PushFailure(branch, local, remote,
+    `The branch on GitHub no longer holds ${tip.slice(0, 7)}, which was pushed to it before. A push would put back what someone removed, so the factory pushed nothing.`, { dropped: true, cause });
+  if (knownTip) {
+    const at = await git.branchHead(fence);
+    if (at !== knownTip) {
+      const now = at && await git.fetchBase(branch, fence);
+      if (!now || !(await git.holds(now, knownTip))) throw removed(await git.head(), now, knownTip);
+      // The fetch may have taken a while, so the lease is checked again before the push (PBI 259).
+      await fence.beforeRetry?.();
+    }
+  }
+
   const first = await once();
   if (first.outcome === "pushed") return first.sha;
   if (first.outcome === "rejected") {
-    throw new PushFailure(branch, first.sha, await remoteNow(), `GitHub rejected the push: ${rejectedLine(first.error)}`);
+    throw new PushFailure(branch, first.sha, await remoteNow(), `GitHub rejected the push: ${rejectedLines(first.error)}`, { cause: first.error });
   }
   if (step.integrate === false) {
     throw new PushFailure(branch, first.sha, await remoteNow(),
-      `GitHub rejected the push as non-fast-forward: the branch on GitHub holds commits the local branch doesn't. ${rejectedLine(first.error)}`);
+      `GitHub rejected the push as non-fast-forward: the branch on GitHub holds commits the local branch doesn't. ${rejectedLines(first.error)}`, { cause: first.error });
   }
 
   // The one integration: the remote's commits are merged in only when they merge cleanly, so a clash leaves the
   // checkout as it was, with no merge in progress.
   const remote = await git.fetchBase(branch, fence);
-  const { knownTip } = step;
-  if (knownTip && !(await git.holds(remote, knownTip))) {
-    throw new PushFailure(branch, first.sha, remote,
-      `GitHub rejected the push as non-fast-forward, and the branch on GitHub no longer holds ${knownTip.slice(0, 7)}, which was pushed to it before. Taking in the branch would put back what someone removed, so the factory pushed nothing.`, { dropped: true });
-  }
+  if (knownTip && !(await git.holds(remote, knownTip))) throw removed(first.sha, remote, knownTip, first.error);
   const clean = await git.mergesCleanly(remote);
   onEvent({ kind: "integrate", branch, local: first.sha, remote, outcome: clean ? "clean" : "conflict" });
   if (!clean) {
     throw new PushFailure(branch, first.sha, remote,
-      "GitHub rejected the push as non-fast-forward, and the branch on GitHub holds commits that clash with the local ones, so the factory pushed nothing.", { clash: true });
+      "GitHub rejected the push as non-fast-forward, and the branch on GitHub holds commits that clash with the local ones, so the factory pushed nothing.", { clash: true, cause: first.error });
   }
   const left = await git.mergeAt(branch, remote);
-  if (left.length) throw new PushFailure(branch, first.sha, remote, `Taking in the branch on GitHub left paths in conflict: ${left.join(", ")}.`, { clash: true });
+  if (left.length) throw new PushFailure(branch, first.sha, remote, `Taking in the branch on GitHub left paths in conflict: ${left.join(", ")}.`, { clash: true, cause: first.error });
   step.onTaken?.(remote);
 
   // This push is another try, so the lease is checked first, as before every retry (PBI 259).
@@ -140,7 +158,7 @@ export async function pushBranch(step: PushStep): Promise<string> {
   const second = await once();
   if (second.outcome === "pushed") return second.sha;
   throw new PushFailure(branch, second.sha, await remoteNow(),
-    `GitHub rejected the push again after the factory took in the branch's commits from GitHub once, so it pushed no more: ${rejectedLine(second.error)}`);
+    `GitHub rejected the push again after the factory took in the branch's commits from GitHub once, so it pushed no more: ${rejectedLines(second.error)}`, { cause: second.error });
 }
 
 /**

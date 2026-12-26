@@ -1,7 +1,11 @@
 // #713: the shared push step, against a fake git whose pushes answer as scripted.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import type { Git } from "./git.ts";
+import { shellGit, type Git } from "./git.ts";
 import { keepReviewed, PushFailure, pushBranch, rejection, reviewedRef, type PushEvent } from "./push.ts";
 
 const L = "1".repeat(40);
@@ -9,9 +13,9 @@ const R = "2".repeat(40);
 const K = "4".repeat(40);
 const M = "3".repeat(40);
 const nff = () => Object.assign(new Error("Command failed: git push"), { stderr: " ! [rejected]        HEAD -> b (fetch first)\nerror: failed to push some refs" });
-const rule = () => Object.assign(new Error("Command failed: git push"), { stderr: " ! [remote rejected] HEAD -> b (pre-receive hook declined)\nerror: GH013: Repository rule violations found" });
+const rule = () => Object.assign(new Error("Command failed: git push"), { stderr: " ! [remote rejected] HEAD -> b (pre-receive hook declined)\nerror: failed to push some refs" });
 
-function fake(answers: (Error | null)[], opts: { clean?: boolean; holds?: boolean } = {}) {
+function fake(answers: (Error | null)[], opts: { clean?: boolean; holds?: boolean; at?: string } = {}) {
   let head = L;
   const calls: string[] = [];
   const git = {
@@ -21,7 +25,7 @@ function fake(answers: (Error | null)[], opts: { clean?: boolean; holds?: boolea
     holds: async (commit: string, ancestor: string) => { assert.deepEqual([commit, ancestor], [R, K]); return opts.holds ?? true; },
     mergesCleanly: async () => { calls.push("mergesCleanly"); return opts.clean ?? true; },
     mergeAt: async () => { calls.push("merge"); head = M; return []; },
-    branchHead: async () => R,
+    branchHead: async () => opts.at ?? K,
   } as unknown as Git;
   return { git, calls };
 }
@@ -69,6 +73,84 @@ test("a branch that no longer holds the known tip is not merged in, and nothing 
   await assert.rejects(pushBranch({ git: f.git, branch: "b", knownTip: K }), (e) =>
     e instanceof PushFailure && e.dropped && !e.clash && e.message.includes(`no longer holds ${K.slice(0, 7)}`));
   assert.deepEqual(f.calls, ["push", "fetch b"]);
+});
+
+test("a branch already seen to have moved on is fetched, and the lease checked again, before the first push", async () => {
+  const f = fake([nff(), null], { at: R });
+  assert.equal(await pushBranch({ git: f.git, branch: "b", knownTip: K, fence: { beforeRetry: async () => { f.calls.push("lease"); } } }), M);
+  assert.deepEqual(f.calls, ["fetch b", "lease", "push", "fetch b", "mergesCleanly", "merge", "lease", "push"]);
+});
+
+for (const [how, spec] of [["reset to an older commit", "HEAD~1:refs/heads/b"], ["deleted", ":refs/heads/b"]] as const) {
+  test(`a branch someone ${how}, with no commit in its place, is pushed nothing`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "push-713-"));
+    try {
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+      const [origin, dir, other] = [join(root, "origin"), join(root, "cell"), join(root, "other")];
+      git(root, "init", "-q", "--bare", origin);
+      git(root, "init", "-q", "-b", "b", dir);
+      git(dir, "remote", "add", "origin", origin);
+      const commit = (text: string) => {
+        writeFileSync(join(dir, "a.txt"), text);
+        git(dir, "add", "-A");
+        git(dir, "-c", "user.name=c", "-c", "user.email=c@example.com", "commit", "-q", "-m", text);
+        return git(dir, "rev-parse", "HEAD");
+      };
+      const kept = commit("kept");
+      const dropped = commit("dropped");
+      git(dir, "push", "-q", "origin", "HEAD:refs/heads/b");
+      git(root, "clone", "-q", "-b", "b", origin, other);
+      git(other, "push", "-q", "--force", "origin", spec);
+      const local = commit("the cell's work");
+      const events: PushEvent[] = [];
+      await assert.rejects(pushBranch({ git: shellGit(dir, "b"), branch: "b", knownTip: dropped, onEvent: (e) => events.push(e) }), (e) =>
+        e instanceof PushFailure && e.dropped && e.message.includes(local.slice(0, 7)) && e.message.includes(`no longer holds ${dropped.slice(0, 7)}`));
+      assert.deepEqual(events, []);
+      assert.equal(git(origin, "for-each-ref", "--format=%(objectname)", "refs/heads/b"), spec.startsWith("HEAD") ? kept : "");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a push GitHub declines keeps GitHub's reason within the 500 characters an attempt's message stores, and git's error as its cause", async () => {
+  const branch = "factory/pbi-713-r2";
+  const declined = Object.assign(new Error("Command failed: git push"), { stderr: [
+    `remote: error: GH013: Repository rule violations found for refs/heads/${branch}.        `,
+    "remote: ",
+    "remote: - GITHUB PUSH PROTECTION        ",
+    "remote:   —————————————————————————————————————————        ",
+    "remote:     Resolve the following violations before pushing again        ",
+    "remote: ",
+    "remote:     - Push cannot contain secrets        ",
+    "remote: ",
+    "remote:      (?) Learn how to resolve a blocked push        ",
+    "remote:      https://docs.github.com/code-security/secret-scanning/working-with-push-protection        ",
+    "remote: ",
+    "remote:       —— GitHub Personal Access Token ——————————————————————        ",
+    "remote:        locations:        ",
+    `remote:          - commit: ${L}        `,
+    "remote:            path: src/config.ts:4        ",
+    "To https://github.com/o/r",
+    ` ! [remote rejected] HEAD -> ${branch} (push declined due to repository rule violations)`,
+    "error: failed to push some refs to 'https://github.com/o/r'",
+  ].join("\n") });
+  const f = fake([declined]);
+  await assert.rejects(pushBranch({ git: f.git, branch, knownTip: K }), (e) => {
+    assert.ok(e instanceof PushFailure);
+    assert.equal(e.cause, declined);
+    const stored = e.message.slice(0, 500);
+    for (const part of ["[remote rejected]", "GH013", "Push cannot contain secrets", "GitHub Personal Access Token", `commit: ${L}`, "path: src/config.ts:4"]) {
+      assert.ok(stored.includes(part), `the stored message lacks "${part}": ${stored}`);
+    }
+    assert.match(e.message, /Learn how to resolve a blocked push/);
+    return true;
+  });
+});
+
+test("a declined push's message names the rule GitHub sent", async () => {
+  const f = fake([Object.assign(new Error("x"), { stderr: "remote: error: GH013: Repository rule violations found for refs/heads/b.\nremote: \nremote: - Changes must be made through a pull request.\n ! [remote rejected] HEAD -> b (push declined due to repository rule violations)" })]);
+  await assert.rejects(pushBranch({ git: f.git, branch: "b", knownTip: K }), /Changes must be made through a pull request\./);
 });
 
 test("a rejection other than non-fast-forward fails at once, with no integration", async () => {

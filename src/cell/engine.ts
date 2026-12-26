@@ -1634,6 +1634,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const clonedTip = pushedTip;
   let handedReview = ctx.nextStage === "self-review" ? ctx.passedReview ?? null : null;
 
+  // #713: true once HEAD took in commits the claim's `commands.setup` never saw, from GitHub's copy of the branch, a kept
+  // review or the base. Such a commit can change a lockfile, so setup runs again before the next attempt or check needs
+  // it, and not at the push itself, since a claim that ends there checks nothing more. A setup that fails blocks the run.
+  let setupStale = false;
+  const freshSetup = async () => {
+    if (!setupStale) return;
+    if (config.commands.setup) {
+      const r = await exec(config.commands.setup);
+      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
+    }
+    setupStale = false;
+  };
+
   // The lease renewal loop. stop:true aborts the agent, and a 409 or 3 failed renewals in a row end the run.
   // `restarting` holds the latest lease answer's word on a restart being prepared. It never cuts a stage short: the
   // cell reads it at each stage boundary, and ends its claim there instead of starting the next stage (PBI 301).
@@ -1814,10 +1827,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // branch whose history lost that head is never pushed.
   // #713: every push the cell makes goes through the shared push step, src/cell/push.ts. It returns the commit the
   // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
-  // The step is told the last tip the engine knows, so it never merges back a commit someone removed from the branch, and
+  // The step is told the last tip the engine knows, so it never puts back a commit someone removed from the branch, and
   // a remote commit it merged in becomes that tip even when its second push fails.
   const sharedPush = (f: RetryFence) => pushBranch({
-    git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; },
+    git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
   });
   // #1132: the commits it adds lose any skip-CI marker in their messages first, so CI runs on them, and it returns the
@@ -1915,6 +1928,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
    * its `started` report names, so the stall check can hand them to its retry (#1292).
    */
   const begin = async (stageId: Recorded, briefed: string[] = []): Promise<number> => {
+    await freshSetup();
     // ponytail: wall_clock counts this cell's own time, not the item's across claims; a run-level clock needs the control plane.
     if (d.now().getTime() - started > WALL_CLOCK_MS) throw new Blocked("the run used up its 8h wall clock");
     const attempt = (lastAttempt.get(stageId) ?? 0) + 1;
@@ -2408,6 +2422,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // check's verdicts on every other line. Green never judges a line about the PR body: Open PR checks those, and a
   // change to the branch can't make one pass.
   const checkDod = async (stageId: StageId, attempt: number, only?: (c: Criterion) => boolean): Promise<Verdict[]> => {
+    await freshSetup();
     const all = policies.dod;
     const pick = only ?? (stageId === "green" ? (c: Criterion) => !aboutBody(c) : null);
     const dod = pick ? { ...all, criteria: all.criteria.filter(pick) } : all;
@@ -2503,6 +2518,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     for (let n = 0; ; n++) {
       const head = await git.head();
       if (head === pushedTip) return [];
+      await freshSetup();
       const failures = await prePushFailures({ dir, dod: policies.dod, shell, limitMinutes });
       if (!failures.length) return [];
       const failed = prePushFindings(failures);
@@ -3006,6 +3022,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Green's gate in the cell (PBI 389): `bdd.run`, `commands.test` and `commands.lint` at the head. Returns its findings,
   // and sets gateRun when it passed.
   const cellGate = async (): Promise<string[]> => {
+    await freshSetup();
     const run = await bdd("run");
     if (current) current.report = run.report;
     keep(greenResults, run.report);
@@ -3269,13 +3286,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       scenarioNotes = reused.scenarioNotes;
       if (current) Object.assign(current, { scenarioNotes, passedReview: reused });
       await push();
-      // The claim's setup ran before the reviewed commit was taken in, which can change a lockfile, so setup runs again
-      // when HEAD moved. It runs after the push, so it also covers a commit the push took in, and a setup that fails
-      // leaves the reviewed commit on the branch.
-      if (config.commands.setup && await git.head() !== installedAt) {
-        const r = await exec(config.commands.setup);
-        if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
-      }
+      // The claim's setup ran before the reviewed commit was taken in. It runs again after the push, so once for both that
+      // commit and any the push took in, and a setup that fails leaves the reviewed commit on the branch.
+      if (await git.head() !== installedAt) setupStale = true;
+      await freshSetup();
       await end("passed");
       return;
     }
@@ -3571,10 +3585,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 754: a claim that began at Red, Green or Self-review with no PR open left the base unmerged. The PR is about to
     // open, so the base is merged now, as a claim at Open PR merges it, and setup runs again when the merge moved the head,
     // since the merge can change a lockfile.
-    if (!baseMerged && await mergeBase("open-pr") && config.commands.setup) {
-      const r = await exec(config.commands.setup);
-      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
-    }
+    if (!baseMerged && await mergeBase("open-pr")) setupStale = true;
+    await freshSetup();
     // #1292: the findings the first attempt's brief holds, its carry's and the body's, which its `started` report names.
     const firstBriefed = [...new Set([...from.findings, ...heldBodyFindings])];
     let attempt = await begin("open-pr", firstBriefed);

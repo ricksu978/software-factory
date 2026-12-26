@@ -4312,6 +4312,33 @@ describe("runCell", () => {
     });
   }
 
+  /** Sets a commands.setup that installs what landed.txt needs, and a Definition of Done line that checks it's there (#713). */
+  const needsSetup = (h: ReturnType<typeof harness>) => {
+    const log = fwd(join(h.root, "setup-runs"));
+    const installed = fwd(join(h.root, "installed"));
+    h.deps.config.commands.setup = `echo ran >> "${log}"; if test -f landed.txt; then echo yes > "${installed}"; fi`;
+    h.deps.policies.dod = policy("dod", `- [ ] What landed is installed. \`run: test ! -f landed.txt || test -f "${installed}"\`\n`);
+    return () => readFileSync(log, "utf8").trim().split("\n").length;
+  };
+
+  test("commands.setup runs again when self-review's push takes in a commit, before Open PR's Definition of Done check (#713)", async () => {
+    const h = harness({ nextStage: "self-review", script: (a) => { if (a.agent === "factory-self-reviewer") landOther(h, "landed.txt", "landed\n"); } });
+    commitWork(h.dir, "work.txt", "work\n");
+    const runs = needsSetup(h);
+    assert.equal(await h.run(), "done");
+    assert.equal(runs(), 2);
+    assert.deepEqual(h.started(), ["self-review", "open-pr", "pr-review"], "the run went back to Green");
+  });
+
+  test("commands.setup runs again when Open PR's own push takes in a commit, before the check runs again (#713)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const runs = needsSetup(h);
+    duringDod(h, (n) => { if (n === 1) landOther(h, "landed.txt", "landed\n"); });
+    assert.equal(await h.run(), "done");
+    assert.equal(runs(), 2);
+    assert.deepEqual(h.started(), ["open-pr", "pr-review"], "the run went back to Green");
+  });
+
   test("a commit that lands during open-pr's check and fails the Definition of Done opens no PR (#713)", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
     h.deps.policies.dod = policy("dod", "- [ ] No bad file. `run: test ! -f bad.txt`\n");
