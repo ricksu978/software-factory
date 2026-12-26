@@ -325,8 +325,7 @@ function nextContext(c: CellCtx): { nextStage: string; context: Record<string, u
   const backAt = closed.findLastIndex((s) => s.stageId === "open-pr" && s.evidenceBack);
   const greenPassedAt = closed.findLastIndex((s) => s.stageId === "green" && s.status === "passed");
   const back = closed[backAt]?.evidenceBack as EvidenceBack | undefined;
-  const openPrSinceGreen = closed.slice(greenPassedAt + 1).some((s) => s.stageId === "open-pr");
-  const evidenceLine = greenPassedAt >= 0 && !openPrSinceGreen ? closed[greenPassedAt]!.evidenceLine as string | undefined : undefined;
+  const evidenceLine = closed.filter((s) => s.stageId === "green" && s.evidenceLine !== undefined).at(-1)?.evidenceLine as string | undefined;
   return {
     // The run's next stage follows its last passed one: Self-review after Green, else Open PR.
     nextStage: closed.filter((s) => s.status === "passed").at(-1)?.stageId === "green" ? "self-review" : "open-pr",

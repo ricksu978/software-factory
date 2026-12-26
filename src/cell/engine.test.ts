@@ -1465,6 +1465,72 @@ describe("runCell", () => {
     assert.ok(!failed.bodyFindings.some((f: string) => f.includes("Spec is current")), "the branch's finding goes to Green, not into the held findings");
   });
 
+  // #1322: a run at Open PR whose Definition of Done has a line about the branch and the "Live evidence" line.
+  const evidenceRun = (o: { ctx?: Partial<CellContext>; section: string; judge?: (prompt: string) => string | undefined; green?: string; dod?: string }) => {
+    const h = harness({ nextStage: "open-pr", ctx: o.ctx, script: (a, s) => {
+      if (a.prompt.startsWith("# Definition of Done")) {
+        const text = o.judge?.(a.prompt);
+        return text === undefined ? undefined : { text };
+      }
+      if (a.mode !== "cell" || a.agent) return;
+      if (s === "open-pr") return { text: `## Problem\n\nx\n\n## Live evidence\n\n${o.section}` };
+      if (s === "green" && o.green !== undefined) return { text: o.green };
+    } });
+    h.deps.policies.dod = policy("dod", o.dod ?? `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line that proves the change.\n`);
+    return h;
+  };
+  const writerBriefs = (h: ReturnType<typeof harness>, stage: string) => h.agentCalls
+    .filter((a) => a.stage === stage && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")).map((a) => a.prompt);
+  const openPrEnds = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").map((c) => c.body);
+
+  test("the judge's last answer decides whether only the branch can meet the live evidence line (#1322)", async () => {
+    let asked = 0;
+    const h = evidenceRun({ section: "`orders: worker is ready`", judge: () =>
+      JSON.stringify({ index: 2, status: "failed", reason: `answer ${++asked}`, needs: asked % 2 ? "branch" : "body" }) });
+    commitWork(h.dir, "app.ts", 'console.log("orders: worker is ready");\n');
+    await h.run();
+    assert.ok(!h.started().includes("green"), h.started().join(" "));
+    assert.ok(openPrEnds(h).every((e) => e.evidenceBack === undefined));
+  });
+
+  test("another failed line about the PR body waits for Open PR while the live evidence goes to Green (#1322)", async () => {
+    const h = evidenceRun({ section: "`orders: saved in batches`",
+      dod: `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line.\n- [ ] The PR body has a "Rollback" section.\n` });
+    await h.run();
+    const [first] = openPrEnds(h);
+    assert.equal(first.evidenceBack.lookedFor, "orders: saved in batches");
+    assert.ok(first.bodyFindings.some((f: string) => f.includes("Rollback")), JSON.stringify(first.bodyFindings));
+    const green = writerBriefs(h, "green")[0]!;
+    assert.ok(!green.includes('has no "Rollback" section'), "Green isn't told of the body's other finding");
+    assert.ok(writerBriefs(h, "open-pr")[1]!.includes('has no "Rollback" section'), "Open PR's next brief holds it");
+  });
+
+  test("a failed line about the branch goes to Green as before and doesn't spend the live evidence send-back (#1322)", async () => {
+    const h = evidenceRun({ section: "`orders: saved in batches`",
+      dod: `- [ ] Spec is current. \`run: test -f fixed.txt\`\n- [ ] The PR body's "Live evidence" section names a log line.\n` });
+    await h.run();
+    assert.equal(openPrEnds(h)[0].evidenceBack, undefined);
+  });
+
+  test("Open PR's brief says so when no code file prints the line Green named (#1322)", async () => {
+    const h = evidenceRun({ section: "`orders: saved in batches`", green: "Nothing to commit.\n\n- **LIVE EVIDENCE LINE:** `orders: never printed anywhere`" });
+    await h.run();
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+    assert.equal(passed.evidenceLine, "orders: never printed anywhere");
+    const next = writerBriefs(h, "open-pr")[1]!;
+    assert.match(next, /Green named the log line `orders: never printed anywhere`, but no code file on the branch prints it/);
+    assert.doesNotMatch(next, /already prints/);
+  });
+
+  test("Green's retry after a send-back for live evidence still holds why it was sent back (#1322)", async () => {
+    const h = evidenceRun({ section: "`orders: saved in batches`" });
+    h.deps.config.commands.test = "test -f ok.txt";
+    await h.run();
+    const briefs = writerBriefs(h, "green");
+    assert.ok(briefs.length > 1, `${briefs.length} Green briefs`);
+    for (const b of briefs) assert.match(b, /The factory looked for the log line `orders: saved in batches`/);
+  });
+
   test("a PR review whose fix leaves the PR body stale goes back to Open PR, not Green, and never fails the item (#1075)", async () => {
     const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
     let fixed = false, greens = 0;

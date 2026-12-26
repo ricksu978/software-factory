@@ -10,6 +10,7 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
+import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
@@ -336,6 +337,22 @@ function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
   }
   return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
     ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}) };
+}
+
+/** #1322: text Postgres takes, at most 60,000 characters of it. */
+const storable = (s: string) => Array.from(s.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 60_000).join("");
+
+/** #1322: reads a failed Open PR report's `evidenceBack`, why the item goes back to Green for its live evidence. */
+function evidenceBackOf(v: unknown): EvidenceBack {
+  const b = v as Record<string, unknown> | null;
+  const optional = (x: unknown) => x === undefined || typeof x === "string";
+  if (!b || typeof b.criterion !== "string" || typeof b.section !== "string" || typeof b.sha !== "string" || !/^[0-9a-f]{40}$/.test(b.sha)
+    || !optional(b.lookedFor) || !optional(b.answer)) {
+    throw new BadRequest("evidenceBack must be { criterion, sha, section, lookedFor?, answer? }");
+  }
+  return { criterion: storable(b.criterion), sha: b.sha, section: storable(b.section),
+    ...(typeof b.lookedFor === "string" ? { lookedFor: storable(b.lookedFor) } : {}),
+    ...(typeof b.answer === "string" ? { answer: storable(b.answer) } : {}) };
 }
 
 /**
@@ -925,6 +942,17 @@ const routes: Record<string, Route> = {
        order by started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.body_findings ?? [];
+    // #1322: why Open PR sent the run back to Green for its live evidence, for the rest of the run, so it's sent back
+    // once, and whether a Green attempt has passed since. With it, the line Green named then.
+    const sentBack = (await c.query<{ evidence_back: EvidenceBack; pending: boolean; line: string | null }>(
+      `select b.evidence_back,
+         not exists (select from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.status = 'passed' and g.started_at >= b.started_at) as pending,
+         (select g.evidence_line from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.evidence_line is not null
+          order by g.started_at desc, g.attempt desc limit 1) as line
+       from stage_run b where b.run_id = $1 and b.evidence_back is not null order by b.started_at desc, b.attempt desc limit 1`,
+      [run.run_id],
+    )).rows[0];
+    const evidenceBack: CarriedEvidenceBack | null = sentBack ? { ...sentBack.evidence_back, pending: sentBack.pending } : null;
     // #1202: what the factory last wrote the PR's description from: the newest attempt that wrote it, whatever its end.
     const prWrittenFrom = (await c.query<{ pr_written_from: CarriedPr }>(
       `select pr_written_from from stage_run where run_id = $1 and pr_written_from is not null
@@ -1105,6 +1133,8 @@ const routes: Record<string, Route> = {
       failedCiHeads,
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
+      ...(evidenceBack ? { evidenceBack } : {}),
+      ...(sentBack?.line ? { evidenceLine: sentBack.line } : {}),
       ...(prWrittenFrom ? { prWrittenFrom } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
@@ -1345,6 +1375,10 @@ const routes: Record<string, Route> = {
       : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
         ? JSON.stringify(body.bodyFindings)
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
+    // #1322: why a failed Open PR attempt sends the item back to Green, and the line a Green attempt that didn't fail named.
+    const evidenceBack = body.evidenceBack === undefined || status !== "failed" || stageId !== "open-pr" ? null : JSON.stringify(evidenceBackOf(body.evidenceBack));
+    if (body.evidenceLine !== undefined && typeof body.evidenceLine !== "string") throw new BadRequest("evidenceLine must be text");
+    const evidenceLine = typeof body.evidenceLine === "string" && stageId === "green" && (status === "passed" || status === "stopped") ? storable(body.evidenceLine) : null;
     // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
     const prWrittenFrom = body.prWrittenFrom === undefined || status === "started" ? null : JSON.stringify(carriedPrOf(body.prWrittenFrom, "prWrittenFrom"));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
@@ -1366,21 +1400,23 @@ const routes: Record<string, Route> = {
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
-      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom];
+      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom,
+      evidenceBack, evidenceLine];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
          answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
-         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from)
+         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from),
+         evidence_back = coalesce($26::jsonb, evidence_back), evidence_line = coalesce($27, evidence_line)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, evidence_back, evidence_line)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27)`,
         values,
       );
     }

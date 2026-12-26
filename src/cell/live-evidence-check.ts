@@ -18,6 +18,8 @@ export type LiveEvidenceFindable = {
   printedBy: string[];
   /** Why the factory couldn't find the evidence, naming what it would look for, or null when it could. */
   problem: string | null;
+  /** #1322: set when the problem is a log line no code file prints, so no body naming it can pass on this commit. */
+  unprinted?: true;
 };
 
 /** The fewest words a log line has: code the section's prose names, such as `main()`, has fewer. */
@@ -59,11 +61,11 @@ export async function checkLiveEvidenceFindable(d: { dir: string; body: string }
   const problem = printedBy.length ? null
     : `After merge the factory would look for the log line \`${line}\` in the worker's output, but no file on the branch prints it, as written or from a template string. ` +
       "Name a line the worker prints, in backticks on a line of its own.";
-  return { evidence, printedBy, problem };
+  return { evidence, printedBy, problem, ...(problem === null ? {} : { unprinted: true as const }) };
 }
 
 /** The code files tracked in `dir` that print `line`, as written or from a template string. */
-async function printing(dir: string, line: string): Promise<string[]> {
+export async function printing(dir: string, line: string): Promise<string[]> {
   let files: string[];
   try {
     files = (await run("git", ["ls-files", "-z"], { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout.split("\0");

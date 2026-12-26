@@ -100,7 +100,10 @@ export type StageReport = {
    * meet the "Live evidence" line. The next claim's context hands it back as `evidenceBack`.
    */
   evidenceBack?: EvidenceBack;
-  /** #1322: set on a passed Green attempt whose reply named a line the branch already prints, for Open PR's next brief. */
+  /**
+   * #1322: the line the branch prints that Green's reply named after the send-back, for Open PR's next brief. Set on a
+   * passed Green attempt, or one stopped while CI on its commit runs, since the claim that takes that wait runs no agent.
+   */
   evidenceLine?: string;
   /**
    * #1202: set on an attempt that wrote the PR's description: what it wrote it from, the summary and the factory's own
