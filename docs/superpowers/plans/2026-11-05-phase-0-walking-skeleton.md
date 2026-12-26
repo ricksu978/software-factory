@@ -5093,6 +5093,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the attempt fails as timed out.
     Inside a stage's retries the next attempt runs, and anywhere else the item is blocked.
     An address attempt whose addresser ends by saying it failed fails too, and nothing it left is pushed or posted.
+    A `FEATURE CHANGE` request in any of its session's results is held for the stage's next attempt in the same claim (#843).
   - In `src/policy/policy.ts`,
     per Run contract 11:
     - `type Criterion = { index: number; text: string; run: string | null }` and `type Verdict = { index: number; criterion: string; status: "passed" | "failed" | "person"; reason: string }`.
@@ -8463,6 +8464,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Once a commit passes, `settleHeld` restores the locked files, commits the restore and throws `FeatureChange` with the held request, so `finish` pushes as above.
   A commit still failing fails the attempt with nothing pushed and no request sent.
   `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
+  When the PR addresser's call at address ends in failure, `runAddresser` calls `keepLock` with `hold` if any of the session's results asks for a change (#843),
+  so the locked file stays as the session left it, nothing is pushed, and the request goes to the stage's next attempt in the same claim.
   A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
   so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
   and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).

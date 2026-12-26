@@ -4365,6 +4365,10 @@ Feature: Export invoices to CSV
 
     At address the request stays held for the stage's next attempt in the same claim, which goes on from the same commits.
 
+    A request made in any result of an address session that ends by saying it failed is held for that next attempt too (#843):
+
+    the attempt fails, nothing is pushed, and the locked file stays as the session left it.
+
     At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
 
     A feature change's push that fails ends the claim at once through attempt_failed and counts towards the push-failure cap (PBI 634),
@@ -7810,6 +7814,8 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   An address attempt whose addresser ends by saying it failed now fails,
 
   and nothing it left is pushed or posted.
+
+  A request to change a locked feature file, made in any of its session's results, is held for the stage's next attempt in the same claim (#843).
 
   <span class="tag call">My call</span></p>
 
