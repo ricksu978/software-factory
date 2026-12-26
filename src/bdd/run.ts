@@ -40,6 +40,7 @@ import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 import { GROUPS } from "../core/process-group.ts";
 import { exitAfterCleanup, runCleanup } from "./cleanup.ts";
+import { drained } from "./drained.ts";
 import { RUN_PROCESSES, sweepRunProcesses } from "./scenario-processes.ts";
 import { budgetFrom, enforcesBudget, MEMORY_RECORD, memoryRecord, overBudget, REPORTED_ONLY, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
 import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
@@ -259,18 +260,6 @@ function writeRecord(cwd: string, record: MemoryRecord): MemoryRecord {
     process.stderr.write(`npm run bdd: couldn't write the run's memory record to ${MEMORY_RECORD}: ${String(e)}\n`);
   }
   return record;
-}
-
-/**
- * Settles once cucumber-js's output has been read to its end, or after a second: a process it started that outlives it
- * may hold its output open, and endRunProcesses ends that.
- */
-function drained(child: ChildProcess): Promise<void> {
-  const ends = [child.stdout!, child.stderr!].map((s) => new Promise<void>((resolve) => (s.closed ? resolve() : s.once("close", () => resolve()))));
-  return Promise.race([Promise.all(ends), new Promise((resolve) => setTimeout(resolve, 1000))]).then(() => {
-    child.stdout!.destroy();
-    child.stderr!.destroy();
-  });
 }
 
 /** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own except on Windows, reading a pipe this process holds until it ends. */

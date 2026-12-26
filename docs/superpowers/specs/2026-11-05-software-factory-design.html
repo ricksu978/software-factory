@@ -4808,6 +4808,34 @@ Feature: Export invoices to CSV
 
     A passed run's output isn't printed, so its notes follow its line (PBI 571).
 
+    Each run lists the processes its scenario starts, such as a BFF, as <code>npm run bdd</code> does,
+
+    and once its cucumber-js has ended, whether it passed, failed or was killed, the script kills each one that is still running and still the process listed,
+
+    and waits until each it killed is gone.
+
+    So a run doesn't find a BFF the run before it started still running, or that BFF's port taken (PBI 721),
+
+    except in the cases below.
+
+    The script waits up to 10 seconds for the killed processes to go.
+
+    If any is still running then, that run fails even when its scenario passed, its output names the processes,
+
+    and the next run still starts.
+
+    A listed process whose start time can't be read, when it's listed or when the run ends, is left running,
+
+    as <code>npm run bdd</code> leaves it, since it may not be the process the run started.
+
+    The script names it on stderr, in a line starting <code>bdd:repeat: </code>.
+
+    Each other listed process the script doesn't kill gets such a line too, saying why, as when killing it failed.
+
+    None of these lines fails the run.
+
+    So a run can find an earlier run's BFF when the 10 seconds ran out, when a start time couldn't be read, or when killing the BFF failed.
+
     Under the fault that keeps the first worker working after it loses its lock connection,
 
     each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.

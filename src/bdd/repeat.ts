@@ -2,10 +2,25 @@
 // prove it steady. It exits 0 only when every run passes, and names each run that failed with that run's output.
 // Each run is its own cucumber-js process, run as `npm run bdd` runs it, so each starts its own test database and
 // nothing one run leaves in memory reaches the next.
+//
+// Each run lists the processes its scenario starts, such as a BFF, in a directory of its own named in RUN_PROCESSES, as
+// `npm run bdd` does (#468), and once its cucumber-js has ended, however it ended, a kill included, the processes
+// still listed are killed and gone before the next run starts (#721). So a run doesn't find a BFF of the one before it
+// running, or its port taken, except in the cases that follow. The wait for a killed process ends after KILL_MS, 10
+// seconds: a run that leaves one running by then fails, naming it, and the next run still starts. A listed process the
+// sweep skips, or leaves running because its start time can't be read, is named on stderr with the reason.
+//
+// A process that outlives its cucumber-js may hold its output open, so the sweep doesn't wait for that output to end: it
+// starts once cucumber-js has exited and its output has ended or had a second to (src/bdd/drained.ts).
+//
 // Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
 // (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.
 import { spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { drained } from "./drained.ts";
+import { endRunProcesses, type ProcessReader, RUN_PROCESSES } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
 
 export type RepeatArgs = { times: number; name: string };
@@ -91,8 +106,13 @@ export function stepsFor(cwd: string, name: string): string[] {
   }
 }
 
-/** Runs cucumber-js with the step definitions `c` names and `args`, and gives back its exit code and its output. */
-function cucumber(c: Cucumber, args: string[]): Promise<{ code: number | null; output: string }> {
+/**
+ * Runs cucumber-js with the step definitions `c` names and `args`, and gives back its exit code and its output. It
+ * settles `until` cucumber-js has exited and its output has drained, or its output has closed, however long that takes.
+ * A run of a scenario takes "exit", as a process it left running may hold the output open until the sweep kills it.
+ * The dry run starts no such process and needs the whole report, so it takes "close".
+ */
+function cucumber(c: Cucumber, args: string[], until: "exit" | "close"): Promise<{ code: number | null; output: string }> {
   const imports = (c.steps ?? [ALL_STEPS]).flatMap((f) => ["--import", f]);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [c.bin, ...imports, ...args], { cwd: c.cwd, env: c.env, stdio: ["ignore", "pipe", "pipe"] });
@@ -100,13 +120,17 @@ function cucumber(c: Cucumber, args: string[]): Promise<{ code: number | null; o
     child.stdout.on("data", (b: Buffer) => out.push(b));
     child.stderr.on("data", (b: Buffer) => out.push(b));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code, output: Buffer.concat(out).toString() }));
+    child.on(until, (code: number | null) => {
+      const settle = () => resolve({ code, output: Buffer.concat(out).toString() });
+      if (until === "close") settle();
+      else drained(child).then(settle, reject);
+    });
   });
 }
 
 /** How many scenarios, an outline's examples each counted, have exactly this name. A dry run, so nothing runs. The report holds a pickle for every scenario parsed, but a test case only for each one the name selects. */
 export async function countScenarios(c: Cucumber, name: string): Promise<number> {
-  const r = await cucumber(c, ["--dry-run", "--name", exactName(name), "--format", "message"]);
+  const r = await cucumber(c, ["--dry-run", "--name", exactName(name), "--format", "message"], "close");
   if (r.code !== 0) throw new Error(`cucumber-js couldn't list the scenarios:\n${r.output}`);
   return r.output.split("\n").filter((line) => line.startsWith('{"testCase":')).length;
 }
@@ -120,10 +144,40 @@ export function runArgs(name: string): string[] {
   return ["--name", exactName(name), "--force-exit"];
 }
 
-/** One run of the scenario. It passes when cucumber-js exits 0. */
-export async function runScenario(c: Cucumber, name: string): Promise<RunResult> {
-  const r = await cucumber(c, runArgs(name));
-  return { passed: r.code === 0, output: r.output };
+/**
+ * Runs `fn` with `env` naming a directory of its own in RUN_PROCESSES, where the processes its scenarios start are
+ * listed. Once `fn` has settled, however it settled, kills every process still listed and waits until each is gone, up to
+ * `waitMs`, or KILL_MS when unset.
+ * Gives `fn`'s value and the process ids of any still running when it gave up on them. Writes to `write`, stderr when
+ * unset, why it skipped each listed process and which it left running because their start time couldn't be read.
+ */
+export async function sweepingRun<T>(
+  env: NodeJS.ProcessEnv,
+  fn: (env: NodeJS.ProcessEnv) => Promise<T>,
+  o: { waitMs?: number; reader?: ProcessReader; write?: (text: string) => void } = {},
+): Promise<{ value: T; left: number[] }> {
+  const write = o.write ?? ((text: string) => void process.stderr.write(text));
+  const listed = mkdtempSync(join(tmpdir(), "bdd-repeat-processes-"));
+  const ran = await fn({ ...env, [RUN_PROCESSES]: listed }).then((value) => ({ value }), (error: unknown) => ({ error }));
+  const { left, unread } = await endRunProcesses(listed, { waitMs: o.waitMs, reader: o.reader, log: (line) => write(`bdd:repeat: ${line}`) });
+  for (const pid of unread) write(`bdd:repeat: left process ${pid} running, as its start time couldn't be read to tell it's the one the run started\n`);
+  if ("error" in ran) throw ran.error;
+  return { value: ran.value, left };
+}
+
+/**
+ * What a run came to, from cucumber-js's exit code and output and the processes the sweep gave up on. It passes when
+ * cucumber-js exits 0 and nothing it started is `left` running, as `npm run bdd` fails when it leaves a BFF (#1180).
+ */
+export function runResult(r: { code: number | null; output: string }, left: number[]): RunResult {
+  if (left.length === 0) return { passed: r.code === 0, output: r.output };
+  return { passed: false, output: `${r.output}\nbdd:repeat: processes ${left.join(", ")} the run started were still running when it gave up on them\n` };
+}
+
+/** One run of the scenario, and the sweep of the processes it started, which waits up to `waitMs` for them to go, or KILL_MS when unset. */
+export async function runScenario(c: Cucumber, name: string, o: { waitMs?: number } = {}): Promise<RunResult> {
+  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name), "exit"), { waitMs: o.waitMs });
+  return runResult(value, left);
 }
 
 /** The script: exits 0 only when the scenario exists and every run of it passed. */

@@ -206,6 +206,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
   },
   {
+    file: "features/steps/pbi-721.steps.ts",
+    reason: "It checks that `npm run bdd:repeat` itself sweeps the BFFs each repeat leaves running, so it starts that script against a practice project and kills its cucumber-js mid-repeat; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
     file: "features/steps/pbi-726.steps.ts",
     reason: "It checks `npm run coverage` itself, which starts scripts/bdd.ts under coverage (src/coverage/run.ts), so it has to start that script.",
   },
