@@ -1892,6 +1892,26 @@ describe("cell API", dbTest, () => {
       });
     }
 
+    for (const next of ["address", "open-pr", "pr-review"]) {
+      test(`/changes hands ${next} the note beside its CI wait, and a wait that ends unread hands it on`, async () => {
+        const cell = await claimed(next);
+        const waits = async (attempt: number, carry: object | null) => {
+          await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, $2, $3, 'stopped', $4, clock_timestamp())",
+            [cell.runId, next, attempt, carry && JSON.stringify(carry)]);
+          await db.pool.query("insert into event (item_id, actor, actor_id, kind, payload) values ($1, 'system', 'scheduler', 'transition', $2)",
+            [cell.itemId, JSON.stringify({ event: "ci_pending", stageId: next, attempt, sha: "a".repeat(40), since: at.toISOString() })]);
+        };
+        await waits(1, null);
+        await decided(cell, "changes");
+        const retry = { stageId: next, tried: 0, findings: [turnedDownFinding(note, true)] };
+        const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+        assert.equal(body.ciWait.sha, "a".repeat(40));
+        assert.deepEqual(body.retry, retry);
+        await waits(2, { tried: 0, findings: retry.findings });
+        assert.deepEqual(await retryOf(cell), retry);
+      });
+    }
+
     for (const next of ["address", "pr-review"]) {
       test(`/changes on a held request Green sent hands the note to ${next}, not to Green`, async () => {
         const cell = await claimed(next);

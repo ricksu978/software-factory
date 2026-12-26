@@ -3127,6 +3127,12 @@ stateDiagram-v2
 
       and a failure goes back to stage 5.
 
+      A claim that also carries findings, such as the Product Owner's note on a merge's turned-down request, is different:
+
+      at address and open-pr the stage's agent runs on them before CI is read,
+
+      and at pr-review a claim that ends on running CI before the review hands them to the next one (PBI 840).
+
       Address doesn't pass on that CI read while a trusted person's comment left since the attempt that pushed is unanswered (#808).
 
       The stopped report names each open thread its attempt read and left open, with the thread's comment count,

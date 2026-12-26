@@ -623,6 +623,9 @@ A task that touches one of them follows this section and does not restate it.
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
+   When `/context` also hands `retry` findings for address or open-pr,
+   such as the note on a merge's turned-down request,
+   the stage's agent runs on them first, and CI is read on the head it leaves (PBI 840).
    Address's `ciPending` also names `seen`,
    each line thread its attempt read and left open, with the thread's trusted comment count then,
    plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).
@@ -10252,6 +10255,8 @@ from spec §6 rows 1 to 7:
       until an attempt at another stage has started since the decision (PBI 840).
       At pr-review the PR reviewer and its addresser both read it,
       and a pass back to green before the review hands it to Green.
+      A claim there that ends on running CI before the review reports it as its `retryCarry`,
+      so the next claim still gets it.
       It goes in front of any findings the claim already carries,
       whose spent tries stay spent.
       Approve clears a note still held on a `merge` attempt,

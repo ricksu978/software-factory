@@ -1204,6 +1204,59 @@ describe("runCell", () => {
       });
     }
 
+    describe("a claim that takes up a CI wait with the owner's note on a turned-down request", () => {
+      const NOTE = "Their note: keep the old step";
+      const waiting = (nextStage: string, o: Parameters<typeof harness>[0] = {}) => {
+        const h = harness({ nextStage, ...o });
+        h.deps.ctx.prNumber = 7;
+        h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null });
+        const sha = git(h.origin, "rev-parse", BRANCH);
+        h.deps.ctx.ciWait = { stageId: nextStage, sha, since: new Date().toISOString(), seen: {} };
+        h.deps.ctx.retry = { stageId: nextStage, tried: 0, findings: [NOTE] };
+        return { h, sha };
+      };
+      const readers = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.prompt.includes(NOTE)).map((a) => a.stage);
+
+      for (const nextStage of ["address", "open-pr", "pr-review"]) {
+        test(`at ${nextStage}, that stage's agent reads the note before the PR is handed over`, async () => {
+          const { h } = waiting(nextStage);
+          assert.equal(await h.run(), "done");
+          assert.ok(readers(h).includes(nextStage as never), "the stage's agent didn't read the note");
+        });
+      }
+
+      for (const nextStage of ["address", "open-pr"]) {
+        test(`at ${nextStage}, the note is read even when CI on the waited commit still runs, and the wait keeps its start`, async () => {
+          const { h, sha } = waiting(nextStage);
+          h.deps.ctx.ciWait!.since = new Date(Date.now() - 60_000).toISOString();
+          h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+          assert.equal(await h.run(), "stopped");
+          assert.deepEqual(readers(h), [nextStage]);
+          const stop = h.calls.filter((c) => c.route === "/stage" && c.body.status === "stopped").at(-1)!.body;
+          assert.deepEqual([stop.ciPending.sha, stop.ciPending.since, stop.retryCarry], [sha, h.deps.ctx.ciWait!.since, undefined]);
+        });
+      }
+
+      test("at pr-review, CI still running before the review hands the note to the next claim", async () => {
+        const { h } = waiting("pr-review");
+        h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+        assert.equal(await h.run(), "stopped");
+        assert.deepEqual(readers(h), []);
+        const stop = h.calls.filter((c) => c.route === "/stage" && c.body.status === "stopped").at(-1)!.body;
+        assert.deepEqual(stop.retryCarry, { tried: 0, findings: [NOTE] });
+      });
+
+      test("address still resolves the threads the waiting claim fixed, without briefing them again", async () => {
+        const { h } = waiting("address", { ctx: { trustedComments: [ownerComment] } });
+        const id = ownerComment.threadId;
+        h.deps.ctx.ciWait = { ...h.deps.ctx.ciWait!, fixed: { [id]: 1 }, seen: { [id]: 1 } };
+        assert.equal(await h.run(), "done");
+        const told = h.agentCalls.find((a) => a.stage === "address")!.prompt;
+        assert.ok(told.includes(NOTE) && !told.includes(ownerComment.body));
+        assert.ok(h.calls.some((c) => c.route === "/repo/resolveThread" && JSON.stringify(c.body).includes(id)), "the fixed thread stays open");
+      });
+    });
+
     test("a clean merge that changes a locked file asks too, naming main's own change", async () => {
       const h = harness({ nextStage: "open-pr" });
       mainChanges(h);

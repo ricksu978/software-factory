@@ -109,7 +109,8 @@ export type CellContext = {
   gateRuns?: GateRun[];
   /**
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
-   * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
+   * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again,
+   * unless `retry` holds findings for address or open-pr: its agent runs on those first (PBI 840).
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
    * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each thread its attempt read and left open, with
    * the thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
@@ -3464,7 +3465,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 807: with a `ci:` line in the Definition of Done, open-pr reads CI before its Definition of Done check, so a
     // claim that ended on that CI checked nothing and opened no PR. Its next claim runs open-pr again, from that CI read.
     const waited = takeWait("open-pr");
-    if (waited && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
+    // PBI 840: a claim that carries findings too, as the Product Owner's note on a merge's turned-down request, runs
+    // Open PR's agent on them before it reads that CI, so the PR isn't handed over with them unread.
+    const unread = carry?.stageId === "open-pr" && carry.findings.length > 0;
+    if (waited && ctx.prNumber !== null && !gateChecks.length) {
+      if (!unread) return openPrAfterCi(ctx.prNumber, waited);
+      opened = prOf(ctx.prNumber);
+    }
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
     const known = failedHeads.get(await git.head());
@@ -3596,7 +3603,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     prSummary = pr.summary;
     await rejecting(api.pr({ prNumber: pr.number, prUrl: pr.url }), () => `its report of PR #${pr.number}`, { stageId: "open-pr" });
     opened = { number: pr.number, url: pr.url, summary: pr.summary, risk };
-    return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head));
+    return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head, waited?.sha === head ? waited.since : undefined));
   };
 
   // What open-pr does with CI on the head it pushed: a failure goes back to Green, and a pass hands the PR on.
@@ -3736,8 +3743,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
     // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
     const waited = takeWait("pr-review");
+    // PBI 840: a claim that ends on running CI before the review hands the carried findings to the next claim, unread.
+    const keepUnread = (e: unknown): never => {
+      if (e instanceof CiRunning && current && carriedFindings.length) current.retryCarry = { tried: 0, findings: carriedFindings };
+      throw e;
+    };
     if (waited) {
-      const { sha, ci } = await ciAfterWait(waited);
+      const { sha, ci } = await ciAfterWait(waited).catch(keepUnread);
       const back = await afterFixCi(sha, ci, attempt);
       if (back) return unreviewed(back);
     }
@@ -3751,7 +3763,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const held = await holdFailingPush(async (failed) => failed);
       if (held.length) return unreviewed(await failOn(held));
       const merged = await push();
-      const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
+      const back = await afterFixCi(merged, await readCi(merged).catch(keepUnread), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
       if (back) return unreviewed(back);
     }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
@@ -4058,7 +4070,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // since this cell can't tell whether that claim's agent changed it. A pass resolves the threads that claim's
     // addresser marked fixed, as it would have had CI passed within it, each against its comment count then, so one a
     // reviewer replied in since stays open.
+    // PBI 840: a claim that carries findings too, as the Product Owner's note on a merge's turned-down request, runs the
+    // addresser on them first, and reads CI on the head it leaves.
     let waited = takeWait("address");
+    const waitedOn = waited;
     let fixedCounts: Record<string, number> | undefined;
     // The comments the addresser's brief holds: every trusted one, or after a wait only those left unanswered (#808).
     let briefed = comments;
@@ -4070,10 +4085,35 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const trustedCount = (id: string) => comments.filter((c) => c.threadId === id).length;
     // #725: the CI failure on the head an `unread` wait read, which the addresser's brief names beside the review.
     let ciOwed: string[] = [];
+    // Takes up what the earlier claim's addresser left: the threads it fixed, and those with a comment no addresser has
+    // read, which are returned.
+    //
+    // #808: a trusted person may have commented while CI ran. A thread open now that the earlier attempt didn't
+    // read, or one that gained a trusted comment since, its reply counted, holds a comment no addresser has read.
+    // A comment from someone off the allowlist is never counted, so it runs nothing. Address doesn't pass with it unanswered: the addresser answers those threads in this
+    // attempt, and the threads the earlier claim fixed are resolved with its answers once CI passes. A summary
+    // comes back every round, so only threads count; a new review reaches address through the poller. A wait
+    // reported without `seen` predates it and passes as before.
+    // #725: a wait that says `unread` came before any addresser read the review, so every trusted comment is
+    // fresh, a review summary included, as on a claim that had no wait.
+    const takeUpThreads = (w: NonNullable<typeof waited>): Set<string> => {
+      // A thread a person resolved since is gone from this claim's comments, and needs nothing.
+      fixed = new Set(Object.keys(w.fixed ?? {}).filter((id) => byThread.has(id)));
+      const seen = w.seen;
+      const fresh = w.unread ? new Set(comments.map((c) => c.threadId))
+        : seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || trustedCount(c.threadId) > seen[c.threadId]))
+        .map((c) => c.threadId)) : new Set<string>();
+      carried = new Set([...fixed].filter((id) => !fresh.has(id)));
+      briefed = comments.filter((c) => fresh.has(c.threadId));
+      return fresh;
+    };
     const findings = await attempts("address", retriesOf("address") + 1, async (attempt, last) => {
       const w = waited;
       waited = null;
-      if (w) {
+      if (w && last.length) {
+        takeUpThreads(w);
+        note(`The claim carried findings no addresser had read, so address ran the PR addresser on them before it read CI on the commit an earlier claim waited on, ${w.sha}.`);
+      } else if (w) {
         // CI still running ends this claim too, and the next one resolves the same threads.
         pendingFixed = w.fixed ?? null;
         pendingSeen = w.seen ?? null;
@@ -4097,24 +4137,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           briefed = comments;
           note(`CI on ${sha} failed before any addresser read the review, so address ran the PR addresser on the review and the failure.`);
         } else {
-          // A thread a person resolved since is gone from this claim's comments, and needs nothing.
-          fixed = new Set(Object.keys(w.fixed ?? {}).filter((id) => byThread.has(id)));
+          const fresh = takeUpThreads(w);
           fixedCounts = w.fixed;
-          // #808: a trusted person may have commented while CI ran. A thread open now that the earlier attempt didn't
-          // read, or one that gained a trusted comment since, its reply counted, holds a comment no addresser has read.
-          // A comment from someone off the allowlist is never counted, so it runs nothing. Address doesn't pass with it unanswered: the addresser answers those threads in this
-          // attempt, and the threads the earlier claim fixed are resolved with its answers once CI passes. A summary
-          // comes back every round, so only threads count; a new review reaches address through the poller. A wait
-          // reported without `seen` predates it and passes as before.
-          // #725: a wait that says `unread` came before any addresser read the review, so every trusted comment is
-          // fresh, a review summary included, as on a claim that had no wait.
-          const seen = w.seen;
-          const fresh = w.unread ? new Set(comments.map((c) => c.threadId))
-            : seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || trustedCount(c.threadId) > seen[c.threadId]))
-            .map((c) => c.threadId)) : new Set<string>();
           if (!fresh.size) return freshDod("address", attempt);
-          carried = new Set([...fixed].filter((id) => !fresh.has(id)));
-          briefed = comments.filter((c) => fresh.has(c.threadId));
           note(w.unread ? `CI on ${sha} had finished, so address ran the PR addresser on the review, which no addresser had read yet.`
             : `A trusted person commented while CI on ${sha} ran, so address ran the PR addresser again on ${fresh.size === 1 ? "that thread" : `those ${fresh.size} threads`}.`);
         }
@@ -4273,7 +4298,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // hasn't passed on the fix: the stopped report hands the fixed threads to the next claim, each with its comment
         // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
         keptNote(head);
-        const ci = await readCi(head).catch(async (e: unknown) => {
+        const ci = await readCi(head, waitedOn?.sha === head ? waitedOn.since : undefined).catch(async (e: unknown) => {
           // A re-run still pending at the cap ends the claim with a pending-CI question: the next claim takes up that
           // wait, so it needs the replies posted and the fixed and seen threads handed on as for a claim that ended.
           if (e instanceof CiRunning || e instanceof PendingCi) {
