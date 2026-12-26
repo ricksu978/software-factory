@@ -9,9 +9,9 @@
 //   stage reported passed; the highest attempt per stage; the tries and findings Red's failed attempt left when its
 //   claim ended before a retry (`retry`); the newest answer as the claim's decision; and #1102's `answered`, which
 //   src/core/answered-question.ts, the code the cell API runs, picks from the run's questions and its ended attempts.
-// - Red's question. The engine has no way for Red to ask one in its own words, so "Red stopped item 482 with the
-//   question <q>" is a claim of the event log as the cell would have reported it: a red attempt started and ended
-//   failed, and the item `blocked` with the question.
+// - Red's question. These scenarios are about the claims after the answer, so "Red stopped item 482 with the question
+//   <q>" writes the question straight into the event log, as the cell would have reported it: a red attempt started and
+//   ended failed, and the item `blocked` with the question. How Red asks one is covered by #820's own tests.
 // - A scripted Red agent on PBI 18's. An attempt that fails leaves one of the item's scenarios passing, which Red's gate
 //   turns down. "A restart was being prepared", and a claim that "ends before Green", make the lease say `restarting`
 //   once Red's agent has run, so the engine ends the claim at its next attempt or stage boundary.
