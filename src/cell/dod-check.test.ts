@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { parseCriteria, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
-import { checkDefinitionOfDone, ciGateBriefNote, gateCover, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
+import { checkDefinitionOfDone, ciGateBriefNote, gateCover, gateLines, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -212,6 +212,13 @@ describe("gateNote", () => {
     assert.match(n, /Don't run the full suite/);
     assert.ok(n.includes(`\`npm run bdd -- --tags "not @local" --tags "@pbi-7 and @ac-1"\``), n);
     assert.match(n, /single test files/);
+  });
+  test("names no lint command for a repo that sets none, here and in the gate's lines (#918)", () => {
+    const noLint = { ...g, commands: g.commands.slice(0, 2) };
+    for (const run of [noLint, { ...noLint, ci: [{ name: "ci", url: "https://ci/1" }] }]) {
+      assert.doesNotMatch(gateNote(run, "@pbi-7"), /undefined|lint/);
+      assert.deepEqual(gateLines(run).map((l) => l.line), ["bdd.run", "commands.test"]);
+    }
   });
   test("is empty with no gate run", () => {
     assert.equal(gateNote(null, "@pbi-7"), "");

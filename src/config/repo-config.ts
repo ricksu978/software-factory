@@ -12,7 +12,10 @@ export type RepoConfig = {
   bdd: { parse: string; run: string; report: string };
   /** `setup` installs the repo's dependencies in a fresh checkout. The engine runs it before any stage. */
   commands: {
-    test: string; lint: string; setup?: string;
+    test: string;
+    /** #918: left out, Green's gate runs no lint command and no brief names one. */
+    lint?: string;
+    setup?: string;
     /**
      * PBI 1076: `setup_cache`, the folder, relative to the cell user's home, the repo's package manager keeps its
      * cache in, such as `.npm`. A starting cell copies the worker's filled cache for the repo into it before `setup`
@@ -95,12 +98,12 @@ function webTools(doc: Record<string, unknown>): WebTool[] {
   return list as WebTool[];
 }
 
-/** `commands.setup` may be left out, but a present one must be a command. */
-function setup(doc: Record<string, unknown>): { setup?: string } {
-  const v = (doc.commands as Record<string, unknown> | undefined)?.setup;
+/** `commands.lint` (#918) and `commands.setup` may be left out, but a present one must be a command. */
+function optionalCommand<K extends "lint" | "setup">(doc: Record<string, unknown>, key: K): { [P in K]?: string } {
+  const v = (doc.commands as Record<string, unknown> | undefined)?.[key];
   if (v === undefined) return {};
-  if (typeof v !== "string" || v.trim() === "") throw new ConfigError("commands.setup");
-  return { setup: v };
+  if (typeof v !== "string" || v.trim() === "") throw new ConfigError(`commands.${key}`);
+  return { [key]: v } as { [P in K]?: string };
 }
 
 /**
@@ -252,7 +255,7 @@ export function parseRepoConfig(yamlText: string | null): RepoConfig {
     reviewers: strings(d, "reviewers"),
     webTools: webTools(d),
     bdd: section(d, "bdd", ["parse", "run", "report"] as const),
-    commands: { ...section(d, "commands", ["test", "lint"] as const), ...setup(d), ...setupCache(d) },
+    commands: { ...section(d, "commands", ["test"] as const), ...optionalCommand(d, "lint"), ...optionalCommand(d, "setup"), ...setupCache(d) },
     failedRecheckHours: recheckHours(d),
     commandTimeoutMinutes: commandTimeout(d),
     liveEvidenceHours: liveEvidence(d),

@@ -2183,6 +2183,54 @@ describe("runCell", () => {
     assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed" && c.body.answeredAt), "the passed merge names the answer");
   });
 
+  // #918: the conflict pass runs after the repo's setup, briefed with the repo's own commands.
+  const resolves: Script = (a, stage) => {
+    if (stage !== "merge") return;
+    writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+    git(a.cwd, "add", "-A");
+    git(a.cwd, "commit", "-q", "--no-edit");
+  };
+  const mergeBrief = (h: ReturnType<typeof harness>) => h.agentCalls.find((a) => a.stage === "merge")!.prompt;
+
+  test("setup runs before the conflict pass and again after it, with the package cache copied once (#918)", async () => {
+    const order: string[] = [];
+    const h = harness({ nextStage: "open-pr", conflict: true, script: (a, stage) => { if (stage === "merge") order.push("pass"); return resolves(a, stage); } });
+    const cache = join(h.root, "cache");
+    mkdirSync(cache);
+    writeFileSync(join(cache, "pkg"), "x");
+    Object.assign(h.deps, { home: join(h.root, "home"), setupCache: cache, copyCache: async () => void order.push("cache") });
+    Object.assign(h.deps.config.commands, { setup: "install-tools", setupCache: ".npm" });
+    h.deps.shell = async (command, cwd, limitMs, signal) => {
+      if (command !== "install-tools") return sh(command, cwd, limitMs, signal);
+      order.push("setup");
+      return { code: 0, out: "", all: "" };
+    };
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(order, ["cache", "setup", "pass", "setup"]);
+    assert.doesNotMatch(mergeBrief(h), /commands\.setup/, "a setup that passed needs no word in the brief");
+  });
+
+  test("a setup that fails before the conflict pass is told to the agent, and one that still fails after it blocks (#918)", async () => {
+    const h = harness({ nextStage: "open-pr", conflict: true, script: resolves });
+    h.deps.config.commands.setup = "echo no registry >&2; exit 3";
+    assert.equal(await h.run(), "waiting");
+    assert.match(mergeBrief(h), /commands\.setup exited 3: no registry/);
+    assert.match(h.transitions().at(-1)!.question.body, /commands\.setup exited 3: no registry/);
+  });
+
+  test("Green's gate runs no lint command for a repo that sets none (#918)", async () => {
+    const h = harness({ nextStage: "green" });
+    delete h.deps.config.commands.lint;
+    const ran: string[] = [];
+    h.deps.shell = async (command, cwd, limitMs, signal) => (ran.push(command), sh(command, cwd, limitMs, signal));
+    assert.equal(await h.run(), "done");
+    assert.ok(ran.includes(h.deps.config.commands.test));
+    assert.ok(ran.every((c) => typeof c === "string"), "every command run is one the repo sets");
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+    assert.deepEqual(passed.gate.map((g: any) => g.line), ["bdd.run", "commands.test"]);
+    assert.equal(passed.gateRun.commands.length, 2);
+  });
+
   test("address's next claim answers a person's reply in a thread the earlier claim answered (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const since = new Date().toISOString();

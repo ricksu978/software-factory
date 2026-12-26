@@ -381,7 +381,7 @@ export const pbi399 = {
     const m = mine(world);
     const c = parseRepoConfig(yaml);
     m.own = yaml;
-    m.parse = c.bdd.parse; m.bddRun = c.bdd.run; m.test = c.commands.test; m.lint = c.commands.lint;
+    m.parse = c.bdd.parse; m.bddRun = c.bdd.run; m.test = c.commands.test; assert.ok(c.commands.lint, "the config sets commands.lint"); m.lint = c.commands.lint;
     const inner = timedShell(m);
     cell(world).deps = { ...cell(world).deps, shell: (command: string, cwd: string, limitMs: number) =>
       inner(/^\s*npm\s/.test(command) ? command : `PBI399_AS='${key(command)}' npm`, cwd, limitMs) };

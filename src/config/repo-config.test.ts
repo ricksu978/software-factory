@@ -21,6 +21,12 @@ describe("parseRepoConfig", () => {
     assert.throws(() => parseRepoConfig(valid.replace("lint: npm run lint", "lint: ''")), (e: unknown) => e instanceof ConfigError && e.key === "commands.lint");
   });
 
+  test("commands.lint may be left out, and commands.test may not (#918)", () => {
+    const c = parseRepoConfig(valid.replace("  lint: npm run lint\n", ""));
+    assert.deepEqual(c.commands, { test: "npm test" });
+    assert.throws(() => parseRepoConfig(valid.replace("  test: npm test\n", "")), (e: unknown) => e instanceof ConfigError && e.key === "commands.test");
+  });
+
   test("broken YAML is a ConfigError, not a crash", () => {
     assert.throws(() => parseRepoConfig("bdd: [unclosed"), ConfigError);
   });

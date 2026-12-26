@@ -901,7 +901,7 @@ function suiteNote(found: SuitePassed, sha: string, bddRun: string, tag: string,
     `The full suite passed in Green's gate on CI${words.inThisRun || ` at ${short}`}: ${ciPassed(found.gate)}.`,
     dont,
   ] : "gate" in found ? [
-    `The full suite passed in Green's gate at ${short}${words.inThisRun}: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and \`${found.gate.commands[1]}\` and \`${found.gate.commands[2]}\` passed there too.`,
+    `The full suite passed in Green's gate at ${short}${words.inThisRun}: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and ${namedCommands(found.gate.commands.slice(1))} passed there too.`,
     dont,
   ] : [
     `The full suite passed in the CI check "${found.check.name}" at ${short}, which Definition of Done line ${found.line} names: ${found.check.url}`,
@@ -1200,11 +1200,12 @@ const ciPassed = (g: GateRun) => (g.ci ?? []).map((c) => `the CI check "${c.name
 /**
  * The verdict a passed Green attempt reports for each line of its gate (PBI 550): `bdd.run`, `commands.test` and
  * `commands.lint`, each passed, with a reason that names where it ran: in the cell, or in CI with the check's name and URL.
+ * A repo that sets no `commands.lint` has no line for it (#918).
  */
 export function gateLines(g: GateRun): GateLine[] {
   const short = g.sha.slice(0, 7);
-  return (["bdd.run", "commands.test", "commands.lint"] as const).map((line, i) => {
-    const command = g.commands[i] ?? "";
+  return (["bdd.run", "commands.test", "commands.lint"] as const).slice(0, g.commands.length).map((line, i) => {
+    const command = g.commands[i];
     const reason = g.ci ? `CI ran \`${command}\` in place of the cell: ${ciPassed(g)}.`
       : i === 0 ? `\`${command}\` ran in the cell at ${short}, with ${g.passed} scenarios passed and ${g.failed} failed.`
         : `\`${command}\` exited 0 in the cell at ${short}.`;
@@ -1294,18 +1295,24 @@ const gateReason = (g: GateRun, covered: string[]) => g.ci
   ? `CI ran ${covered.map((c) => `\`${c}\``).join(" and ")} for Green's gate: ${ciPassed(g)}.`
   : `Green's gate passed ${covered.map((c) => `\`${c}\``).join(" and ")} at ${g.sha.slice(0, 7)} with ${g.passed} scenarios passed and ${g.failed} failed.`;
 
+/** `commands` in a sentence, each in backticks: "`a`, `b` and `c`". */
+function namedCommands(commands: string[]): string {
+  const named = commands.map((c) => `\`${c}\``);
+  return named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named.join("");
+}
+
 /**
  * The self-reviewer's note on Green's gate run (PBI 389): where the full suite passed, so the reviewer runs none, and how
  * to run a single scenario with the repo's `bdd.run` and a further tag filter. Empty with no gate run in this claim.
  */
 export function gateNote(g: GateRun | null, tag: string): string {
   if (!g) return "";
-  const [bddRun, test, lint] = g.commands;
+  const [bddRun, ...others] = g.commands;
   const short = g.sha.slice(0, 7);
   return [
     "## Green's gate",
-    g.ci ? `The full suite passed in CI for Green's gate at ${short}, in place of \`${bddRun}\`, \`${test}\` and \`${lint}\` in the cell: ${ciPassed(g)}.`
-      : `The full suite passed in Green's gate at ${short}: \`${bddRun}\` reported ${g.passed} scenarios passed and ${g.failed} failed, and \`${test}\` and \`${lint}\` passed there too.`,
+    g.ci ? `The full suite passed in CI for Green's gate at ${short}, in place of ${namedCommands(g.commands)} in the cell: ${ciPassed(g)}.`
+      : `The full suite passed in Green's gate at ${short}: \`${bddRun}\` reported ${g.passed} scenarios passed and ${g.failed} failed, and ${namedCommands(others)} passed there too.`,
     "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
     `To check a finding, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${bddRun} --tags "${tag} and @ac-1"\`.`,
     "You may also run single test files to check a finding.",
@@ -1320,13 +1327,34 @@ export function gateNote(g: GateRun | null, tag: string): string {
  */
 export function ciGateBriefNote(checks: string[], commands: string[]): string {
   if (!checks.length) return "";
-  const named = commands.map((c) => `\`${c}\``);
-  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named.join("");
+  const list = namedCommands(commands);
   const check = checks.map((n) => `"${n}"`).join(" or ");
   return [
     `CI runs ${list} on your commit after you hand over: the Definition of Done names the CI check ${check}, so Green's gate leaves them to CI and the cell doesn't run them. The suite must still pass there: a scenario CI finds failing elsewhere comes back on your next claim, named as CI reported it.`,
     "Run only the scenarios and unit tests your change touches, not the full suite: CI runs it, and a full run in the cell holds a WIP slot for a run CI repeats.",
   ].join("\n\n");
+}
+
+/**
+ * #918: the conflict pass's note on the repo's own test commands, so its agent doesn't guess at one, such as a bare
+ * `npm run bdd`, that drops the repo's tag filter and runs scenarios that can't pass in a cell. It names each command as
+ * the repo's config sets it and holds the agent to single scenarios and single test files. `setupFailed` says how
+ * `commands.setup` failed before the pass, as it can on a conflict in a file it reads, or is "" when it didn't.
+ */
+export function conflictCommandsNote(config: Pick<RepoConfig, "bdd" | "commands">, tag: string, setupFailed = ""): string {
+  const { test, lint } = config.commands;
+  return [
+    "## Checking your resolution",
+    ["The repo's .factory/config.yml sets these commands:", "",
+      `- \`bdd.run\`: \`${config.bdd.run}\``,
+      `- \`commands.test\`: \`${test}\``,
+      ...(lint === undefined ? [] : [`- \`commands.lint\`: \`${lint}\``])].join("\n"),
+    "Run only single scenarios or single test files to check your resolution.",
+    `Run a single scenario with bdd.run and a further \`--tags\` filter that picks it, such as \`${itemRun(config.bdd.run, `${tag} and @ac-1`)}\`.`,
+    "Never run the full suite, in one run or split into shards.",
+    "Never run a bare `npm run bdd`: without the repo's tag filter it runs scenarios that can't pass in this cell.",
+    setupFailed && `The cell ran the repo's setup before this pass and it failed, which a conflict in a file it reads can cause, so the tools these commands need may be missing. The cell runs it again once you've committed the merge.\n\n${setupFailed}`,
+  ].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -1530,6 +1558,8 @@ export function prBodySection(line: string): string | null {
 export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
 // #980: the worker prints this as it starts, the live evidence that address runs the PR addresser on a carried line.
 export const CARRIED_DOD_LINE = "worker: an address attempt that carries a failed Definition of Done line runs the PR addresser on it, and passes only once the line holds at its head (#980)";
+// #918: the worker prints this as it starts, the live evidence for a brief only a base merge that conflicts gives.
+export const CONFLICT_COMMANDS_LINE = "worker: a merge conflict pass runs after the repo's commands.setup, and its brief names the repo's own bdd.run, commands.test and commands.lint and forbids the full suite (#918)";
 
 /** #1139: whether a section the Definition of Done requires is the "Live evidence" one the factory reads after merge. */
 const isLiveEvidence = (section: string) => section.trim().toLowerCase() === "live evidence";
@@ -2962,8 +2992,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const cut = bddRunUnfinished(run, config.bdd.run, limitMinutes);
     const out = cut ? [cut, ...finishedFindings(classified, unfinishedRun(run.report)?.finished ?? classified.keys())] : greenGate(classified).findings;
     for (const k of ["test", "lint"] as const) {
-      const r = await exec(config.commands[k]);
-      if (r.code !== 0) out.push(failedRun(`commands.${k}`, config.commands[k], r));
+      const command = config.commands[k];
+      if (command === undefined) continue;
+      const r = await exec(command);
+      if (r.code !== 0) out.push(failedRun(`commands.${k}`, command, r));
     }
     if (out.length) return out;
     // PBI 389: the gate passed here, so the DoD check and self-review's brief take its run instead of the suite again.
@@ -2975,7 +3007,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     };
     return [];
   };
-  const gateCommands = () => [config.bdd.run, config.commands.test, config.commands.lint];
+  const gateCommands = () => [config.bdd.run, config.commands.test, ...(config.commands.lint === undefined ? [] : [config.commands.lint])];
 
   // PBI 550: the CI checks the Definition of Done names. With any, CI runs Green's gate on Green's pushed commit, so a
   // run of the full suite doesn't hold the cell and its WIP slot.
@@ -3436,9 +3468,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 754: a claim that began at Red, Green or Self-review with no PR open left the base unmerged. The PR is about to
     // open, so the base is merged now, as a claim at Open PR merges it, and setup runs again when the merge moved the head,
     // since the merge can change a lockfile.
-    if (!baseMerged && await mergeBase("open-pr") && config.commands.setup) {
-      const r = await exec(config.commands.setup);
-      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
+    if (!baseMerged && await mergeBase("open-pr")) {
+      const failed = await runSetup();
+      if (failed) throw new Blocked(failed);
     }
     // #1292: the findings the first attempt's brief holds, its carry's and the body's, which its `started` report names.
     const firstBriefed = [...new Set([...from.findings, ...heldBodyFindings])];
@@ -4323,6 +4355,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return resolved;
   };
 
+  // Runs the repo's `commands.setup`, and gives what it says when it fails, or "" when it passes or the repo sets none.
+  // PBI 1076: the repo's package cache goes into the cell user's home before the claim's first run, so setup installs from it.
+  let cacheCopied = false;
+  const runSetup = async (): Promise<string> => {
+    if (!cacheCopied) {
+      cacheCopied = true;
+      await startFromCache({ home: d.home, folder: config.commands.setupCache, volume: d.setupCache, copy: d.copyCache, log: d.log ?? ((l) => console.error(l)) });
+    }
+    if (!config.commands.setup) return "";
+    const r = await exec(config.commands.setup);
+    return r.code === 0 ? "" : failedRun("commands.setup", config.commands.setup, r);
+  };
+
   // Merges the base into the branch. A conflict gets one agent pass, then blocks with its paths. The pass is an
   // attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
   // the check after the pass merges the same commit again, so a base that moved while the agent worked doesn't block
@@ -4359,9 +4404,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       throw e;
     });
     if (conflict.length) {
+      // #918: the pass's commands need the repo's tools, so setup runs first. It can fail on a file that holds conflict
+      // markers, such as package.json, so a failure here goes in the brief: only the run after the merge blocks.
+      const setupFailed = await runSetup();
       await begin("merge");
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow(), lockedNote(), await commitNote()));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, conflictCommandsNote(config, tag, setupFailed), answeredNow(), lockedNote(), await commitNote()));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];
@@ -4451,13 +4499,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would
     // install them, so the first gate command would fail (PBI 105's open-pr exited 127). Setup runs after the merge,
-    // which can change a lockfile, and before any stage.
-    // PBI 1076: the repo's package cache goes into the cell user's home first, so setup installs from it.
-    await startFromCache({ home: d.home, folder: config.commands.setupCache, volume: d.setupCache, copy: d.copyCache, log: d.log ?? ((l) => console.error(l)) });
-    if (config.commands.setup) {
-      const r = await exec(config.commands.setup);
-      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
-    }
+    // which can change a lockfile, and before any stage. A conflict pass had a run of its own before it (#918).
+    const setupFailed = await runSetup();
+    if (setupFailed) throw new Blocked(setupFailed);
 
     const start = ctx.nextStage;
     let carried: string[] = ciOnHead ? backToGreen(ciOnHead) : [];

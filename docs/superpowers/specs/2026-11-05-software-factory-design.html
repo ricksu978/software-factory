@@ -7245,7 +7245,7 @@ commands:                       # what the SOP's cmd checks call
   setup: npm ci                 # optional: installs dependencies in each fresh checkout
   setup_cache: .npm # optional: the folder under the cell user's home that setup reads downloaded packages from
   test: npm test
-  lint: npm run lint
+  lint: npm run lint            # optional: a repo without one has no lint step in Green's gate
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
 command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
 live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence
@@ -9786,6 +9786,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
 
     A conflict the agent can't resolve goes to Needs input.
+
+    The conflict pass's brief names the repo's own bdd.run, with its tag filter, and its commands.test and commands.lint, as the run's pinned .factory/config.yml sets them.
+
+    It tells the agent to check its resolution with single scenarios, run with bdd.run and a --tags filter, or with single test files, and never with the full suite or a bare npm run bdd.
+
+    So a pass never runs the @local scenarios that need the owner's machine.
 
     The cell fetches the base once per claim,
 
