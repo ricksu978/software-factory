@@ -3101,6 +3101,28 @@ stateDiagram-v2
 
       and the freed WIP slot starts the next item.
 
+      Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
+
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
+
+      CI on the head that has finished starts the agent as before.
+
+      The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
+
+      An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
+
+      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+
+      So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
+
+      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again, unless a <code>dod.md</code> line names a <code>ci:</code> check, when Open PR's agent runs again (PBI 807).
+
+      The wait after Open PR's session counts from when the earlier claim began waiting on the commit,
+
+      unless the read before that session found no CI on it, when it counts afresh from the next read that finds CI still running.
+
+      At Open PR, a check that failed while another still runs counts as CI still running, in the read before its agent runs and in the agent's own reads.
+
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.
@@ -3267,6 +3289,8 @@ stateDiagram-v2
       The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
 
       and records that tier without classifying the change again.
+
+      A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
 
       The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
 
@@ -3596,6 +3620,8 @@ stateDiagram-v2
       and only a check still red after its re-run counts:
 
       a flaky check doesn't cost the item a claim, a base merge and a PR review round.
+
+      A check that passed on its re-run had a flaky first run, so each test that first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065).
 
       The re-run is recorded by run and sha with the cell's,
 
@@ -4034,6 +4060,8 @@ stateDiagram-v2
       and the pair as it is now is merged and checked instead.
 
       A failed check is re-run once on GitHub.
+
+      When that re-run passes, each test the first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065), and the merge goes on.
 
       A cancelled run proves nothing, so the poller has GitHub merge the same pair again, and the check runs on the new commit.
 
@@ -5127,6 +5155,24 @@ Feature: Export invoices to CSV
 
     and the guard's allowlist no longer names those files.
 
+    Tests that start a detached program open no console window on Windows, and leave no process running there (#1409).
+
+    Linux stops such a program and everything it started with one signal to its process group.
+
+    Windows has no process groups, and gives a detached program a console window of its own,
+
+    so there the program is started as any other is, and stopping it ends it with every process Windows finds under it by parent id.
+
+    That leaves out a Git Bash program that <code>sh</code> started in the background, which runs on until it ends by itself.
+
+    A test in <code>npm test</code> reads every <code>.ts</code>, <code>.mjs</code> and <code>.js</code> file under <code>src/</code> and <code>features/</code>,
+
+    the text of a program that a test writes and runs included,
+
+    and fails on each program started with <code>detached: true</code>, naming the file and the line,
+
+    unless a comment on that line says why.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,
@@ -5318,7 +5364,7 @@ Feature: Export invoices to CSV
 
     its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
-    A guard in a session of its own does the same once the pipe from the run's main process closes,
+    A guard in a session of its own, except on Windows (#1409), does the same once the pipe from the run's main process closes,
 
     so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
 
@@ -6433,11 +6479,9 @@ Feature: Export invoices to CSV
 
     so a checkout's file of that name can't replace it.
 
-    It reviews the one PR head its brief names against <code>pr-review.md</code>,
-
-    says for each open thread in its brief whether that head settles it,
-
-    and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    It reviews the one PR head its brief names against <code>pr-review.md</code>, together with the PR's title and body, which the stage reads through the cell API at the start of each round and puts in the brief as the PR's text to review, since the cell has no <code>gh</code>.
+    It says for each open thread in its brief whether that head settles it, and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    A round whose title and body can't be read fails its attempt with a message naming that read, rather than reviewing without them.
 
     An answer the stage can't read gets one restate before the item asks a person:
 
@@ -6470,6 +6514,11 @@ Feature: Export invoices to CSV
     while it may run a single scenario with the repo's tag filter, or a single test file, to check a finding.
 
     With no such result on record, the brief still tells it to run no full suite, since CI runs it on the PR's head (PBI 827).
+    The brief holds the PR's title and body word for word, read through the cell API's <code>GET /pr-text?pr=&lt;n&gt;</code>, so a person's edit between rounds reaches the next brief.
+    They sit in a fenced block, marked as the PR's title and body to review, whose fence is longer than any backtick run in them, and the brief says the cell has no <code>gh</code> and the title and body in the brief are the PR's.
+    The cell API answers a run's own PR only, and turns down any other PR, or a run with no PR, with a 400 before it asks the repo host.
+    A read that still fails after the client's retries fails the attempt before the reviewer is called.
+    One still refused for GitHub's rate limit on the last try stops the attempt instead, as any other call's refusal does (#1167), and spends no retry (PBI 838).
 
     The repo host posts its findings as one review at that commit,
 
@@ -7481,7 +7530,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A command still running at its limit is stopped,
 
-    with SIGTERM to its whole process group and SIGKILL 10 seconds later,
+    with SIGTERM to its whole process group and SIGKILL 10 seconds later, or on Windows by ending at once the command and every process found under it by parent id (#1409),
 
     and it fails with a finding that names the command and the limit and says the cell stopped it,
 
@@ -8084,6 +8133,55 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     on top of the formula.
 
     The formula's own penalty only shapes the number between those bounds.</li>
+
+    <li><b>Waiting on CI at address.</b>
+
+    The scheduler passes over an item it could claim at address while anything on its PR's head commit is unfinished (#725):
+
+    a check run queued or in progress, a commit status pending, a check suite that still runs between a workflow's jobs, or a check the rules of <code>main</code> require that hasn't reported yet.
+
+    That holds an item Queued by requested changes, by an address attempt that ended without finishing, by its own stage's wait on CI, or after a new push, and one whose question was answered.
+
+    Only the head commit counts, and a head on which nothing has reported and nothing is required holds nothing.
+
+    CI still running on a commit address waited on stops counting once the PR's head is read as a newer commit.
+
+    The wait keeps the repo's <code>ci_pending_minutes</code>, counted from when the item began waiting on the head it waits on now:
+
+    the transition or answer that let it be claimed, or its stage's recorded wait, for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
+
+    A claim handed back before it did any work keeps the wait it was in, so its transition doesn't restart the limit on the same head.
+    So does a claim past the limit that ends before an attempt gets past that wait, as when its cell fails to start, a restart ends it or its lease runs out.
+
+    While a run a person cancelled on the commit address waited on still reads cancelled, and that commit is still the head, the cancelled run's own hour holds the item instead, even when a required check never reported.
+
+    When only required checks that haven't reported are left on the head and its run reads cancelled, they neither hold the item nor lead to a pending-CI question, however the item came to wait: those checks can't report without a re-run, and a re-run counts as unfinished again.
+
+    Once the repo's <code>ci_pending_minutes</code> have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
+
+    so the cell takes it up as its CI wait, reads the head by the same rule, and asks the owner the pending-CI question, naming what is unfinished.
+
+    That holds for the commit address itself pushed and waited on, unless its run reads cancelled, when the cell asks about the cancelled run.
+
+    It holds for a head pushed during address's own CI wait too: the claim takes up the wait on that head, and keeps the threads the earlier attempt fixed and read.
+
+    The poller leaves this question open while a commit status on the head is pending or a required check hasn't reported, even when every check run has passed.
+
+    A person's answer to the pending-CI question lets the claim go past each pending commit status and each unreported required check the question named, for as long as that head is the PR's head.
+
+    A check run that still runs holds the head after the answer too, and a new head starts a new wait.
+
+    While GitHub reports that the PR conflicts with its base, a required check that hasn't reported holds nothing, since GitHub runs no <code>pull_request</code> workflow on such a PR until address merges the base and pushes.
+
+    When no addresser has read the review yet, the addresser is briefed on every trusted comment, a review summary included, once CI has finished.
+
+    When CI on the head failed, the addresser reads that review first, with the failure in its brief, before the run goes back to Green.
+
+    A repo host that can't be read for the head or its checks doesn't hold the item, save a read GitHub's rate limit refused, which does.
+
+    When only the base's rules can't be read, no check counts as required, and the check runs and commit statuses on the head still decide.
+
+    "Production Line" shows such an item as waiting on CI.</li>
 
   </ul>
 
@@ -12260,7 +12358,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       One row per commit a cell asked about,
 
-      which starts that commit's 10-minute clock for "no CI ran".</td></tr>
+      which starts that commit's 10-minute clock for "no CI ran".
+
+      The clock starts again, for every commit of the run, when the run's PR is first recorded,
+
+      since CI that runs only on <code>pull_request</code> starts once the PR is open (#701).</td></tr>
 
       <tr><td>event</td>
 

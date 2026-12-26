@@ -72,3 +72,15 @@ export function pendingCiAnswer(sha: string, outcome: "passed" | "failed"): stri
 export function pendingCiShaOf(body: string): string | null {
   return /^CI on ([0-9A-Za-z]+) stayed pending for \d+ minutes, so the cell stopped waiting\./.exec(body.trim())?.[1] ?? null;
 }
+
+/**
+ * #725: whether a pending-CI question's body names `name` among the checks still pending, as pendingCiQuestion quotes
+ * them. What follows the list, such as a note on a re-run, may quote other checks, so it isn't read.
+ */
+export function pendingCiNames(body: string, name: string): boolean {
+  if (pendingCiShaOf(body) === null) return false;
+  const from = body.indexOf(" still pending: ");
+  if (from < 0) return false;
+  const to = body.indexOf(". Look at why the check hasn't reported", from);
+  return body.slice(from, to < 0 ? undefined : to).includes(`"${name}"`);
+}

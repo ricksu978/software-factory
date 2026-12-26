@@ -14,7 +14,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { CLAIM_KEYS, claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
-import { ciWaits, waitingOnCi } from "../store/ci-wait.ts";
+import { ciWaits, overdueHeadWait, waitingOnCi } from "../store/ci-wait.ts";
 import { prGone } from "../store/pr-gone.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
@@ -1221,7 +1221,12 @@ async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } 
 async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
   const tx = d.claimTx ?? (<T>(fn: (c: pg.PoolClient) => Promise<T>) => withTx(d.pool, fn));
   return tx(async (c) => {
-    const claim = await claimNext(c, "scheduler", d.now, opts);
+    // #725: a claim at address whose wait on CI on its PR's head ran past the repo's cap records that wait, so the cell
+    // API hands it to the cell, which asks the owner about the pending CI.
+    const claim = await claimNext(c, "scheduler", d.now, { ...opts, claimDetail: async (c, id) => {
+      const w = await overdueHeadWait(c, d.repoHost, id, d.now);
+      return w ? { headWait: { sha: w.sha, since: w.since.toISOString() } } : {};
+    } });
     if (!claim) return null;
     const run = (await c.query<{ next_stage: string; config_sha: string | null; source_id: string; external_id: string }>(
       "select r.next_stage, r.config_sha, i.source_id, i.external_id from run r join item i on i.id = r.item_id where r.id = $1",

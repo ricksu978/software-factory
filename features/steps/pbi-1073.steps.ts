@@ -132,40 +132,56 @@ function recordCalls(world: object): void {
 }
 
 Before({ tags: "(@pbi-1073 or @pbi-1249) and @db", ...long }, async function () {
+  await begin(this);
+});
+
+/** Sets the scenario up on PBI 89's control plane, with the poller on its board and host. #1137's merge check scenarios begin so too. */
+async function begin(world: object): Promise<void> {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
-  await startControlPlane(this);
+  await startControlPlane(world);
   // The poller polls the control plane's board and repo host, so the cell API's context reads what it left.
-  const control = p89(this);
-  const poll = pollCtx(this);
+  const control = p89(world);
+  const poll = pollCtx(world);
   poll.fake = control.fake as never;
   poll.host = control.host as never;
   poll.sourceId = control.sourceId;
   await d.pool.query("insert into repo (host_adapter, url) values ('fake', $1) on conflict do nothing", [`https://github.com/${REPO}`]);
-  const w = this as Record<string, unknown>;
+  const w = world as Record<string, unknown>;
   // PBI 317's "PR <n>'s head is commit" moves the PR's head on the fake host.
   w.prHeadIs = (n: number, sha: string) => {
-    prOf(this, n).headSha = sha;
+    prOf(world, n).headSha = sha;
   };
-  addMergeCheckCalls(this);
-  recordCalls(this);
-});
+  addMergeCheckCalls(world);
+  recordCalls(world);
+}
 
-After({ tags: "(@pbi-1073 or @pbi-1249) and @db", ...long }, async function () {
-  const c = p89(this);
+async function end(world: object): Promise<void> {
+  const c = p89(world);
   await c.close?.();
   if (c.server) {
     c.server.closeAllConnections();
     await new Promise<void>((resolve) => c.server!.close(() => resolve()));
   }
+}
+
+After({ tags: "(@pbi-1073 or @pbi-1249) and @db", ...long }, async function () {
+  await end(this);
 });
 
-// The polls the Givens ran end where the scenario's first `When` begins.
+/** The polls the Givens ran end where the scenario's first `When` begins. */
+function markGivens(world: object, type: string | undefined): void {
+  const w = world as { pbi1073Given?: number };
+  if (type === "Action" && w.pbi1073Given === undefined) w.pbi1073Given = pollCtx(world).polls;
+}
+
 BeforeStep({ tags: "(@pbi-1073 or @pbi-1249) and @db" }, function ({ pickleStep }) {
-  const w = this as { pbi1073Given?: number };
-  if (pickleStep.type === "Action" && w.pbi1073Given === undefined) w.pbi1073Given = pollCtx(this).polls;
+  markGivens(this, pickleStep.type);
 });
+
+/** #1137's merge check scenarios run on this file's harness: its setup, its end and its count of the Givens' polls. */
+export const pbi1073 = { begin, end, markGivens };
 
 /** The calls the factory made while the scenario's `When` polls ran: those after the polls the Givens ran. */
 function callsSince(world: object, from: number): HostCall[] {
@@ -242,11 +258,13 @@ Given("GitHub would merge {string} into {string} as commit {string}", function (
 const PUSHED = `the factory has pushed commit "([^"]+)", the merge of "([^"]+)" into "([^"]+)", to the branch "([^"]+)"`;
 
 // One step for both: Cucumber ignores the keyword. Before a poll ran it's the setup, a push an earlier poll made, and
-// after, the outcome.
+// after, the outcome. #1137: once an item came back to InReview after the scenario's poll, it's the setup again, until
+// the next poll.
 Given(re(PUSHED), function (sha: string, head: string, base: string, branch: string) {
   const c = ctx(this);
   const h = host(this);
-  if ((this as { pbi1073Given?: number }).pbi1073Given === undefined) {
+  const w = this as { pbi1073Given?: number; pbi1137SetUpAgain?: boolean };
+  if (w.pbi1073Given === undefined || w.pbi1137SetUpAgain) {
     c.mergeAs.set(`${head}>${base}`, sha);
     c.merges.set(sha, { baseSha: base, headSha: head });
     h.branches.set(branchKey(branch), [base, sha]);

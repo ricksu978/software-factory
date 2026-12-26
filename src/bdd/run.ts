@@ -38,6 +38,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
+import { GROUPS } from "../core/process-group.ts";
 import { exitAfterCleanup, runCleanup } from "./cleanup.ts";
 import { drained } from "./drained.ts";
 import { RUN_PROCESSES, sweepRunProcesses } from "./scenario-processes.ts";
@@ -261,9 +262,9 @@ function writeRecord(cwd: string, record: MemoryRecord): MemoryRecord {
   return record;
 }
 
-/** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own, reading a pipe this process holds until it ends. */
+/** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own except on Windows, reading a pipe this process holds until it ends. */
 function startGuard(registry: string): ChildProcess {
-  const guard = spawn(process.execPath, [join(import.meta.dirname, "pg-guard.ts"), registry], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+  const guard = spawn(process.execPath, [join(import.meta.dirname, "pg-guard.ts"), registry], { detached: GROUPS, stdio: ["pipe", "ignore", "ignore"] });
   guard.on("error", () => undefined);
   guard.unref();
   (guard.stdin as unknown as { unref?: () => void } | null)?.unref?.();

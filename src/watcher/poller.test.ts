@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import type { FactoryItem } from "../adapters/types.ts";
+import type { FlakyIssue, FlakyTracker } from "../control/flaky-filing.ts";
 import type { Policy } from "../policy/policy.ts";
 import { fakeClock } from "../clock.ts";
 import { RERUN_DEADLINE_MS } from "./ci-head.ts";
@@ -45,6 +46,26 @@ describe("pollOnce", dbTest, () => {
   const row = async (ext: string) =>
     (await db.pool.query("select id, state, blocked_by, readiness_policy_sha, criteria_hash from item where source_id = $1 and external_id = $2", [sourceId, ext])).rows[0];
   const seed = (extra: Partial<FactoryItem> = {}) => fake.seed({ labels: ["factory"], repo: REPO, ...extra });
+
+  /** #1137: an issue host that answers 502 while `down`, and a poll that files flaky tests through it on `clock`. */
+  function flakyPoll(clock = fakeClock(new Date())) {
+    const filed: FlakyIssue[] = [];
+    const at = { down: true };
+    const tracker: FlakyTracker = {
+      label: async (_r, name) => ({ name, color: "", description: "" }),
+      createLabel: async () => {},
+      issuesWithLabel: async () => {
+        if (at.down) throw Object.assign(new Error("Bad gateway"), { name: "HttpError", status: 502 });
+        return [...filed];
+      },
+      comments: async () => [],
+      comment: async () => {},
+      fileIssue: async (repo, p) => filed.push({ repo, number: filed.length + 1, title: p.title, body: p.body, open: true, labels: p.labels }),
+    };
+    return { filed, at, clock, tick: () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, clock, flakyTracker: tracker }) };
+  }
+  /** Gives the run the repo it works in, as a claim does. */
+  const inRepo = (run: string) => db.pool.query("update run set repo_id = (select id from repo where url = $2) where id = $1", [run, `https://github.com/${REPO}`]);
 
   /** An item the factory already holds in `state`, with an open run, optionally with a PR. */
   async function held(state: string, opts: { pr?: boolean; criteriaHash?: string; reviewsSeenAt?: string } = {}) {
@@ -1514,6 +1535,33 @@ describe("pollOnce", dbTest, () => {
     assert.match(said[0], /"ci" on h394/);
   });
 
+  test("GitHub failing the flaky filing doesn't stop a failed re-run's send-back, and a later poll files it (#1137)", async () => {
+    const { filed, at, clock, tick } = flakyPoll();
+    const a = await held("InReview", { pr: true });
+    await inRepo(a.run);
+    host.prs.find((x) => x.number === a.pr)!.headSha = "h1137";
+    const when = (ms: number) => new Date(clock.now().getTime() + ms).toISOString();
+    host.checks.set(`${REPO}@h1137`, "failure");
+    host.ciChecks.set(`${REPO}@h1137`, [
+      { name: "ci", conclusion: "failure", url: "u1", failingTests: ["adds up"], completedAt: when(-600_000) },
+      { name: "e2e", conclusion: "failure", url: "u2", failingTests: ["signs in"], completedAt: when(-600_000) },
+    ]);
+    await tick();
+    assert.equal((await row(a.ext)).state, "InReview");
+    host.ciChecks.set(`${REPO}@h1137`, [
+      { name: "ci", conclusion: "success", url: "u3", completedAt: when(60_000) },
+      { name: "e2e", conclusion: "failure", url: "u4", failingTests: ["signs in"], completedAt: when(60_000) },
+    ]);
+    await tick();
+    assert.equal((await row(a.ext)).state, "Queued");
+    assert.equal((await db.pool.query("select next_stage from run where id = $1", [a.run])).rows[0].next_stage, "address");
+    assert.equal(filed.length, 0);
+    at.down = false;
+    await tick();
+    await tick();
+    assert.deepEqual(filed.map((i) => i.title), ["Flaky test: adds up"]);
+  });
+
   test("a review older than the address run's claim leaves the item in InReview", async () => {
     await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     const { ext, pr } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
@@ -2009,6 +2057,26 @@ describe("pollOnce", dbTest, () => {
         assert.equal(merges, 1, "no second merge check started for the same pair");
       });
 
+      test("GitHub failing the flaky filing doesn't stop the merge, and a later poll files it (#1137)", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { filed, at, tick } = flakyPoll();
+        const { ext, run } = await ready();
+        await inRepo(run);
+        await tick();
+        host.ciChecks.set(`${REPO}@m-h1-b1`, [{ name: "mc", conclusion: "failure", url: "u1", failingTests: ["adds up"] }]);
+        await tick();
+        assert.equal((await row(ext)).state, "InReview");
+        report("m-h1-b1", "success");
+        await tick();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.equal(filed.length, 0);
+        at.down = false;
+        await tick();
+        await tick();
+        assert.deepEqual(filed.map((i) => i.title), ["Flaky test: adds up"]);
+      });
+
       test("a merge check that fails again on its re-run sends the item to Queued at green, naming the failure", async () => {
         await allow("octo");
         withMergeCheck(false);
@@ -2162,7 +2230,7 @@ describe("pollOnce", dbTest, () => {
   describe("answering the pending-CI question once CI on its commit finishes (#964)", () => {
     const BODY = (sha: string, minutes = 60) => `CI on ${sha} stayed pending for ${minutes} minutes, so the cell stopped waiting. This check is still pending: "ci". Look at why the check hasn't reported, then rerun it or answer how the run should go on.`;
     /** A NeedsInput item at open-pr whose open question is `body`, with `pendingCi` as the cell API stores it since #941. */
-    async function waiting(body: string, pendingCi: { stageId: string; sha: string; rerun?: { checks: string[]; old?: { name: string; url?: string }[] } } | null) {
+    async function waiting(body: string, pendingCi: { stageId: string; sha: string; seen?: Record<string, number>; unread?: true; rerun?: { checks: string[]; old?: { name: string; url?: string }[] } } | null) {
       const h = await held("NeedsInput");
       const q = (await db.pool.query<{ id: string }>(
         "insert into question (item_id, kind, body, pending_ci) values ($1, 'needs_input', $2, $3) returning id",
@@ -2213,6 +2281,54 @@ describe("pollOnce", dbTest, () => {
         assert.equal((await question(w.question)).answer, null);
         assert.equal(await state(w.id), "NeedsInput");
       }
+    });
+
+    test("a question from a head wait stays open while a required check hasn't reported or a commit status is pending, though the check runs passed (#725)", async () => {
+      host.branchRules.set(`${REPO}@main`, ["ci", "scenarios"]);
+      for (const sha of ["c0ffee1", "c0ffee2"]) host.checks.set(`${REPO}@${sha}`, "success");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+      host.ciChecks.set(`${REPO}@c0ffee2`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }, { name: "scenarios", conclusion: "success", url: "https://ci/s" }]);
+      host.statuses.set(`${REPO}@c0ffee2`, [{ context: "deploy/preview", state: "pending" }]);
+      const missing = await waiting(BODY("c0ffee1"), { stageId: "address", sha: "c0ffee1", seen: {}, unread: true });
+      // A wait an addresser had read the review before says no `unread`: its claim's headWait names the head.
+      const status = await waiting(BODY("c0ffee2"), { stageId: "address", sha: "c0ffee2", seen: {} });
+      await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'scheduler', $1, 'transition', $2)",
+        [status.id, JSON.stringify({ event: "claimed", headWait: { sha: "c0ffee2", since: "2026-11-06T08:30:00.000Z" } })]);
+      await poll();
+      for (const w of [missing, status]) {
+        assert.equal((await question(w.question)).answer, null);
+        assert.equal(await state(w.id), "NeedsInput");
+      }
+      // Rules that can't be read don't tell that every required check reported, so the question waits for the next poll.
+      const requiredChecks = host.requiredChecks;
+      host.requiredChecks = async () => { throw new Error("boom"); };
+      try {
+        await poll();
+        assert.equal((await question(missing.question)).answer, null);
+      } finally {
+        host.requiredChecks = requiredChecks;
+      }
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }, { name: "scenarios", conclusion: "success", url: "https://ci/s" }]);
+      host.statuses.set(`${REPO}@c0ffee2`, [{ context: "deploy/preview", state: "success" }]);
+      await poll();
+      for (const w of [missing, status]) {
+        assert.match((await question(w.question)).answer, /^CI passed on c0ffee/);
+        assert.equal(await state(w.id), "Queued");
+      }
+    });
+
+    test("a question from a head wait is answered though a required check never reported, while its PR conflicts with its base (#725)", async () => {
+      host.branchRules.set(`${REPO}@main`, ["ci", "scenarios"]);
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "address", sha: "c0ffee1", seen: {}, unread: true });
+      const { number } = await host.openOrUpdatePr({ repo: REPO, branch: "conflicts-725", base: "main", title: "t", body: "" });
+      await db.pool.query("update run set pr_number = $2 where item_id = $1", [w.id, number]);
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      host.prs.find((p) => p.number === number)!.mergeable = false;
+      await poll();
+      assert.match((await question(w.question)).answer, /^CI passed on c0ffee1/);
     });
 
     test("a question asked before #941 names its commit in its body alone, and its answer gives it the wait the next claim reads", async () => {

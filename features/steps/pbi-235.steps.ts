@@ -5,6 +5,8 @@
 // which, once the scenario holds item <n>, checks its state. Item 482 is a board item in "acme/widgets" that the
 // factory holds in InReview, with an open run whose PR 57 is in the fake repo host, with no review and mergeable.
 // The repo "acme/widgets" is a known repo the run points at, so the webhook finds the run by the PR's repo.
+// #1137's scenarios hold an item in another repo as well, "acme/gadgets", the same way: the repo, the board item, the
+// PR and its commits' CI are all in that repo. A delivery hands the handler the poll's `flakyTracker` too, when it has one.
 //
 // CI is PBI 292's: its "CI reports the check ... failed on <commit> at <url>, failing the test ..." and "these checks
 // report on <commit>:" steps write each commit's checks into PBI 292's rules, under `sha:<commit>`. The steps here
@@ -45,10 +47,17 @@ type Mine = {
   since: Map<string, Date>;
   /** Each held item's PR number, by external id. */
   prs: Map<string, number>;
+  /** #1137: the repo of each commit a PR's head moved to, when it isn't "acme/widgets". */
+  repos: Map<string, string>;
 };
+/** #1137: item `ext` came back to InReview now, so "since it came to InReview" counts from here. */
+export async function backInReview(world: object, ext: string): Promise<void> {
+  mine(world).since.set(ext, (await pool().query<{ now: Date }>("select now()")).rows[0].now);
+}
+
 function mine(world: object): Mine {
   const w = world as { pbi235?: Mine };
-  w.pbi235 ??= { since: new Map(), prs: new Map() };
+  w.pbi235 ??= { since: new Map(), prs: new Map(), repos: new Map() };
   return w.pbi235;
 }
 
@@ -98,7 +107,7 @@ async function installCi(world: object): Promise<void> {
   for (const [key, list] of rules) {
     if (!key.startsWith("sha:")) continue;
     const sha = key.slice(4);
-    const at = `${REPO}@${sha}`;
+    const at = `${mine(world).repos.get(sha) ?? REPO}@${sha}`;
     if (hasCancelled(list)) {
       const read = await realReading(list);
       host.ciChecks.set(at, read.ciChecks);
@@ -119,47 +128,48 @@ async function installCi(world: object): Promise<void> {
 
 // ---- the item, its PR and its head ----
 
+// #1137: a scenario may hold an item in another repo too, so a PR is found by its number, which the scenarios keep apart.
 function fakePr(world: object, n: number) {
-  const p = pbi12(world).host?.prs.find((x) => x.repo === REPO && x.number === n);
-  assert.ok(p, `no PR ${n} in "${REPO}"`);
+  const p = pbi12(world).host?.prs.find((x) => x.number === n);
+  assert.ok(p, `no PR ${n}`);
   return p;
 }
 
-/** Moves the PR's head to `sha`, a new commit on the PR's branch. */
-function moveHead(world: object, n: number, sha: string): void {
+/** Moves the PR's head to `sha`, a new commit on the PR's branch. Exported for #1137's steps. */
+export function moveHead(world: object, n: number, sha: string): void {
   const p = fakePr(world, n);
   p.headSha = sha;
   const host = pbi12(world).host!;
-  const key = `${REPO}@${p.branch}`;
+  const key = `${p.repo}@${p.branch}`;
   host.branches.set(key, [...(host.branches.get(key) ?? []).filter((s) => s !== sha), sha]);
   nameCommit(world, sha);
+  if (p.repo !== REPO) mine(world).repos.set(sha, p.repo);
 }
 
 /** Exported for PBI 618's steps, which hold the bug item and other items in review on this harness. */
 export async function holdWithPr(world: object, ext: string, state: string, n: number, repo: string): Promise<PollCtx> {
-  assert.equal(repo, REPO, `the scenarios' PRs are in "${REPO}"`);
   const c = pbi12(world);
   assert.ok(await setup(c), "the poller's fakes or database aren't available");
   c.beforePoll = async () => { await installCi(world); };
   const repoId = (await pool().query<{ id: string }>(
-    `insert into repo (host_adapter, url) values ('fake', $1) on conflict do nothing returning id`, [`https://github.com/${REPO}`],
-  )).rows[0]?.id ?? (await pool().query<{ id: string }>("select id from repo where url = $1", [`https://github.com/${REPO}`])).rows[0].id;
-  await c.fake!.seed({ externalId: ext, labels: ["factory"], repo: REPO });
+    `insert into repo (host_adapter, url) values ('fake', $1) on conflict do nothing returning id`, [`https://github.com/${repo}`],
+  )).rows[0]?.id ?? (await pool().query<{ id: string }>("select id from repo where url = $1", [`https://github.com/${repo}`])).rows[0].id;
+  await c.fake!.seed({ externalId: ext, labels: ["factory"], repo });
   const branch = branchOf(ext);
   c.host!.prs.push({
-    number: n, repo: REPO, branch, base: "main", title: `Item ${ext}`, body: "", headSha: null, open: true, merged: false,
+    number: n, repo, branch, base: "main", title: `Item ${ext}`, body: "", headSha: null, open: true, merged: false,
     mergeSha: null, mergeable: true, reviewers: [], comments: [], reviews: [],
   });
   const inProgress = state === "InProgress";
   const item = (await pool().query<{ id: string }>(
     `insert into item (source_id, external_id, title, state, repo, lease_generation, lease_owner, lease_expires)
      values ($1, $2, $3, $4, $5, 1, $6, $7) returning id`,
-    [c.sourceId, ext, `Item ${ext}`, state, REPO, inProgress ? "cell-a" : null, inProgress ? new Date(Date.now() + 5 * 60_000) : null],
+    [c.sourceId, ext, `Item ${ext}`, state, repo, inProgress ? "cell-a" : null, inProgress ? new Date(Date.now() + 5 * 60_000) : null],
   )).rows[0].id;
   await pool().query(
     `insert into run (item_id, run_number, next_stage, branch, pr_number, pr_url, repo_id, reviews_seen_at)
      values ($1, 1, $2, $3, $4, $5, $6, now() - interval '1 hour')`,
-    [item, inProgress ? "pr-review" : "open-pr", branch, n, `https://github.com/${REPO}/pull/${n}`, repoId],
+    [item, inProgress ? "pr-review" : "open-pr", branch, n, `https://github.com/${repo}/pull/${n}`, repoId],
   );
   if (!c.extIds.includes(ext)) c.extIds.push(ext);
   if (c.extIds[0] === ext) c.pr = n;
@@ -200,7 +210,7 @@ Given("PR {int} merges cleanly with its base", function (n: number) {
 Given("nobody has asked for changes on PR {int}", function (n: number) {
   const p = fakePr(this, n);
   p.reviews = [];
-  pbi12(this).host!.reviewComments.set(`${REPO}#${n}`, []);
+  pbi12(this).host!.reviewComments.set(`${p.repo}#${n}`, []);
 });
 
 // ---- CI ----
@@ -229,7 +239,7 @@ Given("the PR's earlier commit {string} had the check {string} fail at {string},
   const c = pbi12(this);
   const n = c.pr!;
   const p = fakePr(this, n);
-  const key = `${REPO}@${p.branch}`;
+  const key = `${p.repo}@${p.branch}`;
   // The earlier commit comes before every commit the PR has had since.
   c.host!.branches.set(key, [sha, ...(c.host!.branches.get(key) ?? []).filter((s) => s !== sha)]);
   addCheck(this, sha, { name: check, conclusion: "failure", url, failingTests: [test] });
@@ -238,8 +248,8 @@ Given("the PR's earlier commit {string} had the check {string} fail at {string},
 Given("CI reports the check {string} failed on {string}, a commit on {string} that isn't on PR {int}, at {string}", function (check: string, sha: string, branch: string, n: number, url: string) {
   const host = pbi12(this).host!;
   const p = fakePr(this, n);
-  assert.ok(!(host.branches.get(`${REPO}@${p.branch}`) ?? []).includes(sha), `"${sha}" is on PR ${n}`);
-  const key = `${REPO}@${branch}`;
+  assert.ok(!(host.branches.get(`${p.repo}@${p.branch}`) ?? []).includes(sha), `"${sha}" is on PR ${n}`);
+  const key = `${p.repo}@${branch}`;
   host.branches.set(key, [...(host.branches.get(key) ?? []), sha]);
   addCheck(this, sha, { name: check, conclusion: "failure", url, failingTests: [] });
 });
@@ -248,7 +258,7 @@ Given("CI reports the check {string} failed on {string}, a commit on {string} th
 
 type Webhook = {
   handleWebhook: (
-    deps: { pool: pg.Pool; secret: string; parse: (h: Record<string, string>, b: unknown) => unknown; repoHost?: unknown },
+    deps: { pool: pg.Pool; secret: string; parse: (h: Record<string, string>, b: unknown) => unknown; repoHost?: unknown; flakyTracker?: unknown },
     req: { headers: Record<string, string>; rawBody: Buffer },
   ) => Promise<{ status: number }>;
 };
@@ -278,7 +288,9 @@ export async function deliver(world: object, sha: string, repo: string = REPO): 
     repository: { full_name: repo },
     sender: { login: "github-actions[bot]", type: "Bot" },
   }));
-  const r = await hook.handleWebhook({ pool: pool(), secret: WEBHOOK_SECRET, parse: gh.parseGitHubWebhook, repoHost: c.host }, {
+  // #1137: the delivery files a worker re-run's flaky test through the same issue host the poller does.
+  const flaky = c.deps?.flakyTracker;
+  const r = await hook.handleWebhook({ pool: pool(), secret: WEBHOOK_SECRET, parse: gh.parseGitHubWebhook, repoHost: c.host, ...(flaky ? { flakyTracker: flaky } : {}) }, {
     rawBody: raw,
     headers: {
       "content-type": "application/json", "x-github-event": "check_suite", "x-github-delivery": randomUUID(),

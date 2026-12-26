@@ -29,6 +29,7 @@
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { NESTED_HEAP_CAP_MIB, processTree, RUN_MEMORY, type NestedRunRecord } from "./memory.ts";
 import { RUN_PROCESSES, running, startTime } from "./scenario-processes.ts";
 
@@ -46,7 +47,7 @@ export type NestedRunSpec = {
   ipc?: boolean;
   /** How many pipes to open past stderr, at fd 3 on, such as the one a nested cucumber run's probe writes to (#695). */
   pipes?: number;
-  /** Starts the child in a process group of its own, so a step can signal the whole group. */
+  /** Starts the child in a process group of its own, so a step can signal the whole group. Give it GROUPS, which leaves Windows out. */
   detached?: boolean;
   /** How often it beats and where the beat goes, in place of HEARTBEAT_MS and stderr, for tests. */
   heartbeat?: HeartbeatOptions;
@@ -102,6 +103,8 @@ export function cappedNodeOptions(options: string | undefined, capMiB: number): 
 }
 
 function signalTree(pid: number, signal: NodeJS.Signals): void {
+  // Windows has no /proc to read the tree from, so signalGroup ends what `taskkill` finds of it there.
+  if (!GROUPS) return signalGroup(pid, signal);
   for (const p of processTree(pid).reverse()) {
     try {
       process.kill(p, signal);
@@ -195,10 +198,10 @@ export function startNestedRun(spec: NestedRunSpec): NestedRun {
     output: () => chunks.join(""),
     kill(signal = "SIGTERM", o = {}) {
       live.stopping = true;
+      if (o.group) return signalGroup(child, signal);
       if (child.pid === undefined) return;
       try {
-        if (o.group) process.kill(-child.pid, signal);
-        else child.kill(signal);
+        child.kill(signal);
       } catch {
         // gone already
       }

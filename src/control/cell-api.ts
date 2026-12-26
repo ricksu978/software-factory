@@ -11,7 +11,8 @@ import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
-import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
+import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
+import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
@@ -192,10 +193,15 @@ export function gateRunOf(v: unknown): GateRun {
  * run's pinned config itself (pinnedCiCapMinutes).
  * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, which the next claim
  * waits on without asking again (carriedRerunOf).
+ * #701: `sessionAgain`, true when given, marks open-pr's stop before its summary was done, so the next claim runs
+ * open-pr's session again rather than going on from the CI read alone. `results` is the self-review rounds and scenario
+ * results a stop at open-pr with no PR written hands on, kept as `pr`'s are.
+ * #725: `unread`, true or absent, says no addresser has read the PR's review yet, as on a wait the scheduler handed a
+ * claim past its head wait, so the claim that takes the wait up briefs the addresser on every trusted comment.
  * #1040: `cancelledAt`, when given, is when a person cancelled the run on `sha`, an ISO time, cut to `now` as `since` is.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun } {
-  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } {
+  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; pr?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -211,7 +217,17 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
   if (cancelledAt && cancelledAt > now) cancelledAt.setTime(now.getTime());
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const rerun = r.rerun === undefined ? {} : { rerun: carriedRerunOf(r.rerun) };
-  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun };
+  if (!(r.sessionAgain === undefined || r.sessionAgain === true)) throw new BadRequest("ciPending.sessionAgain must be true when given");
+  const again = r.sessionAgain === true ? { sessionAgain: true as const } : {};
+  const results = r.results === undefined ? {} : { results: carriedResultsOf(r.results, "ciPending.results") };
+  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...unreadOf(r, "ciPending"), ...pr, ...rerun, ...again, ...results };
+}
+
+/** #725: a wait's `unread`, true or absent, or nothing. */
+function unreadOf(r: { unread?: unknown }, field: string): { unread?: true } {
+  if (r.unread === undefined || r.unread === false) return {};
+  if (r.unread !== true) throw new BadRequest(`${field}.unread must be true when given`);
+  return { unread: true };
 }
 
 /** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
@@ -231,15 +247,20 @@ function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "s
  * first claim after the question is answered gets it back as its ciWait. Null when the question names no wait.
  * #974: `rerun` is the re-run the waiting claim had asked for, so the claim after the answer reads it without asking
  * for a second one, and its question or failure carries what the factory said about it (carriedRerunOf).
+ * #701: `sessionAgain`, true when given, marks a question open-pr asked before its summary was done, so the claim after
+ * the answer runs open-pr's session again, as ciPendingOf's does, and `results` is as ciPendingOf's.
  */
-export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } | null {
-  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; rerun?: unknown } | undefined | null;
+export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } | null {
+  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown } | undefined | null;
   if (p === undefined || p === null) return null;
   if (typeof p !== "object" || typeof p.stageId !== "string" || !/^[\w-]{1,40}$/.test(p.stageId) || typeof p.sha !== "string" || !/^\w{1,64}$/.test(p.sha)) {
     throw new BadRequest("question.pendingCi must be { stageId, sha }, a stage and a commit");
   }
+  if (!(p.sessionAgain === undefined || p.sessionAgain === true)) throw new BadRequest("question.pendingCi.sessionAgain must be true when given");
+  const again = p.sessionAgain === true ? { sessionAgain: true as const } : {};
   const rerun = p.rerun === undefined ? {} : { rerun: carriedRerunOf(p.rerun, "question.pendingCi.rerun") };
-  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...rerun };
+  const results = p.results === undefined ? {} : { results: carriedResultsOf(p.results, "question.pendingCi.results") };
+  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...unreadOf(p, "question.pendingCi"), ...rerun, ...again, ...results };
 }
 
 /**
@@ -294,19 +315,27 @@ async function pinnedCiCapMinutes(deps: CellApiDeps, run: { config_sha: string |
   }
 }
 
+/** #701: a wait's self-review rounds and at most 500 scenarios, each string cut to 500 characters. */
+function carriedResultsOf(v: unknown, field: string): CarriedResults {
+  const p = v as { selfReviewRounds?: unknown; scenarios?: unknown } | null;
+  const str = (s: unknown): s is string => typeof s === "string";
+  if (!p || !Number.isInteger(p.selfReviewRounds) || (p.selfReviewRounds as number) < 0
+    || !Array.isArray(p.scenarios) || !p.scenarios.every((s) => Array.isArray(s) && s.length === 3 && str(s[0]) && (s[1] === null || str(s[1])) && str(s[2]))) {
+    throw new BadRequest(`${field} must hold { selfReviewRounds, scenarios }`);
+  }
+  return { selfReviewRounds: p.selfReviewRounds as number, scenarios: (p.scenarios as [string, string | null, string][]).slice(0, 500)
+    .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]) };
+}
+
 function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
-  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown; byPerson?: unknown } | null;
+  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; byPerson?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   if (!p || !str(p.summary) || !(p.tier === "Low" || p.tier === "Medium" || p.tier === "High")
-    || !Array.isArray(p.reasons) || !p.reasons.every(str)
-    || !Number.isInteger(p.selfReviewRounds) || (p.selfReviewRounds as number) < 0
-    || !Array.isArray(p.scenarios) || !p.scenarios.every((s) => Array.isArray(s) && s.length === 3 && str(s[0]) && (s[1] === null || str(s[1])) && str(s[2]))) {
+    || !Array.isArray(p.reasons) || !p.reasons.every(str)) {
     throw new BadRequest(`${field} must be { summary, tier, reasons, selfReviewRounds, scenarios }`);
   }
-  const scenarios = (p.scenarios as [string, string | null, string][]).slice(0, 500)
-    .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]);
   return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
-    selfReviewRounds: p.selfReviewRounds as number, scenarios, ...(p.byPerson === true ? { byPerson: true } : {}) };
+    ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}) };
 }
 
 /**
@@ -516,6 +545,13 @@ function shaOf(query: URLSearchParams): string {
   const sha = query.get("sha") ?? "";
   if (!/^[0-9a-f]{7,64}$/.test(sha)) throw new BadRequest("sha must be a commit sha");
   return sha;
+}
+
+/** PBI 838: the `pr` a cell asks for the title and body of, a positive whole number. */
+export function prTextNumber(query: URLSearchParams): number {
+  const raw = query.get("pr") ?? "";
+  if (!/^[1-9][0-9]{0,9}$/.test(raw)) throw new BadRequest("pr must be a PR number");
+  return Number(raw);
 }
 
 /**
@@ -750,7 +786,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
  * answer, so a later claim doesn't take it again. The 60-minute cap counts from the answer.
  */
 async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: string; started_at: Date; next_stage: string | null }) {
-  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } | null; answered_at: Date | null }>(
+  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } | null; answered_at: Date | null }>(
     `select q.pending_ci, q.answered_at from question q
      where q.item_id = $1 and q.decision is not null and q.asked_at >= $2
      order by q.answered_at desc nulls last limit 1`,
@@ -761,7 +797,31 @@ async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: st
   const since = await c.query("select 1 from stage_run where run_id = $1 and started_at > $2 limit 1", [run.run_id, q.answered_at]);
   if (since.rowCount) return null;
   return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}),
-    ...(p.rerun ? { rerun: p.rerun } : {}) };
+    ...(p.unread ? { unread: true as const } : {}), ...(p.rerun ? { rerun: p.rerun } : {}),
+    ...(p.sessionAgain === true ? { sessionAgain: true as const } : {}), ...(p.results ? { results: p.results } : {}) };
+}
+
+/**
+ * #725: the wait on CI on its PR's head that this claim at address was dispatched past, the repo's pending-CI cap run
+ * out with CI there still unfinished, as the scheduler recorded it on the claim's transition. The cell reads CI on that
+ * head from when the wait began, so it asks the owner about the pending CI at once. It says `unread`: no addresser has
+ * read the review yet, so once CI has finished the addresser is briefed on every trusted comment, a review summary
+ * included, and the cell carries `unread` on through a ci_pending report or the pending-CI question. Null otherwise.
+ */
+async function headWaitOfClaim(c: pg.PoolClient, run: { item_id: string; next_stage: string | null }) {
+  if (run.next_stage !== "address") return null;
+  const w = (await c.query<{ head_wait: { sha?: unknown; since?: unknown } | null }>(
+    `select payload->'headWait' as head_wait from event
+     where item_id = $1 and kind = 'transition' and payload->>'event' = 'claimed' order by at desc, id desc limit 1`,
+    [run.item_id],
+  )).rows[0]?.head_wait;
+  if (typeof w?.sha !== "string" || typeof w.since !== "string") return null;
+  return { stageId: "address", sha: w.sha, since: w.since, seen: {} as Record<string, number>, unread: true as const };
+}
+
+/** #725: whether `sha` is the PR head the scheduler handed this claim at address past its wait on, as headWaitOfClaim. */
+async function isHeadWaitOfClaim(c: pg.PoolClient, run: { item_id: string; next_stage: string | null }, sha: string): Promise<boolean> {
+  return (await headWaitOfClaim(c, run))?.sha === sha;
 }
 
 const routes: Record<string, Route> = {
@@ -893,9 +953,9 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -928,15 +988,25 @@ const routes: Record<string, Route> = {
       ciPending: a.ci_pending, ciPendingSha: a.ci_pending_sha }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
-    const pendingWait = l?.status === "stopped" && l.ci_wait
+    const ownWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
-        ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
+        ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}), ...(l.ci_wait.unread === true ? { unread: true as const } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
-        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}),
+        ...(l.ci_wait.sessionAgain === true ? { sessionAgain: true as const } : {}),
+        ...(l.ci_wait.results ? { results: l.ci_wait.results } : {}) } : await answeredWait(c, run);
+    // #725: a claim dispatched past its wait on another commit than its own wait names, as after a push while the item
+    // waited, takes up the wait on that head, so its cell asks the owner now instead of beginning a wait there. What the
+    // earlier attempt fixed and read still stands. A re-run it asked for was of the old commit's checks, so it goes.
+    const headWait = await headWaitOfClaim(c, run);
+    const pendingWait = !ownWait ? headWait : !headWait || headWait.sha === ownWait.sha ? ownWait
+      : { ...ownWait, sha: headWait.sha, since: headWait.since, rerun: undefined };
     // #1102: the answer an attempt that stopped on the waited commit was briefed with, so the claim that takes the wait
     // up and passes counts it used, as answerForBrief does. Found by commit, so it holds both for a wait a CI-only claim
     // handed on and for one taken up again after the answer to the pending-CI question.
-    const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
+    // #725: a wait moved to a newer head still goes by the commit its attempt stopped on.
+    const answerOf = ownWait ?? headWait;
+    const waitAnswer = answerOf ? waitAnsweredAt(runAttempts, answerOf.stageId!, answerOf.sha) : undefined;
     const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
     // #1150: a claim handed a CI wait reads CI on that commit, so it resumes no attempt: after the answer to a pending-CI
     // question a failed read asked, the stage's last attempt is stopped, and its work is the pushed commit.
@@ -1088,6 +1158,9 @@ const routes: Record<string, Route> = {
   // PR review runs still counts once the item is InReview. A retried open-pr attempt records it again, keeping the clock.
   "POST pr": async (_deps, { c, run, body, now }) => {
     const prNumber = int(body.prNumber, "prNumber");
+    // #701: open-pr reads CI before its PR is open, and CI that runs only on `pull_request` starts once it is. So the
+    // time a commit with no checks reads as pending counts again from when the run's PR is first recorded.
+    if (run.pr_number === null) await c.query("update check_watch set first_asked_at = $2 where run_id = $1", [run.run_id, now]);
     await c.query("update run set pr_number = $2, pr_url = $3, reviews_seen_at = coalesce(reviews_seen_at, $4) where id = $1", [
       run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), now,
     ]);
@@ -1102,7 +1175,18 @@ const routes: Record<string, Route> = {
        on conflict (run_id, sha) do update set sha = excluded.sha returning first_asked_at`,
       [run.run_id, sha, now],
     );
+    // #725: a claim at address the scheduler handed past its wait on the PR's head reads that head by the scheduler's own
+    // rule, so a pending commit status, an unfinished check suite or a required check that hasn't reported keeps it
+    // pending, and past the cap the cell asks the owner about it.
+    const answered = run.next_stage === "address" ? await answeredOnHead(c, run.item_id, sha) : [];
+    const headWait = await isHeadWaitOfClaim(c, run, sha);
+    const unfinished = headWait || answered.length ? await unfinishedOnHead(deps.repoHost, repo, sha, run.pr_number, answered) : [];
+    if (headWait && unfinished.length) return { status: "pending", failedChecks: [] };
     const status = await deps.repoHost.checksOnSha(repo, sha);
+    // #725: a commit with no check run reads pending while any commit status is on it, and none otherwise. When a person
+    // answered the pending-CI question about it and nothing they weren't asked about is unfinished, the claim goes on as
+    // after a pass, or it would ask again whatever they answered.
+    if (answered.length && !unfinished.length && (status === "pending" || status === "none")) return { status: "success", failedChecks: [] };
     // Run contract 6: a sha with no checks at all is `none` only once 10 minutes have passed since it was first asked about.
     if (status === "none" && now.getTime() - watch.rows[0].first_asked_at.getTime() < NONE_AFTER_MS) return { status: "pending", failedChecks: [] };
     // PBI 232: why CI failed, read here on the control plane's token, so the cell needs no GitHub access to learn it.
@@ -1118,8 +1202,14 @@ const routes: Record<string, Route> = {
 
   // PBI 234: the names of the checks still pending on one of the run's own commits, for the question a cell asks when
   // CI stays pending past the repo's `ci_pending_minutes`.
-  "GET pending-checks": async (deps, { run, query }) => {
+  // #725: on the head a claim was handed past its wait on, they are unfinishedOnHead's names, a required check that
+  // never reported included, so the question names what holds the head.
+  "GET pending-checks": async (deps, { c, run, query }) => {
     const { repo, sha } = await ownCommit(deps, run, query);
+    if (await isHeadWaitOfClaim(c, run, sha)) {
+      const names = await unfinishedOnHead(deps.repoHost, repo, sha, run.pr_number, await answeredOnHead(c, run.item_id, sha));
+      return { checks: [...new Set(names)] };
+    }
     return { checks: await deps.repoHost.pendingChecksOnSha(repo, sha) };
   },
 
@@ -1134,6 +1224,16 @@ const routes: Record<string, Route> = {
     const refused = on === "base" ? !(await deps.repoHost.onBranch(repoOf(run), BASE, sha)) : await notOwnCommit(deps, run, sha);
     if (refused) return { checks: null };
     return { checks: await deps.repoHost.ciChecksOnSha(repoOf(run), sha) };
+  },
+
+  // PBI 838: the title and body of the run's own PR, read on the control plane's token, for the PR reviewer's brief.
+  // The cell has no gh. Any other PR is turned down before the repo host is asked, and GitHub failing answers 503.
+  "GET pr-text": async (deps, { run, query }) => {
+    const pr = prTextNumber(query);
+    if (run.pr_number === null) throw new BadRequest("the run has no PR");
+    if (pr !== run.pr_number) throw new BadRequest(`PR ${pr} isn't this run's PR`);
+    const { title, body } = await deps.repoHost.prText(repoOf(run), pr);
+    return { title, body };
   },
 
   // PBI 233: re-runs the named checks that failed on one of the run's own commits, once, before the cell charges a red

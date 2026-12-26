@@ -70,7 +70,7 @@ export function nodeStartDeps(repo: string, env: NodeJS.ProcessEnv = process.env
     dockerAnswers,
     findDockerDesktop: () => dockerDesktopPaths().find((p) => existsSync(p)) ?? null,
     launch(exe) {
-      spawn(exe, [], { detached: true, stdio: "ignore" }).unref();
+      spawn(exe, [], { detached: true, stdio: "ignore" }).unref(); // Docker Desktop, a windowed app, must outlive the AppHost
     },
     dockerBuild: (build, log) => dockerBuild(repo, build, log),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

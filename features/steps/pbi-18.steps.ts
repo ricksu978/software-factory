@@ -349,6 +349,8 @@ function cellApi(c: Ctx) {
       return answer("success");
     },
     async upload(b: Record<string, any>) { record("/upload-url", { kind: b.kind, stageId: b.stageId, attempt: b.attempt }); },
+    // PBI 838: each PR review round reads its PR's title and body before it briefs the reviewer.
+    async prText() { return { title: "Item 482", body: "Refs #482" }; },
     ...c.apiExtra,
   };
   // PBI 423: endState reads whether a restart or a drain was set when the claim ended, so each lease's answer is kept.

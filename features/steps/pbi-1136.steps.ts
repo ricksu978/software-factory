@@ -15,7 +15,8 @@
 // - "repo": where a practice scenario's root, origin and checkout are, and the commits its origin held as it began.
 // - "checkout" and "origin": what a scenario's checkout or origin held when it began, for "records ... when it begins".
 // - "run": the stages a practice scenario's run went through, its PR bodies, and whether Green's commit reached its origin.
-// - "left": the process a practice scenario left running, for #1232's, with its process id, so runInOneWorker ends it.
+// - "left": the process a practice scenario left running, for #1232's, with its process id and start time, so
+//   runInOneWorker ends it, and never another process that has been given its id since.
 // Every git process the run starts goes through a stand-in `git` first on PATH, which writes the time it started, and
 // its arguments, to the file PBI1136_GIT_LOG names and then runs the real git. src/bdd/git-processes.ts reads that log
 // and counts a scenario's git processes, from its "start" to its "counted", that came from that scenario: a Before hook
@@ -38,6 +39,8 @@ import { pathToFileURL } from "node:url";
 import { checkGitProcessLimit, countedGitProcesses, gitStandInScript, parseGitLog, type GitStart, type GitWindow } from "../../src/bdd/git-processes.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { nestedRun } from "../../src/bdd/nested-run.ts";
+import { startTime } from "../../src/bdd/scenario-processes.ts";
+import { signalGroup } from "../../src/core/process-group.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -82,7 +85,7 @@ type Rec =
   | RunRec
   | { event: "start"; scenario: string; at: number }
   | { event: "counted"; scenario: string; at: number }
-  | { event: "left"; scenario: string; pid: number };
+  | { event: "left"; scenario: string; pid: number; started?: string };
 
 export type Run = { status: number | null; out: string; report: string; results: ScenarioResult[]; records: Rec[]; gitStarts: GitStart[] };
 
@@ -103,13 +106,10 @@ After(function () {
   for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
 });
 
-/** Kills each process a practice scenario left running, with the git processes it started, that's still running. */
+/** Kills each process a practice scenario left running, with the git processes it started, that's still running, told by its start time (#1409). */
 function endLeftRunning(records: Rec[]): void {
   for (const r of records) {
-    if (r.event !== "left") continue;
-    try {
-      process.kill(-r.pid, "SIGKILL");
-    } catch {}
+    if (r.event === "left" && r.started !== undefined && startTime(r.pid) === r.started) signalGroup(r.pid, "SIGKILL");
   }
 }
 
@@ -125,6 +125,7 @@ import { join } from "node:path";
 import { setUp, runTheCell } from ${url("features/steps/pbi-18.steps.ts")};
 import { branchesOf } from ${url("features/support/starting-repo.ts")};
 import { checkGitProcessLimit, countedGitProcesses, parseGitLog } from ${url("src/bdd/git-processes.ts")};
+import { startTime } from ${url("src/bdd/scenario-processes.ts")};
 import { waitFor } from ${url("src/testing/wait.ts")};
 
 const BRANCH = ${JSON.stringify(BRANCH)};
@@ -243,9 +244,9 @@ Then("the PBI 1136 practice scenario fails", function () {
 
 Then("the PBI 1136 practice scenario leaves a process running that starts a git process every half second for 3 minutes", function () {
   const loop = 'end=$(( $(date +%s) + 180 )); while [ "$(date +%s)" -lt "$end" ]; do git --version >/dev/null 2>&1 & sleep 0.5; done';
-  const child = spawn("sh", ["-c", loop], { detached: true, stdio: "ignore", env: { ...process.env, PBI1232_LEFT_RUNNING: this.pbi1136Name } });
+  const child = spawn("sh", ["-c", loop], { detached: process.platform !== "win32", stdio: "ignore", env: { ...process.env, PBI1232_LEFT_RUNNING: this.pbi1136Name } });
   child.unref();
-  write({ event: "left", scenario: this.pbi1136Name, pid: child.pid });
+  write({ event: "left", scenario: this.pbi1136Name, pid: child.pid, started: startTime(child.pid) });
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

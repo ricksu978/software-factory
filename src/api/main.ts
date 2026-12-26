@@ -10,7 +10,9 @@ import { streamSSE } from "hono/streaming";
 import type { Server } from "node:http";
 import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
-import { githubRepoHost } from "../adapters/github/repo-host.ts";
+import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
+import { githubFlakyTracker } from "../adapters/github/retro-tracker.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
 import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
 import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
@@ -50,6 +52,8 @@ export type ApiDeps = {
    * files are committed (PBI 365). Unset, the poller reads CI on its next pass, and such an approval fails.
    */
   repoHost?: RepoHost;
+  /** #1137: where a check suite's delivery files the flaky tests of a re-run the worker asked for that passed. Unset, the poller files them. */
+  flakyTracker?: FlakyTracker;
   /** Reads a stored transcript or report by its blob path, or null when it's missing. */
   readBlob: (path: string) => Promise<string | null>;
   /** The settings the floor reads, such as CLAUDE_TOKEN_CREATED_AT. */
@@ -196,7 +200,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     bodyLimit({ maxSize, onError: () => { throw new Refused(413, `the ${what} is over ${maxSize / (1024 * 1024)} MiB`); } });
   app.post("/webhooks/github", capped(MAX_WEBHOOK, "payload"), async (c) => {
     const rawBody = Buffer.from(await c.req.arrayBuffer());
-    const { status } = await webhookIntake({ pool: d.pool, secret: d.webhookSecret, repoHost: d.repoHost }, { headers: c.req.header(), rawBody });
+    const { status } = await webhookIntake({ pool: d.pool, secret: d.webhookSecret, repoHost: d.repoHost, ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}) }, { headers: c.req.header(), rawBody });
     return c.body(null, status);
   });
 
@@ -510,7 +514,10 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       editBody: (externalId, text) => board.editBody!(externalId, text),
       recheck: async () => {},
     } : undefined;
-    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, rewrites, readBlob: blobReader(blob), env: { ...env }, sop }, port);
+    // #1137: flaky-test issues for the worker's own CI re-runs are filed through the same paced installation.
+    const flakyTracker = installationId === null ? undefined
+      : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
+    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, ...(flakyTracker ? { flakyTracker } : {}), rewrites, readBlob: blobReader(blob), env: { ...env }, sop }, port);
     console.log(`The orchestrator API answers on port ${port}.`);
     return {
       async stop() {

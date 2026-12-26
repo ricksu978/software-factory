@@ -120,14 +120,22 @@ function hostBranch(world: object): string[] {
 
 Given("item 727's run resumes at the PR review, with open PR {int}", function (n: number) {
   assert.equal(n, PR);
-  const m = mine(this);
-  const run = setUp(this, "pr-review", true);
+  resumeAtPrReview(this);
+});
+
+/**
+ * Sets up a run whose claim starts at pr-review with PR 57 open, on PBI 128's fake repo host, scripted PR reviewer and
+ * PR addresser, with this file's repo host wrapper. PBI 838's engine scenarios start from it too, so this file's Thens
+ * about the PR review attempt and "the cell runs the claim" act on their run.
+ */
+export function resumeAtPrReview(world: object): CellCtx {
+  const m = mine(world);
+  const run = setUp(world, "pr-review", true);
   run.prNumber = PR;
   m.run = run;
-  const c = pr128(this);
+  const c = pr128(world);
   const host = c.host;
   const inner = run.repoHost!;
-  const world = this;
   run.repoHost = new Proxy(inner, {
     get(target, key, receiver) {
       if (key === "diffLines") {
@@ -154,7 +162,8 @@ Given("item 727's run resumes at the PR review, with open PR {int}", function (n
       return Reflect.get(target, key, receiver);
     },
   }) as unknown as Record<string, unknown>;
-});
+  return run;
+}
 
 /** Pushes a commit with `files` to origin's main from a clone of its own. */
 function moveMain(run: CellCtx, files: Record<string, string>) {

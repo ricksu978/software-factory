@@ -8,8 +8,8 @@
 // factory and PBI 215's "opens the Floor", read through PBI 430's rows.
 //
 // The contract these steps set up, which the code reads:
-// - "The repo R requires the check C" puts C in the fake repo host's `required` for R, which its `requiredChecks(R,
-//   branch)` answers, whatever the branch. The real host reads it from the repo's branch protection or rulesets.
+// - "The repo R requires the check C" puts C in the fake repo host's `branchRules` for R's main, which its
+//   `requiredChecks(R, "main")` answers. The real host reads it from the repo's branch protection or rulesets.
 // - CI on a commit H is the fake repo host's, in "acme/shop": "the check C passed on H" lists C on H as passed, and
 //   "the check C is still running on H" as pending, beside the checks already listed there. The first is #783's step.
 //   `checksOnSha` answers pending while any listed check is pending, and success once every listed one has passed, as
@@ -77,7 +77,7 @@ AfterStep({ tags: "@pbi-759" }, function ({ pickleStep }) {
 
 Given(re(`the repo "([^"]+)" requires the check "([^"]+)"`), async function (r: string, check: string) {
   const h = host(this);
-  h.required.set(r, [...new Set([...(h.required.get(r) ?? []), check])]);
+  h.branchRules.set(`${r}@main`, [...new Set([...(h.branchRules.get(`${r}@main`) ?? []), check])]);
   assert.ok((await h.requiredChecks?.(r, "main") ?? []).includes(check), `the repo host doesn't say "${r}" requires "${check}"`);
 });
 
