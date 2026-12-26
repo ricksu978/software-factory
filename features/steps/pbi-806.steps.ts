@@ -563,6 +563,8 @@ async function standInApi(m: Mine, context: Body): Promise<void> {
         case "GET /checks": return json(200, { status: "success", failedChecks: [] });
         case "GET /pending-checks": return json(200, { checks: [] });
         case "GET /ci-checks": return json(200, { checks: null });
+        // PBI 838: the PR review round reads its PR's title and body before it briefs the reviewer.
+        case "GET /pr-text": return json(200, { title: "A practice PR", body: "Refs #1" });
         case "POST /upload-url": return json(200, { url: `http://${req.headers.host}/blob/${randomUUID()}` });
         case "POST /stage": case "POST /transition": case "POST /policy-results": case "POST /pr": case "POST /release": case "POST /sop-move":
           return json(200, {});

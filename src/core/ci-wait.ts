@@ -33,6 +33,12 @@ export type CarriedPr = {
 };
 
 /**
+ * #701: the self-review rounds and scenario results a claim holds when it ends at open-pr on pending CI with no PR
+ * written in it, so the claim that writes the PR body lists them. A wait with a `pr` has them there instead.
+ */
+export type CarriedResults = Pick<CarriedPr, "selfReviewRounds" | "scenarios">;
+
+/**
  * #974: the re-run a stage asked for on the commit it pushed, carried on its `ciPending` when it ends its claim right
  * after asking, as a first CI wait does. `checks` are the checks the repo host took to re-run. `old` is each one's run
  * as CI showed it before the re-run, by its URL and when it finished, so the next claim reads CI again only once each
