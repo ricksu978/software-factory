@@ -274,6 +274,7 @@ export async function decideFeatureChange(
       // PBI 840: a merge's earlier request may have been turned down with its note not yet briefed. The lock has moved
       // since, so that note no longer holds.
       await c.query("update stage_run set retry_carry = null where run_id = $1 and stage_id = 'merge' and retry_carry is not null", [run.id]);
+      await c.query("update stage_run set unread_note = null where run_id = $1 and unread_note is not null", [run.id]);
     } else {
       // `/context` reads the note on the attempt that asked as the next claim's retry. For pr-review, which runs while
       // the run stays at open-pr or address, `/context` hands it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer

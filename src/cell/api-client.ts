@@ -82,6 +82,12 @@ export type StageReport = {
    */
   briefedFindings?: string[];
   /**
+   * PBI 840: on an Open PR attempt's `started` report, the findings that wait for the PR review after it, the owner's note
+   * on a turned-down request among them. No agent has read them, so the next claim's context hands them back as
+   * `mergeNote` when this is the run's last attempt. Absent when none wait.
+   */
+  unreadNote?: string[];
+  /**
    * PBI 393: set on a failed attempt that ends the claim at the attempt boundary, under a drain or a restart being
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    * PBI 840: a pr-review attempt that ends before its review sends the findings it carried, which no agent has read,

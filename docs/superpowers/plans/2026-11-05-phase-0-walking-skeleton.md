@@ -640,7 +640,10 @@ A task that touches one of them follows this section and does not restate it.
    and so does a pr-review claim that ends that way before the review (PBI 840).
    A pr-review attempt that goes back to Open PR over a stale PR body before its review keeps them for the review after it,
    or for Green when Open PR goes back there first.
-   Its failed report carries them as `retryCarry`, and so does an Open PR attempt that ends the claim in between.
+   Its failed report carries them as `retryCarry`.
+   Each Open PR attempt in between names them on its `started` report as `unreadNote`,
+   apart from its own findings and tries,
+   and while that attempt is the run's last, `/context` hands them on as `mergeNote`, however it ended.
    Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead (PBI 840).
    Address's `ciPending` also names `seen`,
    each line thread its attempt read and left open, with the thread's trusted comment count then,
@@ -3596,14 +3599,21 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     as a `prUrl` that differs does.
     So a cell can't put a `javascript:` link on the dashboard.
     The views also link only an https URL and show any other check as plain text.
+  - `stage_run.unread_note jsonb`,
+    added by `db/migrations/041_stage_run_unread_note.sql` (PBI 840),
+    the findings that wait for the PR review after an Open PR attempt, a list of strings, null when none wait.
+    `POST /stage` takes it as `unreadNote` on open-pr's `started` report and drops it on any other,
+    keeping at most 50 findings of 4,000 characters each,
+    and gives 400 for one that isn't a list of strings.
+    `/context` hands it on as `mergeNote` while the run's last attempt, a merge aside, is that one.
+    Approving a feature change request clears it, since the lock has moved.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
     under a drain or a restart being prepared,
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
     or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
-    or on a pr-review attempt that went back to another stage before its review with findings no agent had read,
-    and on the Open PR attempt that ends the claim after it (PBI 840),
+    or on a pr-review attempt that went back to another stage before its review with findings no agent had read (PBI 840),
     or, at open-pr, with tries spent (#701, PBI 840),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
@@ -8570,7 +8580,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
-  mergeNote?: string[];   // the note on a merge's turned-down request, beside another stage's findings in retry (PBI 840)
+  mergeNote?: string[];   // the note on a merge's turned-down request, beside another stage's findings in retry, or one an Open PR attempt held for PR review (PBI 840)
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)

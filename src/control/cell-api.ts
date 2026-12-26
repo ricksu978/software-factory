@@ -135,6 +135,14 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
   return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
 }
 
+/** PBI 840: reads the `unreadNote` of an Open PR attempt's `started` report, kept to `retryCarry`'s limits. Null on any other. */
+export function unreadNoteOf(status: string, stageId: string, v: unknown): string[] | null {
+  if (v === undefined || status !== "started" || stageId !== "open-pr") return null;
+  if (!Array.isArray(v) || !v.every((f) => typeof f === "string")) throw new BadRequest("unreadNote must be a list of strings");
+  // Postgres refuses NUL and unpaired surrogates in jsonb, as briefedFindingsOf has it.
+  return v.length ? retryCarryOf({ tried: 0, findings: v.map((f) => withoutNul(f.toWellFormed())) }).findings : null;
+}
+
 /**
  * #1292: the most characters one briefed finding keeps, CI_LOGS_CHARS in `src/cell/engine.ts`: the size a CI failure's
  * log finding is built to stay under, so the stall check hands Green's retry that finding whole.
@@ -1113,6 +1121,12 @@ const routes: Record<string, Route> = {
       else if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
       // Green's findings beside a CI wait are ones its agent has read, so the note is marked as unread for it to run on.
       if (noted && retry?.stageId === "green" && ciWait?.stageId === "green") retry.unread = true;
+      // PBI 840: when the run's last attempt is Open PR's, the note that waited for the PR review after it is still unread,
+      // however that attempt ended. It goes beside `retry`, so Open PR's own findings and tries stay its own.
+      const held = (await c.query<{ unread_note: string[] | null }>(
+        `select unread_note from stage_run where run_id = $1 and stage_id <> 'merge'
+         order by started_at desc, attempt desc limit 1`, [run.run_id])).rows[0]?.unread_note;
+      if (held) mergeNote = [...new Set([...(mergeNote ?? []), ...held])];
     }
     // PBI 840: the request a merge recorded before its push, not yet sent. One made under another lock no longer holds.
     const recorded = (await c.query<{ merge_request: MergeRequest & { lockSha: string } }>(
@@ -1419,6 +1433,7 @@ const routes: Record<string, Route> = {
     const redEvidence = body.redEvidence === undefined ? null : JSON.stringify(redEvidenceOf(body.redEvidence));
     // #1292: read before anything is written, so a malformed list changes nothing.
     const briefed = briefedFindingsOf(status, body.briefedFindings);
+    const unreadNote = unreadNoteOf(status, stageId, body.unreadNote);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
       body.effort, gateRun,
@@ -1428,7 +1443,8 @@ const routes: Record<string, Route> = {
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
-      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom, mergeRequest, redEvidence];
+      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom, mergeRequest, redEvidence,
+      unreadNote === null ? null : JSON.stringify(unreadNote)];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
@@ -1437,14 +1453,14 @@ const routes: Record<string, Route> = {
          answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
          briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from),
          merge_request = coalesce($26::jsonb, merge_request),
-         red_evidence = coalesce($27::jsonb, red_evidence)
+         red_evidence = coalesce($27::jsonb, red_evidence), unread_note = coalesce($28::jsonb, unread_note)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, merge_request, red_evidence)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, merge_request, red_evidence, unread_note)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb, $28::jsonb)`,
         values,
       );
     }

@@ -1290,12 +1290,12 @@ describe("runCell", () => {
       }
 
       // PR review's Definition of Done check fails a line about the PR body before its first round, so Open PR runs next.
-      const staleBody = (o: { openPrStops?: boolean; held?: boolean; mergeNote?: boolean } = {}) => {
+      const staleBody = (o: { openPrStops?: boolean; openPrFails?: boolean; held?: boolean; mergeNote?: boolean } = {}) => {
         const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
         const bodyOf = (log: string) => `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${log}\`.`;
         const w = waiting("pr-review", { script: (a, s) => {
           if (s !== "open-pr" || a.mode !== "cell" || a.agent || a.prompt.startsWith("# Definition of Done")) return;
-          return { text: bodyOf("the new line") };
+          return { text: o.openPrFails ? "No heading." : bodyOf("the new line") };
         } });
         const { h } = w;
         commitWork(h.dir, "app.ts", 'console.log("the new line");\n');
@@ -1318,6 +1318,9 @@ describe("runCell", () => {
       const reports = (h: ReturnType<typeof harness>, stageId: string) =>
         h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status !== "started").map((c) => c.body);
 
+      const noteOn = (h: ReturnType<typeof harness>) =>
+        h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "started").map((c) => c.body.unreadNote);
+
       for (const o of [{}, { held: true }, { held: true, mergeNote: true }]) {
         test(`at pr-review, the PR reviewer reads the note after a stale PR body sends the run to Open PR first, ${JSON.stringify(o)}`, async () => {
           const h = staleBody(o);
@@ -1335,9 +1338,34 @@ describe("runCell", () => {
           assert.deepEqual(readers(h), []);
           const stop = reports(h, "open-pr").at(-1)!;
           assert.ok(stop.status === "stopped" && stop.ciPending, JSON.stringify(stop));
-          assert.ok(stop.retryCarry?.findings.includes(NOTE), JSON.stringify(stop));
+          assert.deepEqual(noteOn(h), [[NOTE]]);
+          assert.ok(!stop.retryCarry?.findings.includes(NOTE), JSON.stringify(stop));
+        });
+
+        test(`at pr-review, each Open PR attempt that fails names the note and keeps it out of its own carry, ${JSON.stringify(o)}`, async () => {
+          for (const drain of [false, true]) {
+            const h = staleBody({ ...o, openPrFails: true });
+            const lease = h.deps.api.lease;
+            if (drain) h.deps.api.lease = async () => ({ ...(await lease()), ...(h.started().includes("open-pr") ? { restarting: true } : {}) });
+            assert.equal(await h.run(), drain ? "restarting" : "waiting");
+            assert.deepEqual(readers(h), []);
+            assert.deepEqual(noteOn(h), drain ? [[NOTE]] : [[NOTE], [NOTE]]);
+            // Only the attempt a drain ends carries tries, so the stall check counts the others as spent.
+            assert.deepEqual(reports(h, "open-pr").map((r) => [r.status, r.retryCarry?.tried]), drain ? [["failed", 1]] : [["failed", undefined], ["failed", undefined]]);
+            assert.ok(!JSON.stringify(reports(h, "open-pr").map((r) => r.retryCarry ?? null)).includes(NOTE));
+          }
         });
       }
+
+      test("a claim at open-pr keeps the note for the PR review, and each Open PR attempt names it until then", async () => {
+        const { h } = waiting("open-pr");
+        delete h.deps.ctx.ciWait;
+        delete h.deps.ctx.retry;
+        h.deps.ctx.mergeNote = [NOTE];
+        assert.equal(await h.run(), "done");
+        assert.deepEqual(noteOn(h), [[NOTE]]);
+        assert.ok(readers(h).includes("pr-review" as never), "PR review didn't read the note");
+      });
 
       test("Green reads the note when Open PR goes back to Green before the PR review", async () => {
         const h = staleBody({ held: true });
