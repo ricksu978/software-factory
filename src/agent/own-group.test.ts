@@ -35,7 +35,7 @@ process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);
 createInterface({ input: process.stdin }).on("line", (l) => { const m = JSON.parse(l);
   if (m.type === "control_request" && m.request.subtype !== "stop_task") raw({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });
   if (m.type !== "user") return;
-  writeFileSync(process.env.PID, String(spawn("sleep", ["300"], { detached: true, stdio: "ignore" }).pid));
+  writeFileSync(process.env.PID, String(spawn("sleep", ["300"], { detached: true, stdio: "ignore" }).pid)); // stands in for Claude Code's Bash tool, on Linux only
   out({ type: "system", subtype: "task_started", task_id: "b1", description: "sleep 300" });
   out({ type: "result", subtype: "success", is_error: false, result: "done", modelUsage: {}, permission_denials: [] });
 });`;
@@ -61,7 +61,7 @@ const raw = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 const out = (m) => raw({ ...m, uuid: crypto.randomUUID(), session_id: "s1" });
 const rl = createInterface({ input: process.stdin }); rl.on("close", () => process.exit(0));
 rl.on("line", (l) => { const m = JSON.parse(l);
-  if (m.type === "user") { const p = spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); p.unref(); writeFileSync(process.env.PID, String(p.pid)); }
+  if (m.type === "user") { const p = spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); p.unref(); writeFileSync(process.env.PID, String(p.pid)); } // stands in for Claude Code's Bash tool, on Linux only
   if (m.type !== "control_request") return;
   raw({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });
   if (m.request.subtype === "interrupt") out({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["interrupted"], modelUsage: {}, permission_denials: [] });

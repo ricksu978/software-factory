@@ -1,7 +1,8 @@
-// Step definitions for features/pbi-711-review-capacity-caps-open-factory-prs.feature. Its hooks also run for #735's,
-// #897's, #899's, #921's and #596's scenarios and #974's @db one, which build on this harness (features/steps/pbi-735.steps.ts,
-// features/steps/pbi-897.steps.ts, features/steps/pbi-899.steps.ts, features/steps/pbi-921.steps.ts,
-// features/steps/pbi-596.steps.ts, features/steps/pbi-974.steps.ts).
+// Step definitions for features/pbi-711-review-capacity-caps-open-factory-prs.feature. Its hooks also run for #725's,
+// #735's, #897's, #899's, #921's and #596's scenarios and #974's @db one, which build on this harness
+// (features/steps/pbi-725.steps.ts, features/steps/pbi-735.steps.ts, features/steps/pbi-897.steps.ts,
+// features/steps/pbi-899.steps.ts, features/steps/pbi-921.steps.ts, features/steps/pbi-596.steps.ts,
+// features/steps/pbi-974.steps.ts).
 //
 // Every scenario runs PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host, as PBI
 // 265's, PBI 320's and PBI 515's scheduler scenarios do, and reuses their items, priorities, board order, final-stage
@@ -73,7 +74,7 @@ function nameOf(world: object, id: string): string {
   return Object.entries(p17(world).items).find(([, v]) => v === id)?.[0] ?? id;
 }
 
-Before({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-1258 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
+Before({ tags: "@pbi-711 or @pbi-725 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-1258 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -86,7 +87,7 @@ Before({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi
   };
 });
 
-After({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-1258 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
+After({ tags: "@pbi-711 or @pbi-725 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-1258 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
   // PBI 379's "green passes and cell ... ends its claim at the stage boundary" runs PBI 301's cell engine.
   mock.timers.reset();
   for (const root of p301(this).roots) rmSync(root, { recursive: true, force: true });

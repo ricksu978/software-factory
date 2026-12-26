@@ -16,11 +16,14 @@ import type { CiCheck } from "../../src/adapters/types.ts";
 import { host } from "./pbi-515-db.steps.ts";
 import { inClaimOrder } from "./pbi-735.steps.ts";
 import { long } from "./pbi-8.steps.ts";
+import { pbi701 } from "./pbi-701.steps.ts";
 
 const REPO = "octo/repo";
 const re = (s: string) => new RegExp(`^${s}$`);
 
 Given(re(`CI on "([^"]+)" has finished with the check "([^"]+)" failed`), function (sha: string, check: string) {
+  // #701's scenarios run one claim of the cell, on that feature's fake CI.
+  if (pbi701.active(this)) return pbi701.ciFinishedFailed(this, sha, check);
   const h = host(this);
   const key = `${REPO}@${sha}`;
   h.pendingChecks.set(key, []);

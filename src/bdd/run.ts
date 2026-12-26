@@ -38,6 +38,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
+import { GROUPS } from "../core/process-group.ts";
 import { exitAfterCleanup, runCleanup } from "./cleanup.ts";
 import { RUN_PROCESSES, sweepRunProcesses } from "./scenario-processes.ts";
 import { budgetFrom, enforcesBudget, MEMORY_RECORD, memoryRecord, overBudget, REPORTED_ONLY, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
@@ -272,9 +273,9 @@ function drained(child: ChildProcess): Promise<void> {
   });
 }
 
-/** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own, reading a pipe this process holds until it ends. */
+/** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own except on Windows, reading a pipe this process holds until it ends. */
 function startGuard(registry: string): ChildProcess {
-  const guard = spawn(process.execPath, [join(import.meta.dirname, "pg-guard.ts"), registry], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+  const guard = spawn(process.execPath, [join(import.meta.dirname, "pg-guard.ts"), registry], { detached: GROUPS, stdio: ["pipe", "ignore", "ignore"] });
   guard.on("error", () => undefined);
   guard.unref();
   (guard.stdin as unknown as { unref?: () => void } | null)?.unref?.();

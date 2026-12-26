@@ -30,6 +30,7 @@ import { inNestedSlot } from "../../features/support/nested-runs.ts";
 import { startNestedRun } from "./nested-runs.ts";
 import { running } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
+import { GROUPS } from "../core/process-group.ts";
 import { DEFAULT_IDLE_SECONDS, descendants, idleWindow } from "./watchdog.ts";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 
@@ -315,7 +316,7 @@ function coordinate(options: NestedRunOptions, stepFiles: string[], env: NodeJS.
     args: ["--import", PROBE, bin, ...nestedArgs(options, stepFiles, report)],
     cwd: options.cwd,
     env,
-    detached: true,
+    detached: GROUPS,
     pipes: PROBE_FD - 2,
   });
   const child = nested.child;

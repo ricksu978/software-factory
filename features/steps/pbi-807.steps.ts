@@ -20,7 +20,8 @@
 //   the code a step gives the command, 0 otherwise. A `npm run bdd` run writes a report in which the item's scenarios
 //   pass. "The cell ran / didn't run <c>" reads that log, for the claim the When ran.
 // - Fake CI, by label. A check a step names answers as the step says on that commit. CI on a commit no step names is
-//   still running, as on a commit just pushed. The cell API's answers follow the real one's: `/ci-checks` gives null
+//   still running, as on a commit just pushed, once an open-pr session has started. Until then it has passed, so #701's
+//   read before the session, which these scenarios aren't about, lets the session start. The cell API's answers follow the real one's: `/ci-checks` gives null
 //   for a commit the cell hasn't pushed to the item's branch on origin. `/checks` answers pending, success, or failure
 //   with the failed check's name, URL and log. A failed check re-run fails again, showing a later finish.
 // - A fake clock, from 2026-12-06 09:00 UTC, which the engine's `sleep` moves on.
@@ -40,6 +41,7 @@ import type { CiCheck } from "../../src/adapters/types.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
+import { openPrSessionStarted } from "./pbi-515.steps.ts";
 import { start as start389, type Ctx as Ctx389 } from "./pbi-389.steps.ts";
 import { pbi1074 } from "./pbi-1074.steps.ts";
 
@@ -76,7 +78,7 @@ type Mine = {
   mainTip: string | null;
   claimFile: string;
   ran: boolean;
-  /** PBI 928: how CI answers on a commit no step names: still running unless a scenario says it passes. */
+  /** PBI 928: how CI answers on a commit no step names, once an open-pr session has started (#701): still running unless a scenario says it passes. */
   ciDefault: "running" | "passed";
   /** PBI 928: files Green's commit adds beside its own, such as one a base commit can conflict with. */
   branchFiles: Record<string, string>;
@@ -240,7 +242,8 @@ function pushed(c: CellCtx, sha: string): boolean {
 function ciOn(world: object, sha: string): Ci {
   const label = labelOf(world, sha);
   const named = label ? mine(world).ci.get(label) : undefined;
-  return named ?? { check: "ci", status: mine(world).ciDefault, url: `https://github.com/acme/widgets/actions/runs/${short(sha)}` };
+  const status = openPrSessionStarted(world) ? mine(world).ciDefault : "passed";
+  return named ?? { check: "ci", status, url: `https://github.com/acme/widgets/actions/runs/${short(sha)}` };
 }
 
 function see(world: object, route: string, sha: string, status?: string) {

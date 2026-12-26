@@ -61,7 +61,7 @@ test("an explicit --parallel among the extra arguments wins", () => {
 const STANDIN = `import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-const child = spawn(process.execPath, ["-e", "for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => {}); setInterval(() => {}, 60000)"], { detached: true, stdio: "ignore" });
+const child = spawn(process.execPath, ["-e", "for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => {}); setInterval(() => {}, 60000)"], { detached: true, stdio: "ignore" }); // its test runs on Linux only
 const stat = readFileSync("/proc/" + child.pid + "/stat", "utf8");
 writeFileSync(join(process.env.BDD_RUN_PROCESSES, String(child.pid)), stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
 writeFileSync("started.pid", String(child.pid));

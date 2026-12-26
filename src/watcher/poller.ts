@@ -2,6 +2,7 @@
 import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { createHash } from "node:crypto";
 import type pg from "pg";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
 import { mergeCheckName, parseRepoConfig } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
@@ -21,10 +22,11 @@ import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Polic
 import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
-import { rerunNotShown } from "../store/ci-wait.ts";
+import { answeredOnHead, rerunNotShown, unfinishedOnHead, type AnsweredCi } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
+import { retryFailedFilings, tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
@@ -73,6 +75,12 @@ export type PollDeps = {
    * installation's background reads back, the poll sends GitHub nothing and changes no item. Unset, nothing holds it.
    */
   rateLimits?: RateLimitScope;
+  /**
+   * #1137: the issue host a CI re-run the worker asked for, on the head of an InReview item's PR or on a merge check,
+   * files the test its first run failed through, as a flaky-test issue in the item's repo (src/control/flaky-filing.ts).
+   * Unset, nothing is filed.
+   */
+  flakyTracker?: FlakyTracker;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */
@@ -474,6 +482,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   });
 
   w.step("reading the PRs of items in review");
+  // #1137: a flaky-test filing GitHub failed on an earlier poll goes first, since its item may have merged or gone back.
+  await retryFailedFilings(pool, repoHost, deps.flakyTracker, sourceId, deps.clock);
   // 2. PRs of InReview items, and of InProgress and NeedsInput items whose run has opened one, before withdrawal, so a
   //    merge just before the item closes still counts as a merge. A merge or a close while the item is InProgress,
   //    during address for example, is the fallback for a webhook that never came (PBI 142). So is one while the item
@@ -492,6 +502,16 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     const bot = (await pool.query<{ trusted_bot: string | null }>("select trusted_bot from repo where lower(url) = lower($1)", [`https://github.com/${repo}`])).rows[0]?.trusted_bot ?? null;
     const pr = await repoHost.prState(repo, row.pr_number, trusted, bot);
     let failed: HeadCiFailure | null = null;
+    // The CI failure on the PR's head, if any (PBI 235). Then each re-run the worker asked for there that has finished
+    // files the tests its passing checks' first runs failed as flaky, whether or not the item goes back (#1137). A filing
+    // that fails is only logged, so the item still moves.
+    const inReviewCi = async (head: string | null | undefined) => {
+      const f = await headCiFailure(
+        repoHost, repo, row.pr_number!, { head, fixesBreak: await fixesStandingBreak(pool, row.id) }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
+      );
+      if (head) await tryFileWorkerReruns(pool, repoHost, deps.flakyTracker, repo, head, deps.clock);
+      return f;
+    };
     if (pr.merged) {
       // A merge the factory asked for whose answer it never got is still logged as the factory's (PBI 181).
       await move(pool, row.id, row.state === "Queued" ? "merged_while_queued" : "merged", async (c) => {
@@ -515,9 +535,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
         const cause: ChangeCause | null = newer(pr.lastChangesRequestedAt, row.reviews_seen_at) ? pr.lastChangesRequested ?? null : { kind: "not_mergeable" };
         await move(pool, row.id, "changes_requested", (c) => c.query("update run set next_stage = 'address' where id = $1", [row.run_id]), cause ? { cause } : undefined);
       }
-    } else if (row.state === "InReview" && (failed = await headCiFailure(
-      repoHost, repo, row.pr_number, { head: pr.headSha, fixesBreak: await fixesStandingBreak(pool, row.id) }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
-    ))) {
+    } else if (row.state === "InReview" && (failed = await inReviewCi(pr.headSha))) {
       // CI failed on the PR's head, so the item goes back to address with the failure detail as its findings (PBI 235).
       // A failure on an older commit of the PR never counts, so a person's push that CI hasn't judged yet waits.
       // The failed checks are re-run once first, and only a check still red after its re-run sends the item back (PBI 233).
@@ -530,7 +548,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       // An item withdrawn from the board, or whose criteria or rules section changed, is left for step 3 to close its
       // PR (PBI 181, PBI 395). A
       // NeedsInput item's PR merges under the same rules as an InReview one's (PBI 262).
-      await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted, deps.clock);
+      await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted, deps.clock, deps.flakyTracker);
       return;
     }
     // Any other way, the poller didn't weigh the PR for a merge, so it isn't passing it over for a failed Definition of
@@ -828,16 +846,26 @@ async function requeueAfterBasePassed(pool: pg.Pool, host: RepoHost, sourceId: s
  */
 export const PENDING_CI_ANSWER_LINE = "poller: answers a pending-CI question itself once CI on its commit passes or fails";
 
+/** #725: the PR whose head a pending-CI question's wait was on, and what a person already answered about that head. */
+type OnHead = { prNumber: number | null; answered: AnsweredCi[] };
+
 /**
  * How CI on a pending-CI question's commit ended, as far as the factory answers it (#964): passed when every check
  * passed, failed when a check failed and none still runs, and null otherwise, so the question stays open. A commit
  * whose CI still runs, whose only unpassed checks were cancelled, or whose CI can't be read gets null. Cancelled CI
  * waits for a re-run or a person, as the cell's own wait does (PBI 423). A question about a re-run of failed checks,
  * whose `pending_ci` holds `rerun`, also gets null while that re-run hasn't finished (#974, #1053).
+ * #725: a question from a wait on a PR's head (`head`), whose `pending_ci` says `unread` or names the head its claim was
+ * dispatched past its wait on, also gets null while anything on the
+ * commit is unfinished by the scheduler's rule (unfinishedOnHead): a pending commit status, or a check the base's rules
+ * require that hasn't reported while the PR merges cleanly, unless a person's earlier answer about this commit went past
+ * it. The cell asked about those, so the owner answers it, or they finish. Rules that can't be read reject, so the
+ * question waits for the next poll.
  */
-export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string, rerun?: CarriedRerun): Promise<"passed" | "failed" | null> {
+export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string, rerun?: CarriedRerun, head?: OnHead): Promise<"passed" | "failed" | null> {
   const status = await host.checksOnSha(repo, sha);
   if (status !== "success" && status !== "failure") return null;
+  if (head && (await unfinishedOnHead(host, repo, sha, head.prNumber, head.answered, true)).length) return null;
   if (rerun && await rerunUnfinished(host, repo, sha, rerun)) return null;
   if (status === "success") return "passed";
   return (await host.pendingChecksOnSha(repo, sha)).length === 0 ? "failed" : null;
@@ -867,13 +895,15 @@ async function rerunUnfinished(host: RepoHost, repo: string, sha: string, rerun:
  * first wins and nothing is logged twice.
  */
 async function answerPendingCi(pool: pg.Pool, host: RepoHost, sourceId: string): Promise<void> {
-  const waiting = (await pool.query<{ id: string; external_id: string; question_id: string; body: string; pending_ci: { stageId: string; sha: string; rerun?: CarriedRerun } | null; repo: string | null }>(
+  const waiting = (await pool.query<{ id: string; external_id: string; question_id: string; body: string; pending_ci: { stageId: string; sha: string; unread?: true; rerun?: CarriedRerun } | null; head_sha: string | null; pr_number: number | null; repo: string | null }>(
     `select i.id, i.external_id, q.id as question_id, q.body, q.pending_ci,
+            (select e.payload->'headWait'->>'sha' from event e where e.item_id = i.id and e.kind = 'transition'
+               and e.payload->>'event' = 'claimed' order by e.at desc, e.id desc limit 1) as head_sha, r.pr_number,
             coalesce(i.repo, replace(rp.url, 'https://github.com/', '')) as repo
      from item i
      join lateral (select id, body, pending_ci from question where item_id = i.id and answer is null and closed_at is null
                    order by asked_at desc limit 1) q on true
-     left join lateral (select repo_id from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
+     left join lateral (select repo_id, pr_number from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      left join repo rp on rp.id = r.repo_id
      where i.source_id = $1 and i.state = 'NeedsInput' and not i.held`,
     [sourceId],
@@ -882,7 +912,9 @@ async function answerPendingCi(pool: pg.Pool, host: RepoHost, sourceId: string):
     const sha = w.pending_ci?.sha ?? pendingCiShaOf(w.body);
     if (!sha || !w.repo) return;
     const rerun = w.pending_ci?.rerun && Array.isArray(w.pending_ci.rerun.checks) ? w.pending_ci.rerun : undefined;
-    const outcome = await pendingCiOutcome(host, w.repo, sha, rerun);
+    const head = w.pending_ci?.unread === true || w.head_sha === sha
+      ? { prNumber: w.pr_number, answered: await answeredOnHead(pool, w.id, sha) } : undefined;
+    const outcome = await pendingCiOutcome(host, w.repo, sha, rerun, head);
     if (!outcome) return;
     const answered = await withTx(pool, async (c) => {
       const cur = (await c.query<{ next_stage: string | null }>(
@@ -987,7 +1019,9 @@ async function requeueForGreen(pool: pg.Pool, row: Row): Promise<boolean> {
  * unanswered with a note naming the merge, and `factory_merged` says the item waited in NeedsInput and names the
  * question (PBI 262).
  */
-async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, trusted: string[], clock?: Clock): Promise<void> {
+async function mergeIfReady(
+  pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, trusted: string[], clock?: Clock, flakyTracker?: FlakyTracker,
+): Promise<void> {
   // Only an allowlisted user's approval counts, as with requested changes (Run contract 10): a stranger's never merges.
   const keys = new Set(trusted.map(loginKey));
   const read = await host.mergeView(repo, prNumber);
@@ -1001,7 +1035,7 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   const blocker = mergeBlocker(view);
   const settling = view.mergeState === "unknown" && mergeBlocker({ ...view, mergeState: "clean" }) === null;
   if (blocker !== null && !settling) return;
-  const checked = await mergeChecked(pool, host, repo, prNumber, row, view.headSha, blocker === null, clock);
+  const checked = await mergeChecked(pool, host, repo, prNumber, row, view.headSha, blocker === null, clock, flakyTracker);
   if (!checked.merge) return;
   if (blocker !== null) return;
   // #1132: a skip-CI marker in the PR's title or a commit's message would stop CI on main's squash commit, so the
@@ -1064,6 +1098,7 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
  */
 async function mergeChecked(
   pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, headSha: string | null, ready: boolean, clock?: Clock,
+  flakyTracker?: FlakyTracker,
 ): Promise<{ merge: boolean; branch?: string }> {
   const yes = { merge: true };
   if (!headSha) return yes;
@@ -1076,7 +1111,10 @@ async function mergeChecked(
   const check = mergeCheckName(await host.readFile(repo, baseSha, ".factory/config.yml"));
   if (!check) return yes;
   const ledger = row.run_id ? rerunLedger(pool, row.run_id) : undefined;
-  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready }, ledger, clock);
+  // #1137: a pass on the check's re-run files the tests its first run failed as flaky, before the PR merges. A filing that
+  // fails is only logged, so the PR still merges.
+  const onPass = (sha: string) => tryFileWorkerReruns(pool, host, flakyTracker, repo, sha, clock);
+  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready, onPass }, ledger, clock);
   if (v.kind === "merge") return { merge: true, ...(v.branch ? { branch: v.branch } : {}) };
   // Only an InReview item goes back to Queued on a failure, and its branch goes once the send-back is stored, or once
   // another path moved the item first. Until then the failed merge's branch stays, as it does for any other item, such

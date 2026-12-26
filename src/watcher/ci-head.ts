@@ -6,6 +6,7 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { ChangeCause, CiCheck, RepoHost } from "../adapters/types.ts";
 import { realClock, type Clock } from "../clock.ts";
+import { firstRuns, type FirstRun } from "../cell/ci-rerun.ts";
 import { ciFailureOf, ciFindings, ciSharedWithBase, type CiFailure } from "../core/ci-findings.ts";
 import { withTx } from "../store/db.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
@@ -68,8 +69,11 @@ export type HeadCiFailure = CiFailure & { neverRerun?: string[] };
 export interface RerunLedger {
   /** The re-run recorded for `sha`, or null when its checks were never re-run. */
   get(sha: string): Promise<{ checks: string[]; requestedAt: Date } | null>;
-  /** Records the re-run, and answers false when another path recorded one first. */
-  claim(sha: string, checks: string[], requestedAt: Date): Promise<boolean>;
+  /**
+   * Records the re-run, and answers false when another path recorded one first. `firstRuns`, each re-run check's failed
+   * first run, marks it as the worker's own, whose passing checks are filed as flaky (#1137).
+   */
+  claim(sha: string, checks: string[], requestedAt: Date, firstRuns?: FirstRun[]): Promise<boolean>;
   /** Keeps only the checks the host did re-run, or drops the record when it re-ran none. */
   settle(sha: string, checks: string[]): Promise<void>;
 }
@@ -81,8 +85,11 @@ export function rerunLedger(pool: pg.Pool, runId: string): RerunLedger {
       const r = (await pool.query<{ checks: string[]; requested_at: Date }>("select checks, requested_at from ci_rerun where run_id = $1 and sha = $2", [runId, sha])).rows[0];
       return r ? { checks: r.checks, requestedAt: r.requested_at } : null;
     },
-    async claim(sha, checks, requestedAt) {
-      const r = await pool.query("insert into ci_rerun (run_id, sha, checks, requested_at) values ($1, $2, $3, $4) on conflict (run_id, sha) do nothing", [runId, sha, checks, requestedAt]);
+    async claim(sha, checks, requestedAt, firstRuns) {
+      const r = await pool.query(
+        "insert into ci_rerun (run_id, sha, checks, requested_at, first_runs) values ($1, $2, $3, $4, $5::jsonb) on conflict (run_id, sha) do nothing",
+        [runId, sha, checks, requestedAt, firstRuns ? JSON.stringify(firstRuns) : null],
+      );
       return r.rowCount === 1;
     },
     async settle(sha, checks) {
@@ -128,7 +135,7 @@ async function afterRerun(
     if (!failed.length) return asRead(checks);
     const finished = Math.max(0, ...checks.filter((c) => failed.includes(c.name) && c.completedAt).map((c) => Date.parse(c.completedAt!) + 1));
     const requestedAt = new Date(Math.max(clock.now().getTime(), finished));
-    if (await reruns.claim(sha, failed, requestedAt)) {
+    if (await reruns.claim(sha, failed, requestedAt, firstRuns(failed, checks))) {
       let rerun: string[] = [];
       try {
         rerun = (await host.rerunChecksOnSha(repo, sha, failed)).rerun;

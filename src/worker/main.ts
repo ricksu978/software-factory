@@ -129,7 +129,11 @@ export type WorkerDeps = {
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
   retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
-  /** #1019: where the scheduler files a flaky-test issue for a main check that failed and passed on its re-run. */
+  /**
+   * The issue host flaky-test issues are filed through: by the scheduler, for a main check that failed and passed on its
+   * re-run (#1019), and by the poller, for a CI re-run it asked for on a PR in review or on a merge check that passed
+   * (#1137). Unset, neither files any.
+   */
   flakyTracker?: FlakyTracker;
   /**
    * PBI 1076: keeps each repo's package cache filled. With it, the worker polls it on each board poll's interval, and
@@ -682,6 +686,7 @@ function jobs(
     let last: Promise<unknown> = Promise.resolve();
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
+      ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
       ...(factoryRepo ? { factoryRepo } : {}),
       ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation, ...(s.board ? { board: s.board } : {}) } } : {}),
     })));
@@ -809,7 +814,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   const stopCounting = counts.start();
   const started = startWorker({
     pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }),
-    // #1019: a main check that passes on its re-run files its tests as flaky through the same paced installation.
+    // A main check that passes on its re-run (#1019), and a re-run the poller asked for that passes (#1137), file their
+    // tests as flaky through the same paced installation.
     ...(installationId === null ? {} : { flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>) }),
     launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).

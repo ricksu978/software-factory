@@ -301,6 +301,8 @@ export async function launchEngine(world: object, name: string, exec: string, ru
     async pr() { record("/pr"); },
     async checks() { record("/checks"); return { status: "success", failedChecks: [] }; },
     async release() { record("/release"); },
+    // PBI 838: each PR review round reads its PR's title and body before it briefs the reviewer.
+    async prText() { return { title: "Item 482", body: "Refs #482" }; },
     ...(extra.ciChecks ? { ciChecks: extra.ciChecks } : {}),
   };
   e.context = { stageAttempts: attempts, effort: "medium", ...(stage === "pr-review" || stage === "address" ? { prNumber: 7 } : {}), ...extra.context };

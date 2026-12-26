@@ -67,3 +67,6 @@ export function cancelledCiQuestion(sha: string, waitedMs: number): string | nul
  * pending CI does, and the scheduler holds the item back until a re-run, a push or the hour frees it.
  */
 export const CANCELLED_CI_LINE = "worker: a CI run a person cancelled ends the claim through ci_pending without charging the attempt, and the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed, or 60 minutes have passed (#1040)";
+
+/** #701: the worker prints this as it starts, the live evidence that open-pr reads CI before each attempt's agent session. */
+export const OPEN_PR_CI_CHECK_LINE = "worker: open-pr reads CI once before each attempt's agent session, and while a check is queued or running it ends the claim as CI pending instead of starting the session (#701)";

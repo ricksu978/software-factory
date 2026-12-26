@@ -518,6 +518,8 @@ export async function nextUp(
  */
 export type ClaimFilter = {
   bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string; lentDuringReview?: boolean;
+  /** #725: what the claim's transition records besides, read for the picked item while it is still in its old state. */
+  claimDetail?: (c: pg.PoolClient, itemId: string) => Promise<Record<string, unknown>>;
   /** PBI 1080: only an item that counts as Start now through another item marked Start now, for a free slot. */
   startNowFromOnly?: boolean;
 };
@@ -662,7 +664,7 @@ export async function claimNext(
   )).rows[0];
   const ciWait = last?.event === "ci_pending" && last.stage_id && last.since ? { stageId: last.stage_id, since: new Date(last.since) }
     : (last?.event === "blocked" || last?.event === "ci_finished") && last.pending_stage ? { stageId: last.pending_stage, since: now } : null;
-  await transitionItem(c, itemId, "claimed", system(owner));
+  await transitionItem(c, itemId, "claimed", system(owner), opts.claimDetail ? await opts.claimDetail(c, itemId) : {});
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
        lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false, lent_during_review = $5

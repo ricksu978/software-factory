@@ -66,6 +66,7 @@ import { pathToFileURL } from "node:url";
 import { httpCellApi, Rejected } from "../../src/cell/api-client.ts";
 import { runToken } from "../../src/control/cell-api.ts";
 import { loadSop } from "../../src/config/sop.ts";
+import { GROUPS, signalGroup } from "../../src/core/process-group.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { runTheCell } from "./pbi-18.steps.ts";
 import { itemOf } from "./pbi-265.steps.ts";
@@ -562,6 +563,8 @@ async function standInApi(m: Mine, context: Body): Promise<void> {
         case "GET /checks": return json(200, { status: "success", failedChecks: [] });
         case "GET /pending-checks": return json(200, { checks: [] });
         case "GET /ci-checks": return json(200, { checks: null });
+        // PBI 838: the PR review round reads its PR's title and body before it briefs the reviewer.
+        case "GET /pr-text": return json(200, { title: "A practice PR", body: "Refs #1" });
         case "POST /upload-url": return json(200, { url: `http://${req.headers.host}/blob/${randomUUID()}` });
         case "POST /stage": case "POST /transition": case "POST /policy-results": case "POST /pr": case "POST /release": case "POST /sop-move":
           return json(200, {});
@@ -578,9 +581,7 @@ async function standInApi(m: Mine, context: Body): Promise<void> {
 After(async function () {
   const p = (this as { pbi806?: Mine }).pbi806?.proc;
   if (!p) return;
-  if (p.child && p.exitCode === undefined) {
-    try { process.kill(-p.child.pid!, "SIGKILL"); } catch { /* gone */ }
-  }
+  if (p.child && p.exitCode === undefined) signalGroup(p.child, "SIGKILL");
   await new Promise<void>((r) => (p.api ? p.api.close(() => r()) : r()));
   rmSync(p.root, { recursive: true, force: true });
 });
@@ -607,7 +608,7 @@ When("the cell's process runs", slow, async function () {
     GIT_CONFIG_KEY_1: "safe.directory", GIT_CONFIG_VALUE_1: "*",
     PBI503_HOLD: "", PBI503_AGENT: "", PBI503_PIDS: "", PBI503_REVIEWS: "0",
   };
-  const child = spawn(process.execPath, ["--import", pathToFileURL(PRELOAD).href, "src/cell/main.ts"], { cwd: repo, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--import", pathToFileURL(PRELOAD).href, "src/cell/main.ts"], { cwd: repo, env, detached: GROUPS, stdio: ["ignore", "pipe", "pipe"] });
   p.child = child;
   createInterface({ input: child.stdout! }).on("line", (l) => p.lines.push(l));
   createInterface({ input: child.stderr! }).on("line", (l) => p.lines.push(l));

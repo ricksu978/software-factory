@@ -53,7 +53,7 @@ if (LOG && isCli(process.argv[1])) {
     }
     const pidFile = `${process.env.PID}.held`;
     const holder = spawn(process.execPath, [new URL("./holder.mjs", import.meta.url).pathname, pidFile, ...args], {
-      detached: true, stdio: "ignore", env: { PATH: process.env.PATH, PBI1251_CHILD_ENV: JSON.stringify(options?.env ?? process.env) },
+      detached: process.platform !== "win32", stdio: "ignore", env: { PATH: process.env.PATH, PBI1251_CHILD_ENV: JSON.stringify(options?.env ?? process.env) },
     });
     holder.unref();
     for (const by = Date.now() + 60_000; !existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim(); pause(10)) {
